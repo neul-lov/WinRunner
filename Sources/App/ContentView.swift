@@ -93,7 +93,7 @@ struct BottleView: View {
             HStack {
                 Button("윈도우 모드", systemImage: "macwindow.on.rectangle") { model.enterWindowsMode() }
                     .buttonStyle(.borderedProminent)
-                Text(model.hotKeyWorks ? "Control+Option+M으로 맥과 윈도우를 오갑니다."
+                Text(model.hotKeyWorks ? "맥 바탕화면의 빈 곳을 두 손가락으로 오른쪽으로 쓸거나 Control+Option+M을 누르면 윈도우로 갑니다."
                     : "Control+Option+M을 다른 앱이 쓰고 있어 단축키가 꺼져 있습니다.")
                     .foregroundStyle(.secondary)
             }

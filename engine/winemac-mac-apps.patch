@@ -1,0 +1,28 @@
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -224,7 +224,14 @@
+ 
+     - (void) transformProcessToForeground:(BOOL)activateIfTransformed
+     {
+-        if ([NSApp activationPolicy] != NSApplicationActivationPolicyRegular)
++        /* WinRunner draws its own taskbar and switcher, so it asks for programs
++         * that stay out of the Dock and the Command-Tab list. */
++        static BOOL transformed;
++        const char* hide = getenv("WINRUNNER_HIDE_FROM_MAC");
++        NSApplicationActivationPolicy policy = hide && hide[0] == '1' ?
++            NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular;
++
++        if (!transformed || [NSApp activationPolicy] != policy)
+         {
+             NSMenu* mainMenu;
+             NSMenu* submenu;
+@@ -232,7 +239,8 @@
+             NSString* title;
+             NSMenuItem* item;
+ 
+-            [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
++            transformed = YES;
++            [NSApp setActivationPolicy:policy];
+ 
+             if (activateIfTransformed)
+                 [self tryToActivateIgnoringOtherApps:YES];

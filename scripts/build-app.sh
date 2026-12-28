@@ -1,5 +1,5 @@
 #!/bin/sh
-# dist/WinRunner.app을 만든다. 이 맥에서만 쓰는 임시 서명을 한다.
+# dist/WinRunner.app과, 열면 바로 윈도우 모드로 가는 dist/윈도우.app을 만든다. 이 맥에서만 쓰는 임시 서명을 한다.
 # 'debug'를 붙이면 자동 조작 시험(Sources/App/SelfTest.swift)이 든 .build/debug-app/WinRunner.app을 만든다.
 set -eu
 cd "$(dirname "$0")/.."
@@ -25,6 +25,29 @@ plist="$app/Contents/Info.plist"
   -c "Add :CFBundleDevelopmentRegion string ko" \
   -c "Add :LSMinimumSystemVersion string 15.0" \
   -c "Add :NSHighResolutionCapable bool true" \
+  -c "Add :CFBundleURLTypes array" \
+  -c "Add :CFBundleURLTypes:0:CFBundleURLName string $id" \
+  -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" \
+  -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string winrunner" \
   -c "Add :WinRunnerHome string $home" "$plist" >/dev/null
 codesign --force --sign - "$app"
+
+launcher=$(dirname "$app")/윈도우.app
+rm -rf "$launcher"
+mkdir -p "$launcher/Contents/MacOS" "$launcher/Contents/Resources"
+cp "$bin/WinRunnerLauncher" "$launcher/Contents/MacOS/"
+swift scripts/draw-icon.swift .build/icon.iconset
+iconutil -c icns .build/icon.iconset -o "$launcher/Contents/Resources/icon.icns"
+/usr/libexec/PlistBuddy \
+  -c "Add :CFBundleExecutable string WinRunnerLauncher" \
+  -c "Add :CFBundleIdentifier string $id.launcher" \
+  -c "Add :CFBundleName string 윈도우" \
+  -c "Add :CFBundleIconFile string icon" \
+  -c "Add :CFBundlePackageType string APPL" \
+  -c "Add :CFBundleVersion string 1" \
+  -c "Add :LSMinimumSystemVersion string 15.0" \
+  -c "Add :LSUIElement bool true" \
+  -c "Add :NSHighResolutionCapable bool true" \
+  -c "Add :WinRunnerApp string $PWD/$app" "$launcher/Contents/Info.plist" >/dev/null
+codesign --force --sign - "$launcher"
 echo "$PWD/$app"

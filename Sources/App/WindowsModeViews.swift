@@ -84,7 +84,7 @@ struct LockView: View {
                 Text(mode.now, format: .dateTime.month(.wide).day().weekday(.wide).locale(korean))
                     .font(.system(size: 26, weight: .medium))
                 Spacer()
-                Text("클릭하거나 아무 키나 누르세요. Esc는 맥으로 돌아갑니다.").font(.system(size: 14)).opacity(0.9)
+                Text("클릭하거나 아무 키나 누르세요. 왼쪽으로 쓸어넘기거나 Esc를 누르면 맥으로 돌아갑니다.").font(.system(size: 14)).opacity(0.9)
             }
             .foregroundStyle(.white)
             .shadow(color: .black.opacity(0.4), radius: 8)

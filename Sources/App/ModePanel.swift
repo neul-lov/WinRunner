@@ -13,6 +13,7 @@ final class ModePanel: NSPanel {
     var onMouseDown: ((NSEvent) -> Void)?
     var onMouseDragged: ((NSEvent) -> Void)?
     var onMouseUp: ((NSEvent) -> Void)?
+    var onScroll: ((NSEvent) -> Void)?
     var onKeyDown: ((NSEvent) -> Bool)?
     var onResignKey: (() -> Void)?
     private let takesKeys: Bool
@@ -50,10 +51,16 @@ final class ModePanel: NSPanel {
             onMouseDown?(event)
         case .leftMouseDragged: onMouseDragged?(event)
         case .leftMouseUp: onMouseUp?(event)
+        case .scrollWheel: onScroll?(event)
         default: break
         }
         super.sendEvent(event)
     }
+}
+
+extension NSEvent {
+    /// '자연스러운 스크롤' 설정과 관계없이 손가락이 움직인 방향. 오른쪽이 양수다.
+    var fingerX: CGFloat { isDirectionInvertedFromDevice ? scrollingDeltaX : -scrollingDeltaX }
 }
 
 final class FirstClickView: NSHostingView<AnyView> {

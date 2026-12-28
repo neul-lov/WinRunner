@@ -1,3 +1,4 @@
+import AppKit
 import Carbon.HIToolbox
 import Core
 import Foundation
@@ -14,6 +15,8 @@ final class AppModel {
     let windowsMode = WindowsMode()
     private(set) var hotKeyWorks = true
     private(set) var hotKey: HotKey?
+    @ObservationIgnored private var swipeMonitor: Any?
+    @ObservationIgnored private var desktopSwipe: Swipe?
     private(set) var busy: String?
     private(set) var active = false
     private(set) var isolated = false
@@ -28,7 +31,10 @@ final class AppModel {
         let newEngines = workspace.listEngines(), newBottles = workspace.listBottles()
         if engines != newEngines { engines = newEngines }
         if bottles != newBottles { bottles = newBottles }
-        if selected == nil { selection = bottles.first?.id }
+        if selected == nil {
+            let last = UserDefaults.standard.string(forKey: "lastBottle")
+            selection = (bottles.first { $0.id == last } ?? bottles.first)?.id
+        }
     }
 
     /// 선택한 보틀의 상태를 읽는다. 앱을 다시 켜도 실행 중인 프로그램을 알 수 있다.
@@ -92,7 +98,40 @@ final class AppModel {
 
     func enterWindowsMode() {
         guard busy == nil, let bottle = selected else { return }
+        UserDefaults.standard.set(bottle.id, forKey: "lastBottle")
         do { windowsMode.enter(try WineRunner(workspace: workspace, bottle: bottle)) } catch { show(error) }
+    }
+
+    /// 맥 바탕화면의 빈 곳에서 두 손가락으로 오른쪽으로 쓸면 윈도우 모드로 간다. 마우스 종류의 이벤트라 권한이 필요 없다.
+    func watchDesktopSwipe() {
+        swipeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            MainActor.assumeIsolated { self?.scrolled(event, overDesktop: Self.isPointerOverDesktop) }
+        }
+    }
+
+    func scrolled(_ event: NSEvent, overDesktop: @autoclosure () -> Bool) {
+        guard !windowsMode.isOn, event.momentumPhase.isEmpty else { return }
+        if event.phase.contains(.began) { desktopSwipe = overDesktop() ? Swipe() : nil }
+        desktopSwipe?.add(event.fingerX, event.scrollingDeltaY)
+        if let swipe = desktopSwipe, swipe.x > 0, swipe.passed(200) {
+            desktopSwipe = nil
+            enterWindowsMode()
+        }
+        if event.phase.contains(.ended) || event.phase.contains(.cancelled) { desktopSwipe = nil }
+    }
+
+    /// 앱 창은 0 이상의 층에 있고 바탕화면과 그 아이콘은 음수 층에 있다. Dock이나 화면 전체를 덮는 투명한 창(20 이상)은 뺀다.
+    static var isPointerOverDesktop: Bool {
+        guard let height = NSScreen.screens.first?.frame.height,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return false }
+        let mouse = CGPoint(x: NSEvent.mouseLocation.x, y: height - NSEvent.mouseLocation.y)
+        return !list.contains { window in
+            guard let layer = window[kCGWindowLayer as String] as? Int, (0..<20).contains(layer),
+                  (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
+            return frame.contains(mouse)
+        }
     }
 
     private func perform<T: Sendable>(_ label: String, _ work: @escaping @Sendable () throws -> T,

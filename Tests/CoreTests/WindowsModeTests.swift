@@ -158,3 +158,12 @@ func 도우미가_창을_찾고_닫는다() async throws {
     for _ in 0..<50 where await !seen.ended { try await Task.sleep(for: .milliseconds(100)) }
     #expect(await seen.ended)
 }
+
+@Test func 옆으로_쓸어야만_넘어간다() {
+    func swipe(_ moves: [(Double, Double)]) -> Swipe {
+        moves.reduce(into: Swipe()) { $0.add($1.0, $1.1) }
+    }
+    #expect(swipe([(-80, 5), (-90, -10)]).passed(150))
+    #expect(!swipe([(-80, 0), (70, 0), (-90, 0)]).passed(150)) // 되돌아온 만큼은 뺀다.
+    #expect(!swipe([(100, 60), (100, -60)]).passed(150)) // 위아래로 흔든 것
+}

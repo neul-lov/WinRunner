@@ -39,6 +39,16 @@ enum SelfTest {
         case "snap": Snap(rawValue: words[1]).map(mode.snapFocused)
         case "showdesktop": mode.showDesktop()
         case "runbox": mode.openShell(.run)
+        case "tab": mode.fireCommandTab()
+        case "macswipe", "swipe": // 손가락이 움직인 거리. 여러 조각으로 나눠 보낸다.
+            let total = Double(words[1])!
+            for step in 0..<10 {
+                let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 0, wheel2: Int32(-total / 10), wheel3: 0)!
+                cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+                cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: step == 0 ? 1 : step == 9 && words.count < 3 ? 4 : 2)
+                guard let event = NSEvent(cgEvent: cg) else { return print("no event") }
+                if words[0] == "swipe" { mode.lock?.onScroll?(event) } else { model.scrolled(event, overDesktop: true) }
+            }
         case "hold": holdSwitcher = words[1] == "1"
         case "switch": mode.switchWindow(by: 1)
         case "dark": mode.settings.dark = words[1] == "1"
@@ -65,7 +75,7 @@ enum SelfTest {
         default: break
         }
         print(words.joined(separator: " "), "| on", mode.isOn, "locked", mode.isLocked, "flyout", mode.flyout.map { "\($0)" } ?? "-",
-              "game", mode.isGaming, "active", NSApp.isActive, "key", NSApp.keyWindow?.title ?? "-", "front", NSWorkspace.shared.frontmostApplication?.localizedName ?? "-", "focused", mode.taskWindows.first { $0.id == mode.focused }?.title ?? "-",
+              "game", mode.isGaming, "macTab", CommandTab.isMacEnabled, "overDesktop", AppModel.isPointerOverDesktop, "active", NSApp.isActive, "key", NSApp.keyWindow?.title ?? "-", "front", NSWorkspace.shared.frontmostApplication?.localizedName ?? "-", "focused", mode.taskWindows.first { $0.id == mode.focused }?.title ?? "-",
               "windows", mode.taskWindows.map(\.title), "panels", panels.keys.sorted())
         fflush(stdout)
     }

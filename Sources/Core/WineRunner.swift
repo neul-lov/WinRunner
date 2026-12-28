@@ -148,6 +148,8 @@ public struct WineRunner: Sendable {
         env["WINEDEBUG"] = "fixme-all"
         // 그래픽 변환 도구는 오류만 남긴다. 기본값은 실행할 때마다 기능 목록을 150줄 넘게 쓴다.
         env["MVK_CONFIG_LOG_LEVEL"] = "1"
+        // 맥의 Command+Tab과 Dock에 윈도우 프로그램이 나오지 않게 한다. engine/winemac-mac-apps.patch가 읽는다.
+        env["WINRUNNER_HIDE_FROM_MAC"] = "1"
         // 맥에 바로가기와 파일 연결을 만들지 않게 한다.
         env["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d"
         return env

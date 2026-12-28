@@ -268,7 +268,7 @@ struct SettingsView: View {
     }
 
     static let keys = [
-        ("Control+Option+M", "맥과 윈도우 오가기"), ("Control+Esc", "시작 메뉴"), ("Option+Tab", "창 전환"),
+        ("Control+Option+M", "맥과 윈도우 오가기"), ("Control+Esc", "시작 메뉴"), ("Command+Tab, Option+Tab", "창 전환"),
         ("Control+Option+D", "바탕화면 보기"), ("Control+Option+E", "파일 탐색기"), ("Control+Option+R", "실행"),
         ("Control+Option+L", "잠금화면"), ("Control+Option+방향키", "창을 절반에 놓기, 최대화, 최소화"),
     ]

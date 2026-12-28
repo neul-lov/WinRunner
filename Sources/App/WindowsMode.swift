@@ -62,6 +62,8 @@ final class WindowsMode {
     @ObservationIgnored private(set) var flyouts: [Flyout: ModePanel] = [:]
     @ObservationIgnored private(set) var lock: ModePanel?
     @ObservationIgnored private var switcherPanel: ModePanel?
+    @ObservationIgnored private var lockSwipe: Swipe?
+    @ObservationIgnored private var tabKeys: [HotKey] = []
     @ObservationIgnored private var covers: [ModePanel] = []
     @ObservationIgnored private(set) lazy var titleBars = TitleBars(mode: self)
 
@@ -105,6 +107,7 @@ final class WindowsMode {
 
         observe()
         setInput(on: true)
+        takeCommandTab()
         startHelper()
         let current = session
         loop = Task { [weak self] in
@@ -120,7 +123,11 @@ final class WindowsMode {
     func leave(activating next: NSRunningApplication? = nil) {
         guard isOn else { return }
         isOn = false
+        if isLocked { unlockedBottle = nil } // 잠금화면에서 나갔으면 다시 올 때도 잠금화면부터
         isLocked = false
+        CommandTab.setMac(enabled: true)
+        tabKeys.forEach { $0.remove() }
+        tabKeys = []
         flyout = nil
         toast = nil
         switcher = nil
@@ -149,6 +156,7 @@ final class WindowsMode {
 
     /// 앱을 끝낼 때 부른다. 숨긴 윈도우 창을 다시 보이게 해서 저장하지 않은 내용을 잃지 않게 한다.
     func shutDown() {
+        CommandTab.setMac(enabled: true)
         helper?.stop()
         findWine()
         wine.values.forEach { $0.unhide() }
@@ -172,6 +180,40 @@ final class WindowsMode {
                 self.raiseWine()
             }
         }
+    }
+
+    /// 잠금화면을 두 손가락으로 왼쪽으로 쓸면 화면이 손가락을 따라가며 뒤의 맥이 보이고, 충분히 밀면 맥으로 돌아간다.
+    private func scrollLock(_ event: NSEvent) {
+        guard isLocked, let lock, let desktop, event.momentumPhase.isEmpty else { return }
+        if event.phase.contains(.began) {
+            lockSwipe = Swipe()
+            findWine()
+            wine.values.forEach { $0.hide() } // 잠금을 풀면 raiseWine이 다시 보이게 한다.
+            setBackdrop(visible: false)
+        }
+        guard lockSwipe != nil else { return }
+        lockSwipe?.add(event.fingerX, event.scrollingDeltaY)
+        let x = min(0, lockSwipe?.x ?? 0), home = desktop.frame
+        lock.setFrameOrigin(NSPoint(x: home.minX + x, y: home.minY))
+        guard event.phase.contains(.ended) || event.phase.contains(.cancelled) else { return }
+        let leaving = event.phase.contains(.ended) && x < 0 && lockSwipe?.passed(150) == true, current = session
+        lockSwipe = nil
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.22
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            lock.animator().setFrame(leaving ? home.offsetBy(dx: -home.width, dy: 0) : home, display: true)
+        } completionHandler: {
+            MainActor.assumeIsolated {
+                guard self.session == current, self.isOn, self.lockSwipe == nil else { return }
+                if leaving, self.isLocked { self.leave() }
+                self.setBackdrop(visible: true)
+            }
+        }
+    }
+
+    private func setBackdrop(visible: Bool) {
+        let panels: [NSWindow?] = [desktop, taskbar] + covers + shellWindows + titleBars.bars.values.map(\.panel)
+        panels.forEach { $0?.alphaValue = visible ? 1 : 0 }
     }
 
     func showLock() {
@@ -450,8 +492,11 @@ final class WindowsMode {
                 try? await Task.sleep(for: .milliseconds(60))
                 guard session == current, isOn, !isLocked else { return }
                 sync()
-                if let number = links[window.id], let pid = screenWindows().first(where: { $0.number == number })?.pid,
-                   let app = wine[pid] {
+                // 전체 화면 게임이 떠 있는 동안에는 짝을 짓지 않으므로 화면을 채운 창을 찾는다.
+                let screen = desktop.map { flipped($0.frame) } ?? .null, isGame = fullScreenWindows.contains(window.id)
+                if let target = screenWindows().first(where: { isGame ? wine[$0.pid] != nil && $0.frame.contains(screen) : $0.number == links[window.id] }),
+                   let app = wine[target.pid] {
+                    let number = target.number
                     activate(app)
                     // 우리 창은 앱이 활성이 아니어도 키보드를 쥐고 있을 수 있다. 화면에서 뺐다가 그 창 뒤에 다시 놓아 넘겨준다.
                     if let key = shellWindows.first(where: \.isKeyWindow) {
@@ -772,6 +817,7 @@ final class WindowsMode {
             return true
         }
         lock.onMouseDown = { [weak self] _ in self?.unlock() }
+        lock.onScroll = { [weak self] event in self?.scrollLock(event) }
         self.lock = lock
     }
 
@@ -830,23 +876,46 @@ final class WindowsMode {
         }
     }
 
-    /// Option을 누른 채 Tab을 누를 때마다 다음 창을 고르고, Option을 떼면 그 창으로 간다.
-    /// Option을 누르고 있는 동안 전환 화면을 띄워 둔다.
+    /// Command+Tab을 윈도우 창 전환으로 쓴다. 윈도우의 Alt+Tab처럼 전체 화면 게임 중에도 된다.
+    private func takeCommandTab() {
+        guard CommandTab.takeOver() else { return }
+        tabKeys = [(cmdKey, 1), (cmdKey | shiftKey, -1)].compactMap { modifiers, step in
+            HotKey(kVK_Tab, modifiers) { [weak self] in
+                if self?.isLocked == false { self?.switchWindow(by: step, holding: .maskCommand) }
+            }
+        }
+        if tabKeys.count < 2 { CommandTab.setMac(enabled: true) }
+    }
+
+    #if DEBUG
+    func fireCommandTab() { tabKeys.first.map { HotKey.fire($0.id) } }
+    #endif
+
+    private var fullScreenWindows: [BottleWindow.ID] {
+        guard isGaming, let desktop else { return [] }
+        let screen = flipped(desktop.frame)
+        return windows.filter { !$0.isMinimized && $0.frame.contains(screen) }.map(\.id)
+    }
+
+    /// 누르고 있던 Option이나 Command를 떼면 고른 창으로 간다.
+    @ObservationIgnored private var switcherKey = CGEventFlags.maskAlternate
     private var isSwitcherHeld: Bool {
         #if DEBUG
         if SelfTest.holdSwitcher { return true }
         #endif
-        return CGEventSource.flagsState(.combinedSessionState).contains(.maskAlternate)
+        return CGEventSource.flagsState(.combinedSessionState).contains(switcherKey)
     }
 
-    func switchWindow(by step: Int) {
+    func switchWindow(by step: Int, holding key: CGEventFlags = .maskAlternate) {
+        switcherKey = key
         if let current = switcher {
             switcher?.index = (current.index + step + current.items.count) % current.items.count
             return
         }
-        let order = screenWindows().map(\.number)
+        let order = screenWindows().map(\.number), games = fullScreenWindows
         func depth(_ w: TaskWindow) -> Int {
             switch w {
+            case .wine(let w) where games.contains(w.id): -1
             case .wine(let w): links[w.id].flatMap(order.firstIndex) ?? .max
             case .shell(let w): order.firstIndex(of: w.windowNumber) ?? .max
             }
@@ -854,7 +923,7 @@ final class WindowsMode {
         let items = taskWindows.sorted { depth($0) < depth($1) }
         guard !items.isEmpty, let desktop else { return }
         closeFlyout()
-        switcher = (items, items.count > 1 && focused != nil ? (step + items.count) % items.count : 0)
+        switcher = (items, items.count > 1 && (focused != nil || !games.isEmpty) ? (step + items.count) % items.count : 0)
         let columns = CGFloat(min(items.count, 5)), rows = CGFloat((items.count + 4) / 5)
         let size = NSSize(width: columns * 170 + 32, height: rows * 130 + 32)
         let frame = NSRect(x: desktop.frame.midX - size.width / 2, y: desktop.frame.midY - size.height / 2, width: size.width, height: size.height)
@@ -871,7 +940,12 @@ final class WindowsMode {
             switcher = nil
             panel.close()
             if switcherPanel === panel { switcherPanel = nil }
-            if session == current, isOn, let chosen, taskWindows.contains(where: { $0.id == chosen.id }) { bring(chosen) }
+            if session == current, isOn, let chosen, taskWindows.contains(where: { $0.id == chosen.id }) {
+                // 게임 창은 항상 맨 위에 떠 있으므로, 다른 창으로 가려면 윈도우처럼 게임을 최소화한다.
+                let games = fullScreenWindows
+                if case .wine(let w) = chosen, games.contains(w.id) {} else { games.forEach { helper?.send(.minimize($0)) } }
+                bring(chosen)
+            }
         }
     }
 
@@ -883,7 +957,7 @@ final class WindowsMode {
                 MainActor.assumeIsolated {
                     guard let self, let app, app.processIdentifier != getpid(), !self.isWine(app),
                           app.activationPolicy == .regular else { return }
-                    // Command+Tab 등으로 맥 앱을 고르면 맥으로 돌아간다.
+                    // 알림을 누르는 등으로 맥 앱을 고르면 맥으로 돌아간다.
                     self.leave(activating: app)
                 }
             }))

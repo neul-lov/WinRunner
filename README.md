@@ -2,7 +2,7 @@
 
 맥에서 윈도우용 스팀 게임을 실행하는 개인용 프로그램. 보틀을 만들어 윈도우 프로그램을 실행하고, 맥 화면을 윈도우처럼 바꾸는 윈도우 모드가 있다.
 
-    scripts/build-app.sh        # dist/WinRunner.app 만들기
+    scripts/build-app.sh        # dist/WinRunner.app과 바탕화면용 dist/윈도우.app 만들기
     swift test                  # 시험. Wine으로 임시 보틀을 만드는 시험도 있어 약 20초 걸림
     swift run winrunner         # 명령줄 도구 사용법
 
@@ -36,15 +36,25 @@
 - 주 모니터 하나만 바꾼다.
 - Wine 창의 맥 제목 줄은 끌 수 없다. 그 위에 윈도우 모양 제목 줄(`TitleBars.swift`)을 얹는다. 엔진이나 게임 프로세스는 건드리지 않는다.
 - Wine이 활성일 때 `NSApp.activate()`는 거절될 수 있다. 탐색기와 설정 창은 활성화 없이 키보드를 받는 패널로 만든다.
-- 전체 화면 창이 앞에 오면 게임으로 보고 작업 표시줄과 제목 줄을 치우고, Control+Option+M만 남기고 단축키를 끈다.
+- 전체 화면 창이 앞에 오면 게임으로 보고 작업 표시줄과 제목 줄을 치우고, Control+Option+M과 Command+Tab만 남기고 단축키를 끈다. 게임에서 다른 창으로 가면 게임을 최소화한다.
 
 | 단축키 | 동작 |
 |---|---|
 | Control+Option+M | 맥과 윈도우 전환 |
 | Control+Esc | 시작 메뉴 |
-| Option+Tab | 창 전환 |
+| Command+Tab, Option+Tab | 윈도우 창끼리 전환 |
 | Control+Option+D, E, R, L | 바탕화면 보기, 탐색기, 실행, 잠금 |
 | Control+Option+방향키 | 창을 왼쪽, 오른쪽에 붙이기, 최대화, 최소화 |
+
+맥과 오가는 다른 방법:
+
+- `윈도우.app`: 맥 바탕화면에 두는 아이콘. `winrunner://windows`를 열어 마지막에 쓴 보틀로 바로 들어간다. `WinRunner.app`을 옮기면 다시 만들어야 한다.
+- 맥 바탕화면의 빈 곳에서 두 손가락으로 오른쪽으로 쓸면 윈도우로, 윈도우 잠금화면에서 왼쪽으로 쓸면 맥으로 간다. WinRunner가 켜져 있어야 한다.
+- 진짜 맥 잠금화면에서는 macOS가 다른 앱의 화면과 입력을 막아 넘어갈 수 없다.
+
+Command+Tab(`CommandTab.swift`): 윈도우 모드 동안 맥 것을 비공개 함수 `CGSSetSymbolicHotKeyEnabled`로 끄고 우리 것을 등록한다. 권한은 필요 없다.
+앱이 강제로 꺼져도 함께 띄운 프로세스가 되돌린다. Wine 프로그램이 맥의 Command+Tab과 Dock에 나오지 않는 것은
+`engine/winemac-mac-apps.patch` 덕분이며, `scripts/build-engine.sh`가 두 엔진에 모두 넣는다.
 
 파일 탐색기는 보틀의 C: 드라이브 안에서만 움직이고(`BottleFiles.swift`), 지운 파일은 맥 휴지통으로 간다.
 위젯, 알림 센터, 가상 데스크톱, 창 미리보기, Microsoft 계정과 스토어, 윈도우 업데이트, 화면 밝기는 만들지 않았다.
