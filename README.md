@@ -1,0 +1,28 @@
+# WinRunner (임시 이름)
+
+맥에서 윈도우용 스팀 게임을 실행하는 개인용 프로그램. 지금은 1단계로, 보틀을 만들고 메모장을 실행한다.
+
+    scripts/build-app.sh        # dist/WinRunner.app 만들기
+    swift test                  # 시험. Wine으로 임시 보틀을 만드는 시험도 있어 약 20초 걸림
+    swift run winrunner         # 명령줄 도구 사용법
+
+- `Sources/Core`: 엔진, 보틀, 실행, 로그, 맥 폴더 차단
+- `Sources/CLI`: 앱 화면 없이 Core를 쓰는 명령줄 도구
+- `Sources/App`: SwiftUI 앱
+
+작업 폴더는 이 저장소의 바로 위 폴더이고 `WINRUNNER_HOME`으로 바꿀 수 있다.
+
+- `engines/<이름>/manifest.json`: 엔진 위치와 지원 기능. 이 파일이 있는 엔진만 쓴다.
+- `bottles/<ID>/bottle.json`, `bottles/<ID>/prefix`: 보틀 설정과 윈도우 파일
+- `logs/<ID>/`: 실행할 때마다 하나씩 생기는 로그
+
+## 맥 폴더 차단
+
+새 보틀은 맥 폴더로 가는 링크를 끊고, `sandbox-exec`로 홈 폴더와 외장 디스크를 막은 채 실행한다.
+링크만 지우면 연결된 USB 디스크가 실행할 때마다 다시 붙는다. 홈 밖의 시스템 파일은 읽을 수 있고
+인터넷도 막지 않으므로 완전한 격리는 아니다. `sandbox-exec`는 Apple이 사용을 권장하지 않는(deprecated)
+도구라, macOS를 올리면 시험을 다시 돌려 확인한다.
+
+## 라이선스 규칙
+
+Whisky(GPL-3.0) 코드는 복사하지 않는다. Apple D3DMetal은 저장소에 넣지 않는다.

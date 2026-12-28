@@ -1,0 +1,159 @@
+import Foundation
+
+/// 보틀 하나에서 윈도우 프로그램을 실행하고 종료한다.
+public struct WineRunner: Sendable {
+    public let workspace: Workspace
+    public let bottle: Bottle
+    public let engine: Engine
+
+    public init(workspace: Workspace, bottle: Bottle, engine: Engine) {
+        self.workspace = workspace
+        self.bottle = bottle
+        self.engine = engine
+    }
+
+    public init(workspace: Workspace, bottle: Bottle) throws {
+        self.init(workspace: workspace, bottle: bottle, engine: try workspace.engine(id: bottle.config.engineID))
+    }
+
+    /// 프로그램을 시작하고 바로 돌아온다. 끝나면 onExit에 종료 코드를 넘긴다. 돌려주는 값은 로그 파일이다.
+    @discardableResult
+    public func start(_ program: String, arguments: [String] = [],
+                      onExit: @escaping @Sendable (Int32) -> Void) throws -> URL {
+        if !bottle.config.macFolderAccess {
+            try Isolation.disconnect(prefix: bottle.prefix)
+        }
+        let log = try workspace.newLogFile(for: bottle, program: program)
+        let header = """
+        보틀: \(bottle.name) (\(bottle.id))
+        엔진: \(engine.manifest.name) \(engine.manifest.version)
+        실행: \(([program] + arguments).joined(separator: " "))
+        시작: \(Date().formatted(.iso8601))
+        ----
+
+        """
+        try Data(header.utf8).write(to: log)
+        let output = try FileHandle(forWritingTo: log)
+        try output.seekToEnd()
+
+        let process = wineProcess([program] + arguments)
+        process.standardOutput = output
+        process.standardError = output
+        process.terminationHandler = { finished in
+            let code = finished.terminationStatus
+            _ = try? output.seekToEnd()
+            try? output.write(contentsOf: Data("----\n종료: \(Date().formatted(.iso8601)), 코드 \(code)\n".utf8))
+            try? output.close()
+            onExit(code)
+        }
+        try process.run()
+        return log
+    }
+
+    /// 창의 닫기 버튼과 같다. 저장하지 않은 내용이 있으면 프로그램이 물어본다.
+    public func requestClose(_ program: String) throws {
+        let process = wineProcess(["taskkill", "/im", program])
+        try run(process, name: "종료 요청", timeout: 20)
+    }
+
+    /// 보틀 안의 모든 프로그램을 바로 끝낸다. 저장하지 않은 내용은 사라진다.
+    public func forceStop() throws {
+        guard isActive() else { return }
+        try run(wineserver("-k"), name: "강제 종료", timeout: 20)
+    }
+
+    /// 보틀에서 무엇이든 실행 중인지
+    public func isActive() -> Bool {
+        let process = wineserver("-k0")
+        guard (try? process.run()) != nil else { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+
+    func initializePrefix() throws {
+        let log = try workspace.newLogFile(for: bottle, program: "wineboot")
+        FileManager.default.createFile(atPath: log.path, contents: nil)
+        let output = try FileHandle(forWritingTo: log)
+        defer { try? output.close() }
+        let process = wineProcess(["wineboot", "--init"])
+        process.standardOutput = output
+        process.standardError = output
+        do {
+            try run(process, name: "보틀 만들기", timeout: 180)
+            try installKoreanFonts()
+            // 레지스트리가 디스크에 다 써질 때까지 기다린다.
+            try run(wineserver("-w"), name: "보틀 마무리", timeout: 60)
+        } catch {
+            try? forceStop()
+            throw error
+        }
+        if !bottle.config.macFolderAccess {
+            try Isolation.disconnect(prefix: bottle.prefix)
+        }
+    }
+
+    func installKoreanFonts() throws {
+        let file = bottle.prefix.appending(path: "drive_c/winrunner-fonts.reg")
+        try Data(KoreanFonts.registryFile.utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try run(wineProcess(["regedit", "/S", "C:\\winrunner-fonts.reg"]), name: "한글 글꼴 연결", timeout: 60)
+    }
+
+    // MARK: 프로세스 만들기
+
+    func environment(base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        // 앱을 실행한 쪽의 WINE*, DYLD_* 값이나 비밀 값이 윈도우 프로그램에 넘어가지 않게 필요한 것만 고른다.
+        var env = base.filter { ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"].contains($0.key) }
+        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        if env["LANG"] == nil { env["LANG"] = "ko_KR.UTF-8" }
+        env["WINEPREFIX"] = bottle.prefix.path
+        env["WINEDEBUG"] = "fixme-all"
+        // 그래픽 변환 도구는 오류만 남긴다. 기본값은 실행할 때마다 기능 목록을 150줄 넘게 쓴다.
+        env["MVK_CONFIG_LOG_LEVEL"] = "1"
+        // 맥에 바로가기와 파일 연결을 만들지 않게 한다.
+        env["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d"
+        return env
+    }
+
+    private func wineProcess(_ arguments: [String]) -> Process {
+        let process = Process()
+        if bottle.config.macFolderAccess {
+            process.executableURL = engine.wine
+            process.arguments = arguments
+        } else {
+            process.executableURL = URL(filePath: "/usr/bin/sandbox-exec")
+            process.arguments = ["-p", Isolation.sandboxProfile(prefix: bottle.prefix, engine: engine.directory),
+                                 engine.wine.path] + arguments
+        }
+        return configured(process)
+    }
+
+    private func wineserver(_ argument: String) -> Process {
+        let process = Process()
+        process.executableURL = engine.wineserver
+        process.arguments = [argument]
+        return configured(process)
+    }
+
+    private func configured(_ process: Process) -> Process {
+        process.environment = environment()
+        process.currentDirectoryURL = bottle.prefix
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        return process
+    }
+
+    private func run(_ process: Process, name: String, timeout: TimeInterval) throws {
+        let done = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in done.signal() }
+        try process.run()
+        if done.wait(timeout: .now() + timeout) == .timedOut {
+            process.terminate()
+            throw RunnerError.commandFailed(name + " 시간 초과", -1)
+        }
+        guard process.terminationStatus == 0 else {
+            throw RunnerError.commandFailed(name, process.terminationStatus)
+        }
+    }
+}

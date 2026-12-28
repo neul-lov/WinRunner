@@ -1,0 +1,139 @@
+import Foundation
+import Testing
+@testable import Core
+
+private var fm: FileManager { .default }
+
+/// 시험마다 새 임시 작업 폴더를 쓰고 끝나면 지운다.
+private func withWorkspace(_ body: (Workspace) throws -> Void) throws {
+    let root = fm.temporaryDirectory.appending(path: "winrunner-test-\(UUID().uuidString)")
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    try body(Workspace(root: root))
+}
+
+private func manifest(wine: String = "bin/wine") -> EngineManifest {
+    EngineManifest(id: "e1", name: "Test", version: "1.0", cpuMode: .rosetta, supports32Bit: true,
+                   directXVersions: [11], winePath: wine, wineserverPath: "bin/wineserver")
+}
+
+@discardableResult
+private func installFakeEngine(_ ws: Workspace, manifest m: EngineManifest = manifest()) throws -> URL {
+    let dir = ws.engines.appending(path: "e1")
+    try fm.createDirectory(at: dir.appending(path: "bin"), withIntermediateDirectories: true)
+    for tool in ["wine", "wineserver"] {
+        fm.createFile(atPath: dir.appending(path: "bin/\(tool)").path, contents: Data("#!/bin/sh\nexit 1\n".utf8),
+                      attributes: [.posixPermissions: 0o755])
+    }
+    try JSONFile.write(m, to: dir.appending(path: "manifest.json"))
+    return dir
+}
+
+private func addBottle(_ ws: Workspace, id: String = "bottle-1") throws -> Bottle {
+    let config = BottleConfig(id: id, name: "시험", createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+                              engineID: "e1", engineVersion: "1.0")
+    let bottle = Bottle(config: config, directory: ws.bottles.appending(path: id))
+    try fm.createDirectory(at: bottle.prefix, withIntermediateDirectories: true)
+    try JSONFile.write(config, to: bottle.directory.appending(path: "bottle.json"))
+    return bottle
+}
+
+@Test func 엔진_정보를_쓰고_읽는다() throws {
+    try withWorkspace { ws in
+        try installFakeEngine(ws)
+        #expect(ws.listEngines().map(\.manifest) == [manifest()])
+    }
+}
+
+@Test func 엔진_폴더_밖의_실행_파일은_거부한다() throws {
+    try withWorkspace { ws in
+        let dir = try installFakeEngine(ws, manifest: manifest(wine: "../../bin/sh"))
+        #expect(throws: RunnerError.self) { try ws.loadEngine(at: dir) }
+        #expect(ws.listEngines().isEmpty)
+    }
+}
+
+@Test func 보틀_설정을_쓰고_읽는다() throws {
+    try withWorkspace { ws in
+        let bottle = try addBottle(ws)
+        #expect(ws.listBottles().map(\.config) == [bottle.config])
+        #expect(!bottle.config.macFolderAccess)
+    }
+}
+
+@Test func 모르는_설정_형식은_읽지_않는다() throws {
+    try withWorkspace { ws in
+        let bottle = try addBottle(ws)
+        var config = bottle.config
+        config.formatVersion = 2
+        let file = bottle.directory.appending(path: "bottle.json")
+        try JSONFile.write(config, to: file)
+        #expect(throws: RunnerError.unsupportedFormat(2)) { try JSONFile.read(BottleConfig.self, from: file) }
+    }
+}
+
+@Test func 만들기에_실패하면_찌꺼기를_남기지_않는다() throws {
+    try withWorkspace { ws in
+        try installFakeEngine(ws)
+        let engine = try ws.engine(id: "e1")
+        #expect(throws: RunnerError.self) { try ws.createBottle(name: "실패", engine: engine) }
+        #expect(throws: RunnerError.emptyName) { try ws.createBottle(name: "  ", engine: engine) }
+        #expect(try fm.contentsOfDirectory(atPath: ws.bottles.path).isEmpty)
+    }
+}
+
+@Test func 보틀_폴더_밖은_삭제하지_않는다() throws {
+    try withWorkspace { ws in
+        let bottle = try addBottle(ws)
+        let elsewhere = ws.root.appending(path: "other")
+        try fm.copyItem(at: bottle.directory, to: elsewhere)
+        #expect(throws: RunnerError.outsideBottles) {
+            try ws.deleteBottle(Bottle(config: bottle.config, directory: elsewhere))
+        }
+        #expect(fm.fileExists(atPath: elsewhere.path))
+    }
+}
+
+@Test func 밖으로_나가는_링크만_끊고_원본은_그대로_둔다() throws {
+    try withWorkspace { ws in
+        let prefix = try addBottle(ws).prefix
+        let mac = ws.root.appending(path: "Documents")
+        try fm.createDirectory(at: mac, withIntermediateDirectories: true)
+        let original = mac.appending(path: "중요.txt")
+        try Data("원본".utf8).write(to: original)
+
+        let user = prefix.appending(path: "drive_c/users/me")
+        let dos = prefix.appending(path: "dosdevices")
+        try fm.createDirectory(at: user, withIntermediateDirectories: true)
+        try fm.createDirectory(at: dos, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: user.path + "/Documents", withDestinationPath: mac.path)
+        try fm.createSymbolicLink(atPath: dos.path + "/c:", withDestinationPath: "../drive_c")
+        try fm.createSymbolicLink(atPath: dos.path + "/z:", withDestinationPath: "/")
+        #expect(Isolation.outsideLinks(in: prefix) == ["dosdevices/z:", "drive_c/users/me/Documents"])
+
+        try Isolation.disconnect(prefix: prefix)
+        #expect(Isolation.outsideLinks(in: prefix).isEmpty)
+        #expect(try fm.contentsOfDirectory(atPath: dos.path) == ["c:"])
+        #expect(try fm.contentsOfDirectory(atPath: user.path + "/Documents").isEmpty)
+        #expect(try String(contentsOf: original, encoding: .utf8) == "원본")
+    }
+}
+
+@Test func 윈도우_프로그램에_맥_환경_변수를_넘기지_않는다() throws {
+    try withWorkspace { ws in
+        try installFakeEngine(ws)
+        let runner = try WineRunner(workspace: ws, bottle: addBottle(ws))
+        let env = runner.environment(base: ["HOME": "/h", "API_KEY": "x", "WINEPREFIX": "/other", "DYLD_X": "y"])
+        #expect(env["API_KEY"] == nil && env["DYLD_X"] == nil)
+        #expect(env["WINEPREFIX"] == runner.bottle.prefix.path)
+    }
+}
+
+@Test func 한국어_윈도우_로그도_읽는다() throws {
+    try withWorkspace { ws in
+        let file = ws.root.appending(path: "a.log")
+        // "가" UTF-8, 이어서 "가" CP949
+        try Data([0xEA, 0xB0, 0x80, 0x0A, 0xB0, 0xA1, 0x0D, 0x0A]).write(to: file)
+        #expect(ws.readLog(file) == "가\n가\n")
+    }
+}

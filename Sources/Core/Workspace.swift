@@ -1,0 +1,138 @@
+import Foundation
+
+/// engines, bottles, logs가 들어 있는 작업 폴더
+public struct Workspace: Sendable {
+    public let root: URL
+    public var engines: URL { root.appending(path: "engines") }
+    public var bottles: URL { root.appending(path: "bottles") }
+    public var logs: URL { root.appending(path: "logs") }
+
+    public init(root: URL) {
+        self.root = root.resolvingSymlinksInPath()
+    }
+
+    /// WINRUNNER_HOME, 앱에 기록된 경로, ~/develop/win-runner 순서로 찾는다.
+    public static func standard() -> Workspace {
+        let path = ProcessInfo.processInfo.environment["WINRUNNER_HOME"]
+            ?? Bundle.main.object(forInfoDictionaryKey: "WinRunnerHome") as? String
+            ?? NSHomeDirectory() + "/develop/win-runner"
+        return Workspace(root: URL(filePath: path, directoryHint: .isDirectory))
+    }
+
+    // MARK: 엔진
+
+    public func listEngines() -> [Engine] {
+        subfolders(of: engines).compactMap { try? loadEngine(at: $0) }
+    }
+
+    public func engine(id: String) throws -> Engine {
+        guard let engine = listEngines().first(where: { $0.id == id }) else {
+            throw RunnerError.engineNotFound(id)
+        }
+        return engine
+    }
+
+    func loadEngine(at directory: URL) throws -> Engine {
+        let manifest = try JSONFile.read(EngineManifest.self, from: directory.appending(path: "manifest.json"))
+        for path in [manifest.winePath, manifest.wineserverPath] {
+            guard !path.hasPrefix("/"), !path.split(separator: "/").contains("..") else {
+                throw RunnerError.badManifest("엔진 폴더 밖의 경로 \(path)")
+            }
+            guard FileManager.default.isExecutableFile(atPath: directory.appending(path: path).path) else {
+                throw RunnerError.badManifest("실행 파일 없음 \(path)")
+            }
+        }
+        return Engine(manifest: manifest, directory: directory)
+    }
+
+    // MARK: 보틀
+
+    /// bottle.json이 있는 폴더만 이 앱의 보틀로 본다.
+    public func listBottles() -> [Bottle] {
+        subfolders(of: bottles)
+            .compactMap { dir in
+                (try? JSONFile.read(BottleConfig.self, from: dir.appending(path: "bottle.json")))
+                    .flatMap { $0.id == dir.lastPathComponent ? Bottle(config: $0, directory: dir) : nil }
+            }
+            .sorted { $0.config.createdAt < $1.config.createdAt }
+    }
+
+    public func bottle(id: String) throws -> Bottle {
+        guard let bottle = listBottles().first(where: { $0.id == id }) else {
+            throw RunnerError.bottleNotFound(id)
+        }
+        return bottle
+    }
+
+    public func createBottle(name: String, engine: Engine) throws -> Bottle {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw RunnerError.emptyName }
+        let id = "bottle-" + UUID().uuidString.prefix(8).lowercased()
+        let directory = bottles.appending(path: id)
+        let config = BottleConfig(id: id, name: name, createdAt: Date(), engineID: engine.id,
+                                  engineVersion: engine.manifest.version)
+        let bottle = Bottle(config: config, directory: directory)
+        try FileManager.default.createDirectory(at: bottle.prefix, withIntermediateDirectories: true)
+        do {
+            let runner = WineRunner(workspace: self, bottle: bottle, engine: engine)
+            try runner.initializePrefix()
+            // 끝까지 성공한 보틀만 목록에 나오도록 설정은 마지막에 쓴다.
+            try JSONFile.write(config, to: directory.appending(path: "bottle.json"))
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+        return bottle
+    }
+
+    /// 보틀을 휴지통으로 옮긴다.
+    public func deleteBottle(_ bottle: Bottle) throws {
+        let directory = bottle.directory.standardizedFileURL
+        guard directory.deletingLastPathComponent().path == bottles.standardizedFileURL.path,
+              FileManager.default.fileExists(atPath: directory.appending(path: "bottle.json").path) else {
+            throw RunnerError.outsideBottles
+        }
+        if let engine = try? engine(id: bottle.config.engineID),
+           WineRunner(workspace: self, bottle: bottle, engine: engine).isActive() {
+            throw RunnerError.bottleRunning
+        }
+        try FileManager.default.trashItem(at: directory, resultingItemURL: nil)
+    }
+
+    // MARK: 로그
+
+    /// 최신 로그가 먼저 온다.
+    public func logFiles(for bottle: Bottle) -> [URL] {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: logs.appending(path: bottle.id), includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "log" }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+    }
+
+    /// 한국어 윈도우 프로그램은 CP949로 쓰기도 해서 줄마다 맞는 글자 방식을 고른다.
+    public func readLog(_ url: URL) -> String {
+        let cp949 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.dosKorean.rawValue)))
+        guard let data = try? Data(contentsOf: url) else { return "" }
+        return data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).map { line in
+            String(data: line, encoding: .utf8) ?? String(data: line, encoding: cp949)
+                ?? String(decoding: line, as: UTF8.self)
+        }.joined(separator: "\n").replacingOccurrences(of: "\r", with: "")
+    }
+
+    func newLogFile(for bottle: Bottle, program: String) throws -> URL {
+        let folder = logs.appending(path: bottle.id)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        let base = program.split(whereSeparator: { "/\\:".contains($0) }).last.map(String.init) ?? "program"
+        return folder.appending(path: "\(formatter.string(from: Date()))-\(base).log")
+    }
+
+    private func subfolders(of url: URL) -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(
+            at: url, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? [])
+            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+    }
+}
