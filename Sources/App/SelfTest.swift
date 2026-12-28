@@ -9,6 +9,28 @@ import Core
 @MainActor
 enum SelfTest {
     static var holdSwitcher = false
+    /// 사용자가 맥을 쓰는 동안에도 시험할 수 있게 창을 투명하게 하고, 초점과 단축키를 건드리지 않는다. Wine 창은 투명하게 만드는 시험용 엔진을 쓴다.
+    static let isInvisible = ProcessInfo.processInfo.environment["WINRUNNER_INVISIBLE"] != nil
+
+    static func hideIfAsked() {
+        guard isInvisible else { return }
+        func disable(_ type: AnyClass, _ name: String) {
+            guard let method = class_getInstanceMethod(type, NSSelectorFromString(name)) else { return print("no method", name) }
+            let nothing: @convention(block) (AnyObject) -> Bool = { _ in false }
+            method_setImplementation(method, imp_implementationWithBlock(nothing))
+        }
+        disable(NSApplication.self, "activate")
+        disable(NSApplication.self, "activateIgnoringOtherApps:")
+        disable(NSRunningApplication.self, "activateFromApplication:options:")
+        disable(NSRunningApplication.self, "activateWithOptions:")
+        NSApp.setActivationPolicy(.accessory)
+    }
+
+    static func dim(_ window: NSWindow) {
+        guard isInvisible else { return }
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+    }
 
     static func startIfAsked(_ model: AppModel) {
         guard let path = ProcessInfo.processInfo.environment["WINRUNNER_SELFTEST"] else { return }
@@ -34,6 +56,10 @@ enum SelfTest {
         switch words[0] {
         case "enter": model.enterWindowsMode()
         case "leave": mode.leave()
+        case "reopen": _ = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: false)
+        case "unhide": NSApp.unhide(nil) // Command+Tab으로 고른 것과 같다.
+        case "manager": mode.openManager()
+        case "quit": NSApp.terminate(nil)
         case "hotkey":
             if let hotKey = model.hotKey { HotKey.fire(hotKey.id) }
         case "snap": Snap(rawValue: words[1]).map(mode.snapFocused)
@@ -63,6 +89,13 @@ enum SelfTest {
                         eventNumber: count, clickCount: count, pressure: 1)!, atStart: false)
                 }
             }
+        case "image": // image <판> <파일>
+            guard let view = panel?.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return print("no panel") }
+            view.cacheDisplay(in: view.bounds, to: image)
+            try? image.representation(using: .png, properties: [:])?.write(to: URL(filePath: words[2]))
+        case "minimize": mode.taskWindows.filter { $0.title.contains(words[1]) }.forEach(mode.minimize)
+        case "bring": mode.taskWindows.first { $0.title.contains(words[1]) }.map(mode.bring)
+        case "catalog": print("catalog", mode.catalog.installed.map(\.name))
         case "visit": // 마지막 인터넷 창에서 연다.
             if case .browser(let model)? = mode.shellWindows.last?.kind { model.open(words[1]) }
         case "page":

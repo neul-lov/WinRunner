@@ -317,6 +317,7 @@ struct TaskbarView: View {
         Divider()
         Button("바탕화면 보기") { mode.showDesktop() }
         Button("잠금") { mode.showLock() }
+        Button("윈도우 관리(맥 화면)") { mode.openManager() }
         Button("맥으로 돌아가기") { mode.leave() }
     }
 }

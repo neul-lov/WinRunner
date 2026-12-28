@@ -34,9 +34,17 @@ final class ModePanel: NSPanel {
         collectionBehavior = [.ignoresCycle, .fullScreenNone]
         contentView = FirstClickView(rootView: AnyView(content.ignoresSafeArea()))
         setFrame(frame, display: true)
+        #if DEBUG
+        SelfTest.dim(self)
+        #endif
     }
 
-    override var canBecomeKey: Bool { takesKeys }
+    override var canBecomeKey: Bool {
+        #if DEBUG
+        if SelfTest.isInvisible { return false }
+        #endif
+        return takesKeys
+    }
     override var canBecomeMain: Bool { false }
     // 메뉴 막대 자리까지 덮어야 하므로 화면 안으로 밀어 넣지 않게 한다.
     override func constrainFrameRect(_ rect: NSRect, to screen: NSScreen?) -> NSRect { rect }

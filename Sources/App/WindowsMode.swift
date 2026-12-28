@@ -46,7 +46,7 @@ final class WindowsMode {
     @ObservationIgnored private var links: [BottleWindow.ID: Int] = [:]
     @ObservationIgnored private var wine: [pid_t: NSRunningApplication] = [:]
     @ObservationIgnored private var session = 0
-    @ObservationIgnored private var unlockedBottle: Bottle.ID?
+    @ObservationIgnored var openManager: () -> Void = {}
     @ObservationIgnored private var hiddenMainWindows: [NSWindow] = []
     @ObservationIgnored private var previousApp: NSRunningApplication?
     @ObservationIgnored private var observers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -82,7 +82,6 @@ final class WindowsMode {
         askedIcons = Set(icons.keys)
         iconRequests = [:]
         isOn = true
-        ModeSignal.publish(windowsMode: true)
         session += 1
         self.runner = runner
         windows = []
@@ -95,16 +94,28 @@ final class WindowsMode {
         catalog = ProgramCatalog(bottle: runner.bottle)
         status.refresh()
         findWine()
-        isLocked = unlockedBottle != runner.bottle.id
+        isLocked = false
 
         let front = NSWorkspace.shared.frontmostApplication
         previousApp = front?.processIdentifier == getpid() || front.map(isWine) == true ? nil : front
         hiddenMainWindows = NSApp.windows.filter { $0.isVisible && !($0 is ModePanel) && !($0 is ShellWindow) && $0.level == .normal }
+        NSApp.unhideWithoutActivation()
         buildPanels(on: screen)
         NSApp.activate()
         hiddenMainWindows.forEach { $0.orderOut(nil) }
         shellWindows.filter { !$0.isMinimizedInMode }.forEach { $0.orderFront(nil) }
-        if isLocked { lock?.makeKeyAndOrderFront(nil) } else { raiseWine() }
+        // 바탕화면이 맥을 덮은 뒤에 알린다. 먼저 알리면 윈도우 창이 잠깐 맥 위에 뜬다.
+        ModeSignal.publish(windowsMode: true)
+        raiseWine()
+
+        // 앱을 끄기 전에 보던 인터넷 창을 다시 연다. 윈도우 프로그램은 앱을 꺼도 계속 돌고 있다.
+        let pages = "pages." + runner.bottle.id
+        for address in UserDefaults.standard.stringArray(forKey: pages) ?? [] {
+            let model = BrowserModel(mode: self)
+            model.open(address)
+            openShell(.browser(model))
+        }
+        UserDefaults.standard.removeObject(forKey: pages)
 
         observe()
         setInput(on: true)
@@ -121,13 +132,13 @@ final class WindowsMode {
     }
 
     /// 맥으로 돌아간다. 윈도우 프로그램은 끄지 않고 숨기기만 한다.
-    func leave(activating next: NSRunningApplication? = nil) {
+    /// 보여 줄 맥 창이 없으면 이 앱도 숨긴다. 그래야 Command+Tab으로 다시 고른 것을 알 수 있다.
+    func leave(activating next: NSRunningApplication? = nil, hiding: Bool = true) {
         guard isOn else { return }
         isOn = false
         ModeSignal.publish(windowsMode: false)
-        if isLocked { unlockedBottle = nil } // 잠금화면에서 나갔으면 다시 올 때도 잠금화면부터
         isLocked = false
-        CommandTab.setMac(enabled: true)
+        if !tabKeys.isEmpty { CommandTab.setMac(enabled: true) }
         tabKeys.forEach { $0.remove() }
         tabKeys = []
         flyout = nil
@@ -152,6 +163,7 @@ final class WindowsMode {
                 hiddenMainWindows.first?.makeKeyAndOrderFront(nil)
             }
         }
+        if hiding, hiddenMainWindows.isEmpty { NSApp.hide(nil) }
         hiddenMainWindows = []
         previousApp = nil
     }
@@ -159,14 +171,17 @@ final class WindowsMode {
     /// 앱을 끝낼 때 부른다. 윈도우 프로그램은 숨은 채 계속 돌고, 다음에 윈도우 모드로 들어가면 다시 보인다.
     func shutDown() {
         ModeSignal.publish(windowsMode: false)
-        CommandTab.setMac(enabled: true)
+        if let runner {
+            let pages = shellWindows.compactMap { if case .browser(let model) = $0.kind, !model.address.isEmpty { model.address } else { nil } }
+            UserDefaults.standard.set(pages, forKey: "pages." + runner.bottle.id)
+        }
+        if !tabKeys.isEmpty { CommandTab.setMac(enabled: true) }
         helper?.stop()
     }
 
     func unlock() {
         guard isLocked, let lock else { return }
         isLocked = false
-        unlockedBottle = runner?.bottle.id
         let up = lock.frame.offsetBy(dx: 0, dy: lock.frame.height)
         let current = session
         NSAnimationContext.runAnimationGroup { context in
@@ -839,6 +854,9 @@ final class WindowsMode {
 
     /// 바탕화면 단축키와 마우스 감시. 게임이 전체 화면이면 꺼서 게임의 키와 성능을 건드리지 않는다.
     private func setInput(on: Bool) {
+        #if DEBUG
+        if SelfTest.isInvisible { return }
+        #endif
         monitors.forEach(NSEvent.removeMonitor)
         monitors = []
         hotKeys.forEach { $0.remove() }
@@ -881,6 +899,9 @@ final class WindowsMode {
 
     /// Command+Tab을 윈도우 창 전환으로 쓴다. 윈도우의 Alt+Tab처럼 전체 화면 게임 중에도 된다.
     private func takeCommandTab() {
+        #if DEBUG
+        if SelfTest.isInvisible { return }
+        #endif
         guard CommandTab.takeOver() else { return }
         tabKeys = [(cmdKey, 1), (cmdKey | shiftKey, -1)].compactMap { modifiers, step in
             HotKey(kVK_Tab, modifiers) { [weak self] in
@@ -963,6 +984,14 @@ final class WindowsMode {
                     // 다른 데스크탑으로 넘어가 맥 앱을 고르면 맥으로 돌아간다.
                     // 그 밖에는 맥 앱이 저절로 앞에 나온 것이다. 창은 가려져 있지만 키보드를 가져가므로 되찾는다.
                     if self.desktop?.isOnActiveSpace == false { self.leave(activating: app) } else { self.takeBack() }
+                }
+            }))
+        // 맥의 다른 데스크탑이나 전체 화면 앱으로 넘어가면 우리 바탕화면은 따라가지 않는다. 윈도우 창이 거기에 뜨지 않게 바로 맥으로 돌아간다.
+        observers.append((workspace, workspace.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.isOn, self.desktop?.isOnActiveSpace == false else { return }
+                    self.leave(activating: NSWorkspace.shared.frontmostApplication)
                 }
             }))
         let center = NotificationCenter.default

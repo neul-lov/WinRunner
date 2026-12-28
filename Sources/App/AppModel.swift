@@ -6,7 +6,8 @@ import Observation
 
 @MainActor @Observable
 final class AppModel {
-    nonisolated static let notepad = "notepad.exe"
+    /// 늘 여는 윈도우의 ID를 적어 두는 이름
+    private static let windows = "windowsBottle"
 
     private let workspace = Workspace.standard()
     private(set) var engines: [Engine] = []
@@ -22,6 +23,7 @@ final class AppModel {
     private(set) var isolated = false
     private(set) var log = ""
     var errorMessage: String?
+    @ObservationIgnored var openManager: () -> Void = {}
 
     var selected: Bottle? { bottles.first { $0.id == selection } }
 
@@ -32,8 +34,10 @@ final class AppModel {
         if engines != newEngines { engines = newEngines }
         if bottles != newBottles { bottles = newBottles }
         if selected == nil {
-            let last = UserDefaults.standard.string(forKey: "lastBottle")
-            selection = (bottles.first { $0.id == last } ?? bottles.first)?.id
+            // 진짜 컴퓨터처럼 늘 같은 윈도우를 연다. 아직 정하지 않았으면 스팀이 있는 것, 마지막에 쓰던 것 순서다.
+            let chosen = UserDefaults.standard.string(forKey: Self.windows), last = UserDefaults.standard.string(forKey: "lastBottle")
+            let bottle = bottles.first { $0.id == chosen } ?? bottles.first(where: SteamInstall.isInstalled) ?? bottles.first { $0.id == last } ?? bottles.first
+            if let bottle { choose(bottle.id) }
         }
     }
 
@@ -52,11 +56,22 @@ final class AppModel {
         if log != state.2 { log = state.2 }
     }
 
-    func create(name: String) {
+    /// 처음 열었을 때 쓸 윈도우를 만들고 바로 들어간다.
+    func createWindows() {
         guard let engine = engines.first else { return show(RunnerError.noEngine) }
-        perform("보틀을 만드는 중…") { [workspace] in
-            try workspace.createBottle(name: name, engine: engine).id
-        } then: { self.selection = $0 }
+        perform("윈도우를 준비하는 중… 1분쯤 걸립니다.") { [workspace] in
+            try workspace.createBottle(name: "윈도우", engine: engine).id
+        } then: { id in
+            self.reload()
+            self.choose(id)
+            self.busy = nil
+            self.enterWindowsMode()
+        }
+    }
+
+    func choose(_ id: Bottle.ID) {
+        selection = id
+        UserDefaults.standard.set(id, forKey: Self.windows)
     }
 
     func setEngine(_ id: Engine.ID, for bottle: Bottle) {
@@ -66,19 +81,6 @@ final class AppModel {
 
     func delete(_ bottle: Bottle) {
         perform("휴지통으로 옮기는 중…") { [workspace] in try workspace.deleteBottle(bottle) }
-    }
-
-    func runNotepad(in bottle: Bottle) {
-        // 윈도우 창은 윈도우 모드에서만 보인다.
-        enterWindowsMode()
-        guard windowsMode.isOn, let notepad = BottleProgram.builtIn.first(where: { $0.kind == .notepad }) else { return }
-        windowsMode.run(notepad)
-    }
-
-    func closeNotepad(in bottle: Bottle) {
-        perform("메모장에 종료를 요청하는 중…") { [workspace] in
-            try WineRunner(workspace: workspace, bottle: bottle).requestClose(Self.notepad)
-        }
     }
 
     func forceStop(_ bottle: Bottle) {
@@ -98,8 +100,12 @@ final class AppModel {
     }
 
     func enterWindowsMode() {
-        guard busy == nil, let bottle = selected else { return }
-        UserDefaults.standard.set(bottle.id, forKey: "lastBottle")
+        guard !windowsMode.isOn else { return }
+        guard busy == nil, let bottle = selected else {
+            openManager()
+            if busy == nil, bottles.isEmpty { createWindows() }
+            return
+        }
         do { windowsMode.enter(try WineRunner(workspace: workspace, bottle: bottle)) } catch { show(error) }
     }
 
@@ -147,5 +153,8 @@ final class AppModel {
         }
     }
 
-    private func show(_ error: Error) { errorMessage = error.localizedDescription }
+    private func show(_ error: Error) {
+        errorMessage = error.localizedDescription
+        openManager()
+    }
 }

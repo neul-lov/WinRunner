@@ -1,3 +1,4 @@
+import AppKit
 import Core
 import SwiftUI
 
@@ -13,27 +14,47 @@ struct WinRunnerApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
     var body: some Scene {
-        Window("WinRunner", id: "main") {
-            ContentView()
-                .environment(delegate.model)
-                .frame(minWidth: 720, minHeight: 460)
-        }
+        // 윈도우 관리 창은 AppDelegate가 필요할 때만 연다. 앱을 열면 바로 윈도우 화면으로 가기 때문이다.
+        Settings { EmptyView() }
+            .commands {
+                CommandGroup(replacing: .appSettings) {
+                    Button("윈도우로 가기") { delegate.model.enterWindowsMode() }
+                    Button("윈도우 관리…") { delegate.showManager() }.keyboardShortcut(",")
+                }
+            }
     }
 }
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
+    private var manager: NSWindow?
+    private var statusItem: NSStatusItem?
 
     // 주소로 열리면 didFinish보다 먼저 윈도우 모드에 들어가므로 되돌리기는 여기서 한다.
     func applicationWillFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        SelfTest.hideIfAsked()
+        if !SelfTest.isInvisible { CommandTab.setMac(enabled: true) }
+        #else
         CommandTab.setMac(enabled: true)
+        #endif
         ModeSignal.publish(windowsMode: false)
+        model.openManager = { [weak self] in self?.showManager() }
+        model.windowsMode.openManager = { [weak self] in self?.showManager() }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        if SelfTest.isInvisible {
+            model.enterWindowsMode()
+            return SelfTest.startIfAsked(model)
+        }
+        #endif
         model.registerHotKey()
         model.watchDesktopSwipe()
+        makeStatusItem()
+        model.enterWindowsMode()
         #if DEBUG
         SelfTest.startIfAsked(model)
         #endif
@@ -44,8 +65,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if urls.contains(where: { $0.scheme == "winrunner" && $0.host() == "windows" }) { model.enterWindowsMode() }
     }
 
+    /// Dock의 아이콘을 누르거나 앱을 다시 열면 하던 윈도우 화면으로 돌아간다.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        model.enterWindowsMode()
+        return false
+    }
+
+    /// 맥으로 돌아가면 이 앱을 숨겨 두므로, Command+Tab으로 고르면 여기로 온다.
+    func applicationDidUnhide(_ notification: Notification) {
+        if manager?.isVisible != true { model.enterWindowsMode() }
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? { menu(quit: false) }
+
     // 창을 닫아도 단축키로 윈도우 모드를 켤 수 있게 남아 있는다.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationWillTerminate(_ notification: Notification) { model.windowsMode.shutDown() }
+
+    // MARK: 맥 화면의 메뉴 막대
+
+    private func makeStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)
+        item.button?.imagePosition = .imageLeading
+        item.button?.title = "윈도우"
+        item.button?.toolTip = "누르면 하던 윈도우 화면으로 돌아갑니다. 오른쪽 버튼을 누르면 메뉴가 나옵니다."
+        item.button?.target = self
+        item.button?.action = #selector(statusItemClicked)
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        statusItem = item
+    }
+
+    @objc private func statusItemClicked() {
+        guard NSApp.currentEvent?.type == .rightMouseUp || NSApp.currentEvent?.modifierFlags.contains(.control) == true,
+              let button = statusItem?.button else { return model.enterWindowsMode() }
+        menu(quit: true).popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
+    }
+
+    private func menu(quit: Bool) -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(withTitle: "윈도우로 가기", action: #selector(goToWindows), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "윈도우 관리…", action: #selector(showManager), keyEquivalent: "").target = self
+        if quit {
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "WinRunner 종료", action: #selector(NSApplication.terminate), keyEquivalent: "").target = NSApp
+        }
+        return menu
+    }
+
+    @objc private func goToWindows() { model.enterWindowsMode() }
+
+    // MARK: 윈도우 관리 창
+
+    @objc func showManager() {
+        if manager == nil {
+            let host = NSHostingController(rootView: ContentView().environment(model).frame(minWidth: 560, minHeight: 300))
+            let window = NSWindow(contentViewController: host)
+            window.title = "윈도우 관리"
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            window.isReleasedWhenClosed = false
+            window.setContentSize(NSSize(width: 640, height: 380))
+            window.center()
+            window.setFrameAutosaveName("manager")
+            manager = window
+        }
+        if model.windowsMode.isOn { model.windowsMode.leave(hiding: false) }
+        manager?.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
 }

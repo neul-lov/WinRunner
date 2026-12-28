@@ -59,9 +59,17 @@ final class ShellWindow: NSPanel {
         collectionBehavior = [.fullScreenNone]
         contentView = FirstClickView(rootView: AnyView(ShellWindowView(window: self).environment(mode)))
         setFrame(frame, display: true)
+        #if DEBUG
+        SelfTest.dim(self)
+        #endif
     }
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool {
+        #if DEBUG
+        if SelfTest.isInvisible { return false }
+        #endif
+        return true
+    }
     override var canBecomeMain: Bool { true }
 
     override func becomeKey() { super.becomeKey(); isKey = true }
@@ -261,7 +269,6 @@ struct SettingsView: View {
             Text("전체 화면 게임을 하는 동안에는 '맥으로' 단축키만 동작합니다.").font(.system(size: 12)).foregroundStyle(theme.secondary)
         case .system:
             if let runner = mode.runner {
-                SettingRow(title: "보틀") { Text(runner.bottle.name) }
                 SettingRow(title: "윈도우 호환 엔진") { Text("\(runner.engine.manifest.name) \(runner.engine.manifest.version)") }
                 SettingRow(title: "맥 폴더 연결", detail: "꺼져 있으면 윈도우 프로그램이 맥의 개인 폴더를 열 수 없습니다.") {
                     Text(runner.bottle.config.macFolderAccess ? "켜짐" : "꺼짐")

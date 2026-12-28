@@ -159,8 +159,8 @@ public struct WineRunner: Sendable {
         env["WINRUNNER_HIDE_FROM_MAC"] = "1"
         // 윈도우 모드가 켜져 있을 때만 창을 보이게 한다. 꺼져 있으면 새로 뜨는 창과 오류 창도 숨는다.
         env["WINRUNNER_MODE"] = ModeSignal.name
-        // 맥에 바로가기와 파일 연결을 만들지 않게 한다.
-        env["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d"
+        // 맥에 바로가기와 파일 연결을 만들지 않게 한다. 오류가 난 프로그램은 디버거 창을 띄우지 않고 바로 끝나게 한다.
+        env["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d;winedbg.exe=d"
         return env
     }
 

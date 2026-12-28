@@ -71,7 +71,7 @@
  
              keyboardType = LMGetKbdType();
  
-@@ -222,6 +244,84 @@
+@@ -222,6 +244,92 @@
          [super dealloc];
      }
  
@@ -81,7 +81,15 @@
 +        enum winrunner_mode mode = winrunner_mode();
 +
 +        if (mode == WINRUNNER_MAC)
++        {
++            /* If anything unhides us later, the windows must still be behind the desktop picture. */
++            for (WineWindow* window in [NSApp windows])
++            {
++                if ([window isKindOfClass:[WineWindow class]])
++                    [window setLevel:[window minimumLevelForActive:NO]];
++            }
 +            [NSApp hide:nil];
++        }
 +        else if ([NSApp isHidden])
 +            [NSApp unhideWithoutActivation];
 +        [self adjustWindowLevels];
@@ -156,7 +164,7 @@
      - (void) transformProcessToForeground:(BOOL)activateIfTransformed
      {
          /* WinRunner draws its own taskbar and switcher, so it asks for programs
-@@ -564,8 +664,9 @@
+@@ -564,8 +672,9 @@
          NSUInteger nextFloatingIndex = 0;
          __block NSInteger maxLevel = NSIntegerMin;
          __block NSInteger maxNonfloatingLevel = NSNormalWindowLevel;
@@ -167,7 +175,7 @@
          __block WineWindow* prev = nil;
          WineWindow* window;
  
-@@ -606,7 +707,7 @@
+@@ -606,7 +715,7 @@
              {
                  if (minFloatingLevel <= maxNonfloatingLevel)
                      minFloatingLevel = maxNonfloatingLevel + 1;
@@ -176,7 +184,7 @@
                      newLevel = minFloatingLevel;
              }
  
-@@ -1982,6 +2083,7 @@
+@@ -1982,6 +2091,7 @@
          NSDictionary *userInfo;
  
          if ([NSApp isActive]) return;  /* Nothing to do. */
@@ -184,7 +192,17 @@
  
          if (!ignore ||
              ![NSApplication instancesRespondToSelector:@selector(yieldActivationToApplication:)])
-@@ -2193,6 +2295,7 @@
+@@ -2104,6 +2214,9 @@
+     {
+         WineWindow *bestOption = nil;
+ 
++        /* WinRunner's taskbar decides. */
++        if (winrunner_mode() != WINRUNNER_NONE) return;
++
+         if ([self isAnyWineWindowVisible])
+             return;
+ 
+@@ -2193,6 +2306,7 @@
              [self setMode:mode forDisplay:[displayID unsignedIntValue]];
          }
  
@@ -192,6 +210,14 @@
          [self updateFullscreenWindows];
          [self adjustWindowLevels:YES];
  
+@@ -2242,6 +2356,7 @@
+     - (void) applicationDidUnhide:(NSNotification*)aNotification
+     {
+         [self adjustWindowLevels];
++        if (winrunner_mode() == WINRUNNER_MAC) [self applyWinRunnerMode];
+     }
+ 
+     - (BOOL) applicationShouldHandleReopen:(NSApplication*)theApplication hasVisibleWindows:(BOOL)flag
 --- a/dlls/winemac.drv/cocoa_status_item.m
 +++ b/dlls/winemac.drv/cocoa_status_item.m
 @@ -55,7 +55,9 @@
@@ -205,9 +231,27 @@
              // This is a retain cycle which is broken in -removeFromStatusBar.
              [item setView:self];
  
+--- a/dlls/winemac.drv/cocoa_window.h
++++ b/dlls/winemac.drv/cocoa_window.h
+@@ -35,6 +35,7 @@
+     BOOL maximized;
+     BOOL fullscreen;
+     BOOL pendingMinimize;
++    BOOL minimizedForWinRunner;
+     BOOL pendingOrderOut;
+     BOOL savedVisibleState;
+     BOOL drawnSinceShown;
 --- a/dlls/winemac.drv/cocoa_window.m
 +++ b/dlls/winemac.drv/cocoa_window.m
-@@ -1134,6 +1134,12 @@
+@@ -194,6 +194,7 @@
+ 
+ static inline BOOL stage_manager_enabled(void)
+ {
++    if (winrunner_mode() != WINRUNNER_NONE) return FALSE; /* see -minimizeForWine */
+     /* There is no documented way to determine if Stage Manager is enabled,
+      * but this seems like the best option.
+      */
+@@ -1134,6 +1135,12 @@
          else
              level = NSNormalWindowLevel;
  
@@ -220,7 +264,7 @@
          if (active)
          {
              BOOL captured;
-@@ -1145,7 +1151,7 @@
+@@ -1145,7 +1152,7 @@
                  if (captured)
                      level = CGShieldingWindowLevel() + 1; /* Need +1 or we don't get mouse moves */
                  else
@@ -229,7 +273,16 @@
  
                  if (self.floating)
                      level++;
-@@ -1618,7 +1624,13 @@
+@@ -1243,7 +1250,7 @@
+                     else
+                     {
+                         [self setStyleMask:([self styleMask] | NSWindowStyleMaskMiniaturizable)];
+-                        [super miniaturize:nil];
++                        [self minimizeForWine];
+                         discard |= event_mask_for_type(WINDOW_BROUGHT_FORWARD);
+                     }
+                 }
+@@ -1618,7 +1625,13 @@
              WineWindow* child;
  
              [controller transformProcessToForeground:!self.preventsAppActivation];
@@ -244,7 +297,7 @@
                  [NSApp unhide:nil];
              wasVisible = [self isVisible];
  
-@@ -1688,7 +1700,7 @@
+@@ -1688,7 +1701,7 @@
                  // Again, temporarily set level to make sure we can order to
                  // the right place.
                  next = [controller frontWineWindow];
@@ -253,3 +306,62 @@
                      [self setLevel:[next level]];
                  [self orderFront:nil];
                  needAdjustWindowLevels = TRUE;
+@@ -1708,7 +1721,7 @@
+             if (pendingMinimize)
+             {
+                 [self setStyleMask:([self styleMask] | NSWindowStyleMaskMiniaturizable)];
+-                [super miniaturize:nil];
++                [self minimizeForWine];
+                 pendingMinimize = FALSE;
+             }
+ 
+@@ -1766,6 +1779,7 @@
+         [self setOpaque:NO];
+         drawnSinceShown = NO;
+         savedVisibleState = FALSE;
++        minimizedForWinRunner = FALSE;
+         if (wasVisible && wasOnActiveSpace && fullscreen)
+             [controller updateFullscreenWindows];
+         [controller adjustWindowLevels];
+@@ -2424,6 +2438,41 @@
+ 
+             [super sendEvent:event];
+         }
++    }
++
++    /* A minimized window gets a tile in the Mac's Dock, and clicking that brings the window to the Mac.
++       WinRunner has its own taskbar, so just take the window off the screen. */
++    - (void) minimizeForWine
++    {
++        if (winrunner_mode() == WINRUNNER_NONE)
++        {
++            [super miniaturize:nil];
++            return;
++        }
++        [self becameIneligibleParentOrChild];
++        [self orderOut:nil];
++        savedVisibleState = FALSE;
++        minimizedForWinRunner = TRUE;
++        [self windowDidMiniaturize:nil];
++    }
++
++    - (BOOL) isMiniaturized
++    {
++        return minimizedForWinRunner || [super isMiniaturized];
++    }
++
++    - (void) deminiaturize:(id)sender
++    {
++        if (!minimizedForWinRunner)
++        {
++            [super deminiaturize:sender];
++            return;
++        }
++        minimizedForWinRunner = FALSE;
++        [self setLevel:[self minimumLevelForActive:NO]];
++        [self orderFront:nil];
++        if ([NSApp isHidden]) savedVisibleState = TRUE;
++        [self windowDidDeminiaturize:nil];
+     }
+ 
+     - (void) miniaturize:(id)sender

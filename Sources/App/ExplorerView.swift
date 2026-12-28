@@ -43,7 +43,7 @@ final class ExplorerModel {
     }
 
     func go(_ url: URL) {
-        guard files.contains(url) else { mode?.show("보틀 밖의 폴더는 열 수 없습니다."); return }
+        guard files.contains(url) else { mode?.show("윈도우 밖의 폴더는 열 수 없습니다."); return }
         guard url.standardizedFileURL.path != folder.standardizedFileURL.path else { return reload() }
         back.append(folder)
         forward = []
