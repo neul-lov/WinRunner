@@ -37,6 +37,8 @@ patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-start-race.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/ntdll-sync.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/ntdll-vulkan.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/wow64cpu-rosetta.patch"
+patch -d "$work/wine-11.23" -p1 < "$app/engine/mfreadwrite-shared.patch"
+patch -d "$work/wine-11.23" -p1 < "$app/engine/msvproc-chroma.patch"
 mkdir -p "$work/inotify/sys"
 cp "$downloads/libinotify-20240724.h" "$work/inotify/sys/inotify.h"
 ln -s "$base/Wine Devel.app/Contents/Resources/wine/lib/libinotify.0.dylib" "$work/inotify/libinotify.dylib"
@@ -51,7 +53,8 @@ arch -x86_64 ../wine-11.23/configure --build=x86_64-apple-darwin --enable-archs=
   CC="/usr/bin/clang -arch x86_64" OBJC="/usr/bin/clang -arch x86_64" \
   INOTIFY_CFLAGS="-I$work/inotify" INOTIFY_LIBS="-L$work/inotify -linotify" ac_cv_func_pipe2=no > configure.log 2>&1
 arch -x86_64 /usr/bin/make -j8 dlls/winemac.drv/winemac.so programs/notepad/x86_64-windows/notepad.exe \
-  dlls/ntdll/ntdll.so server/wineserver dlls/wow64cpu/x86_64-windows/wow64cpu.dll > make.log 2>&1
+  dlls/ntdll/ntdll.so server/wineserver dlls/wow64cpu/x86_64-windows/wow64cpu.dll \
+  dlls/mfreadwrite/x86_64-windows/mfreadwrite.dll dlls/msvproc/x86_64-windows/msvproc.dll > make.log 2>&1
 
 # 기본 엔진도 윈도우 모드에서만 창이 보이도록 맥 창 코드만 바꾼다. 원본은 winemac.so.orig로 남긴다.
 unix="Wine Devel.app/Contents/Resources/wine/lib/wine/x86_64-unix"
@@ -73,6 +76,8 @@ wine="$new/Wine Devel.app/Contents/Resources/wine"
 cp dlls/ntdll/ntdll.so "$lib/x86_64-unix/"
 # Rosetta에서 32비트 프로그램이 64비트 코드로 넘어갈 때 잘못된 모드로 이어져 무한 반복하는 오류를 막는다.
 cp dlls/wow64cpu/x86_64-windows/wow64cpu.dll "$lib/x86_64-windows/"
+# Unity 게임의 영상이 까맣게 나오거나 색이 번지지 않게 한다. 64비트 게임에만 적용된다.
+cp dlls/mfreadwrite/x86_64-windows/mfreadwrite.dll dlls/msvproc/x86_64-windows/msvproc.dll "$lib/x86_64-windows/"
 cp server/wineserver "$wine/bin/"
 # 공식 빌드처럼 엔진에 든 라이브러리를 찾게 한다.
 install_name_tool -add_rpath @loader_path/../../ "$lib/x86_64-unix/ntdll.so"
