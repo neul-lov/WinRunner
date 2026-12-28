@@ -36,6 +36,7 @@ patch -d "$work/wine-11.23" -p1 < "$app/engine/notepad-utf8.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-start-race.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/ntdll-sync.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/ntdll-vulkan.patch"
+patch -d "$work/wine-11.23" -p1 < "$app/engine/ntdll-rosetta-suspend.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/wow64cpu-rosetta.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/mfreadwrite-shared.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/msvproc-chroma.patch"
@@ -73,6 +74,7 @@ cp dlls/winemac.drv/winemac.so "$work/dxmt/x86_64-unix/winemetal.so" "$lib/x86_6
 cp "$work"/dxmt/x86_64-windows/*.dll "$lib/x86_64-windows/"
 cp "$work"/dxmt/i386-windows/*.dll "$lib/i386-windows/"
 wine="$new/Wine Devel.app/Contents/Resources/wine"
+# Rosetta에서 다른 스레드가 멈춰 세운 순간 스레드가 끝없이 도는 오류도 고쳤다(스팀이 코어 하나를 계속 쓰던 것). 시험은 engine/tests/suspend-spin.c.
 cp dlls/ntdll/ntdll.so "$lib/x86_64-unix/"
 # Rosetta에서 32비트 프로그램이 64비트 코드로 넘어갈 때 잘못된 모드로 이어져 무한 반복하는 오류를 막는다.
 cp dlls/wow64cpu/x86_64-windows/wow64cpu.dll "$lib/x86_64-windows/"

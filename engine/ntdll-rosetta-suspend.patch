@@ -1,0 +1,54 @@
+Subject: [PATCH] ntdll: Finish an interrupted _thread_set_tsd_base call of the dispatchers under Rosetta 2.
+
+A signal (SuspendThread or GetThreadContext from another thread) that arrives during that system call made the thread
+loop in the dispatcher forever with a full core. Seen in Steam's steamwebhelper (Chrome_IOThread), which kept running
+even after Steam was closed. engine/tests/suspend-spin.c reproduces it within seconds.
+License: LGPL-2.1-or-later (Wine).
+---
+--- a/dlls/ntdll/unix/signal_x86_64.c
++++ b/dlls/ntdll/unix/signal_x86_64.c
+@@ -2534,7 +2534,34 @@
+ 
+     if (is_inside_syscall( data, RSP_sig(sigcontext) )) abort_thread( 0 );
+     user_mode_abort_thread( 0, get_syscall_frame( data ));
++}
++
++
++#ifdef __APPLE__
++/***********************************************************************
++ *           skip_tsd_base_syscall
++ *
++ * When a signal interrupts the _thread_set_tsd_base system call of the dispatchers under Rosetta 2, the saved context
++ * points at the syscall instruction again, but Rax may already have been replaced by the low half of Rdi. Returning
++ * there runs a random system call number, which raises SIGSYS; sigsys_handler() takes it for a Windows system call
++ * and overwrites the current syscall frame, and the thread then loops in the dispatcher forever. Do the call here
++ * and continue after it instead; the dispatchers don't use Rax from it. This changes GSBASE, so it must be the last
++ * thing done in the handler.
++ */
++static inline void skip_tsd_base_syscall( ucontext_t *sigcontext )
++{
++    static const BYTE code[] = { 0xb8, 0x03, 0x00, 0x00, 0x03, 0x0f, 0x05 };  /* movl $0x3000003,%eax; syscall */
++    extern const BYTE __wine_syscall_dispatcher_code[] __asm__( "___wine_syscall_dispatcher" );
++    extern const BYTE __wine_unix_call_dispatcher_code[] __asm__( "___wine_unix_call_dispatcher" );
++    const BYTE *rip = (const BYTE *)RIP_sig(sigcontext);
++
++    if (!((rip >= __wine_syscall_dispatcher_code + 5 && rip < __wine_syscall_dispatcher_code + 0x400) ||
++          (rip >= __wine_unix_call_dispatcher_code + 5 && rip < __wine_unix_call_dispatcher_code + 0x200))) return;
++    if (memcmp( rip - 5, code, sizeof(code) )) return;
++    RIP_sig(sigcontext) += 2;
++    _thread_set_tsd_base( RDI_sig(sigcontext) );
+ }
++#endif
+ 
+ 
+ /**********************************************************************
+@@ -2606,6 +2633,9 @@
+         wait_suspend( &context.c );
+         restore_context( data, &context, sigcontext );
+     }
++#ifdef __APPLE__
++    skip_tsd_base_syscall( sigcontext );
++#endif
+ }
+ 
+ 
