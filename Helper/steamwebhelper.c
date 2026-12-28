@@ -1,7 +1,8 @@
 // 스팀 화면을 그리는 steamwebhelper.exe를 대신 실행하는 작은 프로그램.
 // 스팀은 화면을 다른 프로세스에서 그려 창에 보내는데, 맥용 Wine은 이것을 지원하지 않아 로그인 창이 까맣게 나온다.
 // 원래 파일(steamwebhelper_real.exe)에 한 프로세스에서 그리라는 옵션을 붙여 실행하고 끝날 때까지 기다린다.
-// 이렇게 그릴 때 상점이 WebGL을 쓰려 하면 'Validating command decoder is not supported' 오류로 스팀 화면 전체가 꺼지므로 WebGL도 끈다.
+// --disable-software-rasterizer는 붙이지 않는다. 붙이면 상점의 영상이 재생될 때 'Validating command decoder is not supported' 오류로
+// 스팀 화면 전체가 꺼졌다 켜지기를 되풀이한다. WebGL은 CPU로 그려 느리므로 끈다.
 typedef unsigned short WCHAR;
 typedef unsigned int DWORD;
 typedef void *HANDLE;
@@ -17,7 +18,7 @@ API void __stdcall ExitProcess(DWORD);
 
 static WCHAR exe[1024], command[32768];
 static const WCHAR suffix[] = u"_real.exe";
-static const WCHAR options[] = u" --in-process-gpu --disable-gpu --disable-gpu-compositing --disable-software-rasterizer"
+static const WCHAR options[] = u" --in-process-gpu --disable-gpu --disable-gpu-compositing"
     u" --disable-3d-apis --disable-accelerated-2d-canvas --disable-accelerated-video-decode";
 
 void start(void) {
