@@ -1,0 +1,255 @@
+--- a/dlls/winemac.drv/cocoa_app.h
++++ b/dlls/winemac.drv/cocoa_app.h
+@@ -34,6 +34,20 @@
+ };
+ 
+ 
++/* WinRunner shows Windows programs only while its Windows mode is on. It publishes
++   the mode through the Darwin notification named by WINRUNNER_MODE. */
++enum winrunner_mode
++{
++    WINRUNNER_NONE,     /* not started by WinRunner */
++    WINRUNNER_MAC,      /* the user is looking at the Mac, or WinRunner is not running: show nothing */
++    WINRUNNER_WINDOWS,  /* the user is in Windows mode: stay above everything of the Mac */
++};
++extern enum winrunner_mode winrunner_mode(void);
++
++/* Base window level in Windows mode. Above the Dock (20), notifications (23) and the
++   menu bar (24), below pop-up menus (101). WinRunner's own windows use nearby levels. */
++#define WINRUNNER_BASE_LEVEL 30
++
+ @class WineEventQueue;
+ @class WineWindow;
+ @protocol WineClipCursorHandler;
+@@ -106,6 +120,7 @@
+     + (WineApplicationController*) sharedController;
+ 
+     - (void) transformProcessToForeground:(BOOL)activateIfTransformed;
++    - (void) applyWinRunnerMode;
+     - (void) tryToActivateIgnoringOtherApps:(BOOL)ignore;
+ 
+     - (BOOL) registerEventQueue:(WineEventQueue*)queue;
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -26,10 +26,31 @@
+ #import "cocoa_event.h"
+ #import "cocoa_window.h"
+ 
++#include <errno.h>
++#include <notify.h>
++#include <signal.h>
++
+ #pragma GCC diagnostic ignored "-Wdeclaration-after-statement"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(macdrv);
+ 
++static int winrunner_token = NOTIFY_TOKEN_INVALID;
++static dispatch_source_t winrunner_exit_source;
++static pid_t winrunner_exited;
++
++/* State: bit 0 is set in Windows mode, the rest is the process ID of WinRunner. */
++enum winrunner_mode winrunner_mode(void)
++{
++    uint64_t state = 0;
++    pid_t pid;
++
++    if (winrunner_token == NOTIFY_TOKEN_INVALID) return WINRUNNER_NONE;
++    if (notify_get_state(winrunner_token, &state) || !(state & 1)) return WINRUNNER_MAC;
++    pid = state >> 1;
++    if (!pid || pid == winrunner_exited || (kill(pid, 0) && errno == ESRCH)) return WINRUNNER_MAC;
++    return WINRUNNER_WINDOWS;
++}
++
+ static NSString* const WineAppWaitQueryResponseMode = @"WineAppWaitQueryResponseMode";
+ 
+ // Private notifications that are reliably dispatched when a window is moved by dragging its titlebar.
+@@ -188,6 +209,7 @@
+             }
+ 
+             [self setupObservations];
++            [self followWinRunner];
+ 
+             keyboardType = LMGetKbdType();
+ 
+@@ -222,6 +244,84 @@
+         [super dealloc];
+     }
+ 
++    /* Hide or show all windows of this process. */
++    - (void) applyWinRunnerMode
++    {
++        enum winrunner_mode mode = winrunner_mode();
++
++        if (mode == WINRUNNER_MAC)
++            [NSApp hide:nil];
++        else if ([NSApp isHidden])
++            [NSApp unhideWithoutActivation];
++        [self adjustWindowLevels];
++    }
++
++    /* If WinRunner goes away without telling us, hide. The windows come back the next time Windows mode is on. */
++    - (void) watchWinRunnerExit
++    {
++        uint64_t state = 0;
++        pid_t pid;
++
++        if (winrunner_exit_source)
++        {
++            dispatch_source_cancel(winrunner_exit_source);
++            dispatch_release(winrunner_exit_source);
++            winrunner_exit_source = NULL;
++        }
++        winrunner_exited = 0;
++        if (notify_get_state(winrunner_token, &state) || !(pid = state >> 1)) return;
++        winrunner_exit_source = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, pid, DISPATCH_PROC_EXIT,
++                                                       dispatch_get_main_queue());
++        dispatch_source_set_event_handler(winrunner_exit_source, ^{
++            winrunner_exited = pid;
++            [self applyWinRunnerMode];
++        });
++        dispatch_resume(winrunner_exit_source);
++    }
++
++    /* State: window number (32 bits), then the left and top of the frame (16 bits each, from the
++       top left of the main screen). Both are INT16_MIN when the drag has ended. */
++    - (void) dragForWinRunner:(int)token
++    {
++        uint64_t state = 0;
++        int16_t x, y;
++        WineWindow* window;
++
++        if (notify_get_state(token, &state)) return;
++        x = state >> 16;
++        y = state;
++        window = (WineWindow*)[NSApp windowWithWindowNumber:state >> 32];
++        if (![window isKindOfClass:[WineWindow class]]) return;
++
++        if (x == INT16_MIN)
++        {
++            if ([windowsBeingDragged containsObject:window]) [self handleWindowDrag:window begin:NO];
++            return;
++        }
++        if (![windowsBeingDragged containsObject:window]) [self handleWindowDrag:window begin:YES];
++        [window setFrameTopLeftPoint:NSMakePoint(x, NSMaxY([[[NSScreen screens] firstObject] frame]) - y)];
++    }
++
++    - (void) followWinRunner
++    {
++        const char* name = getenv("WINRUNNER_MODE");
++        char drag[256];
++        int token;
++
++        if (!name || !name[0] || snprintf(drag, sizeof(drag), "%s.drag", name) >= sizeof(drag)) return;
++        if (notify_register_dispatch(name, &winrunner_token, dispatch_get_main_queue(), ^(int t) {
++                [self watchWinRunnerExit];
++                [self applyWinRunnerMode];
++            }))
++        {
++            winrunner_token = NOTIFY_TOKEN_INVALID;
++            return;
++        }
++        notify_register_dispatch(drag, &token, dispatch_get_main_queue(), ^(int t) { [self dragForWinRunner:t]; });
++        [self watchWinRunnerExit];
++        [self applyWinRunnerMode];
++    }
++
+     - (void) transformProcessToForeground:(BOOL)activateIfTransformed
+     {
+         /* WinRunner draws its own taskbar and switcher, so it asks for programs
+@@ -564,8 +664,9 @@
+         NSUInteger nextFloatingIndex = 0;
+         __block NSInteger maxLevel = NSIntegerMin;
+         __block NSInteger maxNonfloatingLevel = NSNormalWindowLevel;
++        BOOL inWindowsMode = winrunner_mode() == WINRUNNER_WINDOWS;
+         /* Windows with WS_EX_TOPMOST should have a window level higher than the macOS dock */
+-        __block NSInteger minFloatingLevel = kCGDockWindowLevel + 1;
++        __block NSInteger minFloatingLevel = inWindowsMode ? WINRUNNER_BASE_LEVEL + 1 : kCGDockWindowLevel + 1;
+         __block WineWindow* prev = nil;
+         WineWindow* window;
+ 
+@@ -606,7 +707,7 @@
+             {
+                 if (minFloatingLevel <= maxNonfloatingLevel)
+                     minFloatingLevel = maxNonfloatingLevel + 1;
+-                if (newLevel < minFloatingLevel)
++                if (newLevel < minFloatingLevel && winrunner_mode() != WINRUNNER_MAC)
+                     newLevel = minFloatingLevel;
+             }
+ 
+@@ -1982,6 +2083,7 @@
+         NSDictionary *userInfo;
+ 
+         if ([NSApp isActive]) return;  /* Nothing to do. */
++        if (winrunner_mode() == WINRUNNER_MAC) return;
+ 
+         if (!ignore ||
+             ![NSApplication instancesRespondToSelector:@selector(yieldActivationToApplication:)])
+@@ -2193,6 +2295,7 @@
+             [self setMode:mode forDisplay:[displayID unsignedIntValue]];
+         }
+ 
++        if (winrunner_mode() == WINRUNNER_MAC) [NSApp hide:nil];
+         [self updateFullscreenWindows];
+         [self adjustWindowLevels:YES];
+ 
+--- a/dlls/winemac.drv/cocoa_status_item.m
++++ b/dlls/winemac.drv/cocoa_status_item.m
+@@ -55,7 +55,9 @@
+         self = [super initWithFrame:NSMakeRect(0, 0, thickness, thickness)];
+         if (self)
+         {
+-            item = [[statusBar statusItemWithLength:NSSquareStatusItemLength] retain];
++            /* WinRunner covers the menu bar in Windows mode and shows nothing of Windows on the Mac. */
++            if (!getenv("WINRUNNER_MODE"))
++                item = [[statusBar statusItemWithLength:NSSquareStatusItemLength] retain];
+             // This is a retain cycle which is broken in -removeFromStatusBar.
+             [item setView:self];
+ 
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -1134,6 +1134,12 @@
+         else
+             level = NSNormalWindowLevel;
+ 
++        /* Hiding does not work until the process has finished launching, so also stay behind the desktop picture. */
++        if (winrunner_mode() == WINRUNNER_MAC)
++            return CGWindowLevelForKey(kCGDesktopWindowLevelKey) - 1;
++        if (winrunner_mode() == WINRUNNER_WINDOWS)
++            level = WINRUNNER_BASE_LEVEL + (self.floating ? 1 : 0);
++
+         if (active)
+         {
+             BOOL captured;
+@@ -1145,7 +1151,7 @@
+                 if (captured)
+                     level = CGShieldingWindowLevel() + 1; /* Need +1 or we don't get mouse moves */
+                 else
+-                    level = NSStatusWindowLevel + 1;
++                    level = winrunner_mode() == WINRUNNER_WINDOWS ? WINRUNNER_BASE_LEVEL + 8 : NSStatusWindowLevel + 1;
+ 
+                 if (self.floating)
+                     level++;
+@@ -1618,7 +1624,13 @@
+             WineWindow* child;
+ 
+             [controller transformProcessToForeground:!self.preventsAppActivation];
+-            if ([NSApp isHidden])
++            if (winrunner_mode() == WINRUNNER_MAC)
++            {
++                [self setLevel:[self minimumLevelForActive:NO]];
++                [NSApp hide:nil];
++                dispatch_async(dispatch_get_main_queue(), ^{ [[WineApplicationController sharedController] applyWinRunnerMode]; });
++            }
++            else if ([NSApp isHidden])
+                 [NSApp unhide:nil];
+             wasVisible = [self isVisible];
+ 
+@@ -1688,7 +1700,7 @@
+                 // Again, temporarily set level to make sure we can order to
+                 // the right place.
+                 next = [controller frontWineWindow];
+-                if (next && [self level] < [next level])
++                if (next && [self level] < [next level] && winrunner_mode() != WINRUNNER_MAC)
+                     [self setLevel:[next level]];
+                 [self orderFront:nil];
+                 needAdjustWindowLevels = TRUE;

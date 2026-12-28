@@ -7,23 +7,24 @@ import SwiftUI
 @MainActor @Observable
 final class ShellWindow: NSPanel {
     enum Kind {
-        case explorer(ExplorerModel), settings, run
+        case explorer(ExplorerModel), browser(BrowserModel), settings, run
 
         var name: String {
-            switch self { case .explorer: "explorer"; case .settings: "settings"; case .run: "run" }
+            switch self { case .explorer: "explorer"; case .browser: "browser"; case .settings: "settings"; case .run: "run" }
         }
         @MainActor var title: String {
-            switch self { case .explorer(let model): model.title; case .settings: "설정"; case .run: "실행" }
+            switch self { case .explorer(let model): model.title; case .browser(let model): model.title; case .settings: "설정"; case .run: "실행" }
         }
         var size: NSSize {
             switch self {
             case .explorer: NSSize(width: 980, height: 600)
+            case .browser: NSSize(width: 1180, height: 760)
             case .settings: NSSize(width: 900, height: 600)
             case .run: NSSize(width: 420, height: 190)
             }
         }
         var icon: BottleProgram.Kind {
-            switch self { case .explorer: .files; case .settings: .settings; case .run: .terminal }
+            switch self { case .explorer: .files; case .browser: .browser; case .settings: .settings; case .run: .terminal }
         }
     }
 
@@ -49,7 +50,7 @@ final class ShellWindow: NSPanel {
         super.init(contentRect: frame, styleMask: resizable(kind) ? [.borderless, .nonactivatingPanel, .resizable] : [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
-        isFloatingPanel = false
+        level = .modeWindow
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
@@ -67,6 +68,7 @@ final class ShellWindow: NSPanel {
     override func resignKey() { super.resignKey(); isKey = false }
 
     override func close() {
+        if case .browser(let model) = kind { model.stop() }
         super.close()
         mode?.shellClosed(self)
     }
@@ -123,6 +125,7 @@ private struct ShellWindowView: View {
             Group {
                 switch window.kind {
                 case .explorer(let model): ExplorerView(model: model)
+                case .browser(let model): BrowserView(model: model)
                 case .settings: SettingsView()
                 case .run: RunView(window: window)
                 }

@@ -63,6 +63,42 @@ enum SelfTest {
                         eventNumber: count, clickCount: count, pressure: 1)!, atStart: false)
                 }
             }
+        case "visit": // 마지막 인터넷 창에서 연다.
+            if case .browser(let model)? = mode.shellWindows.last?.kind { model.open(words[1]) }
+        case "page":
+            if case .browser(let model)? = mode.shellWindows.last?.kind {
+                print("page", model.title, model.address, model.problem ?? "-", model.items.map { "\($0.file.path) \($0.state)" })
+            }
+        case "drag": // drag <판> <x> <y>: 제목 줄을 1초 동안 끌면서 제목 줄과 창이 벌어진 거리를 잰다.
+            guard let panel = panel as? ModePanel, let dx = Double(words[2]), let dy = Double(words[3]) else { return print("no panel") }
+            let start = NSPoint(x: panel.frame.minX + 100, y: panel.frame.midY)
+            func send(_ type: NSEvent.EventType, _ mouse: NSPoint) {
+                TitleBars.testMouse = mouse
+                panel.sendEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: 100, y: 16), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+            }
+            func gap() -> Double {
+                let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+                let below = list.drop { $0[kCGWindowNumber as String] as? Int != panel.windowNumber }.dropFirst().first
+                guard let below, let frame = CGRect(dictionaryRepresentation: below[kCGWindowBounds as String] as! NSDictionary) else { return -1 }
+                let top = mode.flipped(panel.frame)
+                return hypot(frame.minX - top.minX, frame.minY - top.minY)
+            }
+            Task {
+                send(.leftMouseDown, start)
+                var gaps: [Double] = []
+                for step in 1...60 {
+                    send(.leftMouseDragged, NSPoint(x: start.x + dx * Double(step) / 60, y: start.y - dy * Double(step) / 60))
+                    try? await Task.sleep(for: .milliseconds(16))
+                    gaps.append(gap())
+                }
+                send(.leftMouseUp, TitleBars.testMouse!)
+                TitleBars.testMouse = nil
+                try? await Task.sleep(for: .milliseconds(500))
+                gaps.sort()
+                print("drag median", gaps[30], "p95", gaps[56], "max", gaps[59], "after", gap(), "frame", mode.flipped(panel.frame))
+                fflush(stdout)
+            }
         case "key":
             guard let panel else { return print("no panel") }
             let text = words[2] == "36" ? "\r" : words[3]

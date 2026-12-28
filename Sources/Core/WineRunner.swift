@@ -21,7 +21,7 @@ public struct WineRunner: Sendable {
     public func start(_ program: String, arguments: [String] = [],
                       onExit: @escaping @Sendable (Int32) -> Void) throws -> URL {
         try prepare()
-        let arguments = SteamScreen.arguments(for: program, arguments)
+        let arguments = SteamScreen.isReady(bottle.prefix) ? SteamScreen.arguments(for: program, arguments) : arguments
         let log = try workspace.newLogFile(for: bottle, program: program)
         let header = """
         보틀: \(bottle.name) (\(bottle.id))
@@ -78,15 +78,22 @@ public struct WineRunner: Sendable {
     }
 
     /// 창의 닫기 버튼과 같다. 저장하지 않은 내용이 있으면 프로그램이 물어본다.
-    public func requestClose(_ program: String) throws {
-        let process = wineProcess(["taskkill", "/im", program])
+    /// force면 묻지 않고 바로 끝낸다.
+    public func requestClose(_ program: String, force: Bool = false) throws {
+        let process = wineProcess(["taskkill"] + (force ? ["/f"] : []) + ["/im", program])
         try run(process, name: "종료 요청", timeout: 20)
     }
 
     /// 보틀 안의 모든 프로그램을 바로 끝낸다. 저장하지 않은 내용은 사라진다.
     public func forceStop() throws {
-        guard isActive() else { return }
-        try run(wineserver("-k"), name: "강제 종료", timeout: 20)
+        if isActive() { try run(wineserver("-k"), name: "강제 종료", timeout: 20) }
+        // 방금 끝낸 프로그램이 정리할 시간을 준 뒤, 그래도 남은 것만 끝낸다.
+        for attempt in 0..<20 {
+            let left = Leftovers.find(engine: engine.directory, bottle: bottle.directory)
+            if left.isEmpty { return }
+            if attempt >= 10 { left.forEach { kill($0, SIGKILL) } }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
     }
 
     /// 보틀에서 무엇이든 실행 중인지
@@ -150,6 +157,8 @@ public struct WineRunner: Sendable {
         env["MVK_CONFIG_LOG_LEVEL"] = "1"
         // 맥의 Command+Tab과 Dock에 윈도우 프로그램이 나오지 않게 한다. engine/winemac-mac-apps.patch가 읽는다.
         env["WINRUNNER_HIDE_FROM_MAC"] = "1"
+        // 윈도우 모드가 켜져 있을 때만 창을 보이게 한다. 꺼져 있으면 새로 뜨는 창과 오류 창도 숨는다.
+        env["WINRUNNER_MODE"] = ModeSignal.name
         // 맥에 바로가기와 파일 연결을 만들지 않게 한다.
         env["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d"
         return env

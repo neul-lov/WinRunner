@@ -114,6 +114,16 @@ public struct BottleFiles: Sendable {
         for url in urls { try FileManager.default.copyItem(at: url, to: free(url.lastPathComponent, in: folder)) }
     }
 
+    /// 인터넷에서 받을 파일의 자리. 사이트가 준 이름에서 윈도우나 맥이 특별하게 보는 글자는 뺀다.
+    public func newDownload(named suggested: String) throws -> URL {
+        let folder = userFolder("Downloads")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let bad = CharacterSet(charactersIn: "\\/:*?\"<>|").union(.controlCharacters)
+        let name = String(suggested.unicodeScalars.map { bad.contains($0) ? "_" : Character($0) })
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        return try free(name.isEmpty ? "받은 파일" : String(name.suffix(120)), in: folder)
+    }
+
     /// 드라이브 자체와 윈도우 시스템 폴더, 사용자 폴더의 뿌리는 바꾸지 못하게 한다.
     private func check(changing url: URL) throws {
         // 링크 자체를 다루는 것이므로 부모 폴더만 따라가 본다.

@@ -24,6 +24,7 @@ tar xJf "$downloads/wine-11.23.tar.xz" -C "$work"
 tar xzf "$downloads/dxmt-v0.81.tar.gz" -C "$work/dxmt" --strip-components 1
 patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-dxmt.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-mac-apps.patch"
+patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-windows-mode.patch"
 
 # winemac.so 하나만 쓰므로 나머지 기능은 끄고 설정한다.
 brew=$(brew --prefix)
@@ -35,7 +36,7 @@ arch -x86_64 ../wine-11.23/configure --build=x86_64-apple-darwin --enable-archs=
   CC="/usr/bin/clang -arch x86_64" OBJC="/usr/bin/clang -arch x86_64" > configure.log 2>&1
 arch -x86_64 /usr/bin/make -j8 dlls/winemac.drv/winemac.so > make.log 2>&1
 
-# 기본 엔진도 맥의 Command+Tab에 나오지 않게 맥 창 코드만 바꾼다. 원본은 winemac.so.orig로 남긴다.
+# 기본 엔진도 윈도우 모드에서만 창이 보이도록 맥 창 코드만 바꾼다. 원본은 winemac.so.orig로 남긴다.
 unix="Wine Devel.app/Contents/Resources/wine/lib/wine/x86_64-unix"
 [ -f "$base/$unix/winemac.so.orig" ] || cp -p "$base/$unix/winemac.so" "$base/$unix/winemac.so.orig"
 cp dlls/winemac.drv/winemac.so "$base/$unix/winemac.so.new"

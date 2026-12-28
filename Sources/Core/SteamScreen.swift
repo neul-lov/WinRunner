@@ -18,12 +18,18 @@ enum SteamScreen {
             // 보틀이 막 켜지는 중일 수 있으니 세 번 이어서 꺼져 있을 때만 그만둔다.
             while idle < 3 {
                 Thread.sleep(forTimeInterval: 0.2)
-                _ = try? fix(prefix)
+                // 스팀은 업데이트를 받자마자 화면 프로그램을 켠다. 그 사이에 켜진 원래 것을 끝내면 스팀이 바꾼 것으로 다시 켠다.
+                if (try? fix(prefix)) == true { try? runner.requestClose("steamwebhelper.exe", force: true) }
                 turn += 1
                 if turn % 50 == 0 { idle = runner.isActive() ? 0 : idle + 1 }
             }
             lock.withLock { _ = watched.remove(prefix.path) }
         }
+    }
+
+    /// 막 설치한 스팀은 처음 켤 때 나머지 파일을 받는다. 그 전에 검사를 건너뛰면 아무것도 받지 않고 멈춘다.
+    static func isReady(_ prefix: URL) -> Bool {
+        FileManager.default.fileExists(atPath: prefix.path + "/drive_c/Program Files (x86)/Steam/bin/cef/cef.win64/steamwebhelper_real.exe")
     }
 
     /// 스팀을 켜는 명령이면 검사를 건너뛰는 옵션을 붙인다.
@@ -43,20 +49,30 @@ enum SteamScreen {
         let head = try handle.read(upToCount: ours.count) ?? Data()
         try handle.close()
         guard head != ours, head.starts(with: Data("MZ".utf8)) else { return false }
+        let original = cef.appending(path: "steamwebhelper_real.exe")
+        // 진짜 파일은 서명으로 끝난다. 끝이 0으로만 차 있으면 이 앱의 옛 버전이 넣은 것이므로 원래 파일을 덮지 않는다.
+        let end = try tail(of: file, before.size)
+        let isOldOurs = info(original) != nil && end.allSatisfy { $0 == 0 }
         // 스팀이 아직 쓰고 있는 파일은 건드리지 않는다.
         Thread.sleep(forTimeInterval: 0.1)
         guard let after = info(file), after == before else { return false }
         ours.append(Data(count: before.size - ours.count))
-        let original = cef.appending(path: "steamwebhelper_real.exe")
         let new = cef.appending(path: "steamwebhelper_new.exe")
         try ours.write(to: new)
         try FileManager.default.setAttributes([.posixPermissions: 0o755, .modificationDate: before.date], ofItemAtPath: new.path)
-        guard rename(file.path, original.path) == 0 else { return false }
+        guard isOldOurs || rename(file.path, original.path) == 0 else { return false }
         guard rename(new.path, file.path) == 0 else {
-            rename(original.path, file.path)
+            if !isOldOurs { rename(original.path, file.path) }
             return false
         }
         return true
+    }
+
+    private static func tail(of file: URL, _ size: Int) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: UInt64(size - 4096))
+        return try handle.readToEnd() ?? Data()
     }
 
     private struct Info: Equatable { var size: Int; var date: Date }

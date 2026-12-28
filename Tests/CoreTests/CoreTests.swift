@@ -168,6 +168,7 @@ private func addBottle(_ ws: Workspace, id: String = "bottle-1") throws -> Bottl
     try withWorkspace { ws in
         let bottle = try addBottle(ws)
         #expect(try !SteamScreen.fix(bottle.prefix)) // 스팀이 없으면 아무 일도 하지 않는다.
+        #expect(!SteamScreen.isReady(bottle.prefix))
         let cef = bottle.prefix.appending(path: "drive_c/Program Files (x86)/Steam/bin/cef/cef.win64")
         try fm.createDirectory(at: cef, withIntermediateDirectories: true)
         let file = cef.appending(path: "steamwebhelper.exe")
@@ -176,10 +177,17 @@ private func addBottle(_ ws: Workspace, id: String = "bottle-1") throws -> Bottl
             try original.write(to: file)
             #expect(try SteamScreen.fix(bottle.prefix))
             #expect(try !SteamScreen.fix(bottle.prefix))
+            #expect(SteamScreen.isReady(bottle.prefix))
             let new = try Data(contentsOf: file), ours = try #require(Data(base64Encoded: HelperBinary.steamWebHelper))
             #expect(new.starts(with: ours) && new.count == original.count)
             #expect(try Data(contentsOf: cef.appending(path: "steamwebhelper_real.exe")) == original)
         }
+        // 이 앱의 옛 버전이 넣은 파일은 새것으로 바꾸되 스팀의 원래 파일은 그대로 둔다.
+        let real = try Data(contentsOf: cef.appending(path: "steamwebhelper_real.exe"))
+        try (Data("MZ old".utf8) + Data(count: 1_999_996)).write(to: file)
+        #expect(try SteamScreen.fix(bottle.prefix))
+        #expect(try !SteamScreen.fix(bottle.prefix))
+        #expect(try Data(contentsOf: cef.appending(path: "steamwebhelper_real.exe")) == real)
     }
 }
 
@@ -189,4 +197,18 @@ private func addBottle(_ ws: Workspace, id: String = "bottle-1") throws -> Bottl
     #expect(SteamScreen.arguments(for: "start.exe", ["C:\\x\\Steam.lnk"]) == ["C:\\x\\Steam.lnk"] + flag)
     #expect(SteamScreen.arguments(for: "C:\\t\\notsteam.exe", ["a"]) == ["a"])
     #expect(SteamScreen.arguments(for: "notepad.exe", []) == [])
+}
+
+@Test func 창_끌기_위치를_숫자_하나로_묶는다() {
+    #expect(ModeSignal.state(window: 7, CGPoint(x: 300, y: -2)) == 7 << 32 | 300 << 16 | 0xFFFE)
+    #expect(ModeSignal.state(window: 7, nil) == 7 << 32 | 0x8000_8000)
+}
+
+@Test func 주소_표시줄의_글을_주소나_검색으로_바꾼다() {
+    #expect(WebAddress.url(for: " store.steampowered.com/about ")?.absoluteString == "https://store.steampowered.com/about")
+    #expect(WebAddress.url(for: "http://example.com")?.absoluteString == "http://example.com")
+    #expect(WebAddress.url(for: "스팀 설치")?.absoluteString.hasPrefix("https://www.google.com/search?q=") == true)
+    #expect(WebAddress.url(for: "3.5")?.host() == "www.google.com")
+    #expect(WebAddress.url(for: "file:///etc/passwd")?.host() == "www.google.com")
+    #expect(WebAddress.url(for: "  ") == nil)
 }

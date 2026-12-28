@@ -4,8 +4,7 @@ import SwiftUI
 
 /// Wine 창 위에 윈도우 모양의 제목 줄을 씌운다.
 ///
-/// 맥용 Wine은 창에 항상 맥 제목 줄을 붙이고 끄는 설정이 없다. 엔진을 고치거나 게임 프로세스에 코드를 넣지 않고,
-/// 제목 줄 자리에 우리 창을 얹어 따라다니게 한다. 게임의 치트 방지 프로그램이 문제 삼을 일이 없는 방식이다.
+/// 맥용 Wine은 창에 항상 맥 제목 줄을 붙이고 끄는 설정이 없어, 제목 줄 자리에 우리 창을 얹어 따라다니게 한다.
 @MainActor
 final class TitleBars {
     /// Wine 창에 붙는 맥 제목 줄의 높이. 이 앱의 창(28)과 다르다. macOS 27.3의 Wine 11.23에서 잰 값
@@ -16,10 +15,27 @@ final class TitleBars {
         fileprivate(set) var window: BottleWindow
         fileprivate(set) var focused = false
         @ObservationIgnored fileprivate(set) var panel: ModePanel!
-        @ObservationIgnored fileprivate var drag: (mouse: NSPoint, origin: CGPoint, moved: Bool)?
+        /// 맥 창 번호
+        @ObservationIgnored fileprivate var number = 0
+        @ObservationIgnored fileprivate var drag: Drag?
+        /// 끄는 동안과 놓은 직후에는 화면에서 읽은, 조금 늦은 위치로 되돌리지 않는다.
+        @ObservationIgnored fileprivate var holdUntil = Date.distantPast
         fileprivate init(_ window: BottleWindow) { self.window = window }
         var buttonsWidth: CGFloat { CGFloat(46 * (1 + (window.canMaximize || window.canMinimize ? 2 : 0))) }
     }
+
+    /// origin은 화면 왼쪽 위에서 잰 창의 처음 위치
+    fileprivate struct Drag {
+        var mouse: NSPoint, origin: CGPoint
+        var moved = false, restoring = false
+    }
+
+    #if DEBUG
+    static var testMouse: NSPoint?
+    private static var mouse: NSPoint { testMouse ?? NSEvent.mouseLocation }
+    #else
+    private static var mouse: NSPoint { NSEvent.mouseLocation }
+    #endif
 
     private(set) var bars: [BottleWindow.ID: Bar] = [:]
     private unowned let mode: WindowsMode
@@ -40,7 +56,9 @@ final class TitleBars {
             if bar.window != window { bar.window = window }
             if bar.focused != (focused == window.id) { bar.focused = focused == window.id }
             let frame = mode.flipped(CGRect(x: screen.frame.minX, y: screen.frame.minY, width: screen.frame.width, height: Self.height))
-            if bar.panel.frame != frame { bar.panel.setFrame(frame, display: true) }
+            bar.number = screen.number
+            if bar.panel.level.rawValue != screen.layer { bar.panel.level = NSWindow.Level(screen.layer) }
+            if bar.panel.frame != frame, Date() > bar.holdUntil { bar.panel.setFrame(frame, display: true) }
             // 자기 창 바로 위에 있지 않을 때만 순서를 바꾼다.
             let mine = order.firstIndex(of: bar.panel.windowNumber), its = order.firstIndex(of: screen.number)
             if mine == nil || its == nil || mine! + 1 != its! { bar.panel.order(.above, relativeTo: screen.number) }
@@ -54,7 +72,7 @@ final class TitleBars {
 
     private func make(_ window: BottleWindow) -> Bar {
         let bar = Bar(window)
-        let panel = ModePanel(frame: NSRect(x: 0, y: 0, width: 200, height: Self.height), level: .normal,
+        let panel = ModePanel(frame: NSRect(x: 0, y: 0, width: 200, height: Self.height), level: .modeWindow,
                               content: TitleBarView(bar: bar).environment(mode))
         panel.appearance = NSAppearance(named: .aqua)
         panel.onMouseDown = { [weak self, weak bar] event in
@@ -66,29 +84,42 @@ final class TitleBars {
             if event.clickCount == 2 {
                 if bar.window.canMaximize { mode.toggleMaximize(bar.window) }
             } else {
-                bar.drag = (NSEvent.mouseLocation, bar.window.frame.origin, false)
+                bar.drag = Drag(mouse: Self.mouse, origin: mode.flipped(panel.frame).origin)
             }
         }
         panel.onMouseDragged = { [weak self, weak bar] _ in
             guard let self, let bar, let drag = bar.drag else { return }
-            let mouse = NSEvent.mouseLocation, x = mouse.x - drag.mouse.x, y = drag.mouse.y - mouse.y
+            let mouse = Self.mouse, x = mouse.x - drag.mouse.x, y = drag.mouse.y - mouse.y
             guard drag.moved || abs(x) + abs(y) > 4 else { return }
-            if !drag.moved, bar.window.isMaximized {
-                // 최대화한 창을 끌면 원래 크기로 돌아오고, 잡은 곳이 커서 밑에 남는다.
-                mode.helper?.send(.restore(bar.window.id))
-                let screen = mode.flipped(panel.frame)
-                bar.drag = (drag.mouse, CGPoint(x: drag.mouse.x - 200, y: screen.minY), true)
+            bar.drag?.moved = true
+            if bar.window.isMaximized {
+                // 최대화한 창을 끌면 원래 크기로 돌아온다. 돌아온 크기를 알게 되면 잡은 곳이 커서 밑에 오게 이어서 끈다.
+                if !drag.restoring {
+                    bar.drag?.restoring = true
+                    mode.helper?.send(.restore(bar.window.id))
+                }
                 return
             }
-            bar.drag?.moved = true
-            mode.move(bar.window, to: CGPoint(x: drag.origin.x + x, y: drag.origin.y + y))
+            if drag.restoring {
+                let width = panel.frame.width, inside = min(drag.mouse.x - drag.origin.x, width - bar.buttonsWidth - 20)
+                bar.drag = Drag(mouse: mouse, origin: CGPoint(x: mouse.x - max(20, inside), y: mode.flipped(panel.frame).minY), moved: true)
+                return
+            }
+            // 제목 줄은 바로 옮기고, 창은 같은 자리로 따라오게 한다.
+            let spot = mode.clamped(CGPoint(x: drag.origin.x + x, y: drag.origin.y + y))
+            panel.setFrameOrigin(mode.flipped(CGRect(origin: spot, size: panel.frame.size)).origin)
+            bar.holdUntil = Date().addingTimeInterval(0.2)
+            ModeSignal.drag(window: bar.number, to: spot)
         }
         panel.onMouseUp = { [weak self, weak bar] _ in
-            guard let self, let bar else { return }
-            if bar.drag?.moved == true, bar.window.canResize, let snap = mode.snap(at: NSEvent.mouseLocation) {
+            guard let self, let bar, let drag = bar.drag else { return }
+            bar.drag = nil
+            guard drag.moved, !bar.window.isMaximized else { return }
+            ModeSignal.drag(window: bar.number, to: nil)
+            if bar.window.canResize, let snap = mode.snap(at: Self.mouse) {
+                bar.holdUntil = .distantPast
                 mode.place(bar.window, snap)
             }
-            bar.drag = nil
         }
         bar.panel = panel
         bars[window.id] = bar

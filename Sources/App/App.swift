@@ -1,3 +1,4 @@
+import Core
 import SwiftUI
 
 @main
@@ -25,7 +26,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
 
     // 주소로 열리면 didFinish보다 먼저 윈도우 모드에 들어가므로 되돌리기는 여기서 한다.
-    func applicationWillFinishLaunching(_ notification: Notification) { CommandTab.setMac(enabled: true) }
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        CommandTab.setMac(enabled: true)
+        ModeSignal.publish(windowsMode: false)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         model.registerHotKey()

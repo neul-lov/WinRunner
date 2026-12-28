@@ -4,7 +4,7 @@ import Foundation
 /// Wine 기본값은 윈도우 2000 시절의 색과 각진 Tahoma 글꼴이다. 글꼴 파일은 넣지 않고 맥에 있는 것으로 잇는다.
 enum WindowsLook {
     /// 내용을 바꾸면 올린다. 보틀마다 한 번만 적용한다.
-    static let version = 2
+    static let version = 3
 
     private static var font: String {
         // LOGFONTW: 높이 -12(9포인트), 굵기 400, 한글 문자 집합(129), ClearType(5)
@@ -52,6 +52,10 @@ enum WindowsLook {
 
         [HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\FontLink\\SystemLink]
         \(fontsWithoutKorean.map { "\"\($0)\"=\(koreanLink)" }.joined(separator: "\n"))
+
+        ; 오류로 멈춘 프로그램을 붙잡아 두지 않고 바로 끝낸다. 붙잡아 두면 닫히지 않는 창이 남는다.
+        [HKEY_CURRENT_USER\\Software\\Wine\\WineDbg]
+        "ShowCrashDialog"=dword:00000000
 
         [HKEY_CURRENT_USER\\Software\\Microsoft\\Notepad]
         "lfFaceName"="Malgun Gothic"

@@ -24,7 +24,10 @@ plist="$app/Contents/Info.plist"
   -c "Add :CFBundleVersion string 1" \
   -c "Add :CFBundleDevelopmentRegion string ko" \
   -c "Add :LSMinimumSystemVersion string 15.0" \
-  -c "Add :NSHighResolutionCapable bool true" \
+  -c "Add :NSHighResolutionCapable bool true" "$plist" >/dev/null
+/usr/libexec/PlistBuddy \
+  -c "Add :NSAppTransportSecurity dict" \
+  -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoadsInWebContent bool true" \
   -c "Add :CFBundleURLTypes array" \
   -c "Add :CFBundleURLTypes:0:CFBundleURLName string $id" \
   -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" \

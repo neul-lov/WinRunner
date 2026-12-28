@@ -1,0 +1,38 @@
+import Foundation
+import notify
+
+/// 지금 윈도우 모드인지를 Wine 프로그램에 알린다. 받는 쪽은 engine/winemac-windows-mode.patch다.
+///
+/// 윈도우 모드라고 알린 동안에만 Wine 창이 보인다. 이 앱이 꺼지거나 강제로 끝나면 macOS가 알려 주므로 창은 스스로 숨는다.
+public enum ModeSignal {
+    /// 시험용 앱이 진짜 앱의 창을 보이거나 숨기지 않게 이름을 나눈다.
+    public static let name = Bundle.main.bundleIdentifier.flatMap { $0.hasSuffix(".debug") ? $0 + ".mode" : nil } ?? "local.winrunner.app.mode"
+
+    private static let mode = register(name), drag = register(name + ".drag")
+
+    private static func register(_ name: String) -> Int32 {
+        var token: Int32 = NOTIFY_TOKEN_INVALID
+        notify_register_check(name, &token)
+        return token
+    }
+
+    public static func publish(windowsMode: Bool) {
+        notify_set_state(mode, UInt64(getpid()) << 1 | (windowsMode ? 1 : 0))
+        notify_post(name)
+    }
+
+    /// Wine 창을 직접 옮긴다. 위치는 주 화면 왼쪽 위에서 잰 창의 왼쪽 위. nil이면 끌기가 끝난 것이다.
+    /// 도우미를 거치면 창이 마우스를 늦게 따라온다. 늦게 받은 쪽은 마지막 위치만 읽는다.
+    public static func drag(window: Int, to position: CGPoint?) {
+        notify_set_state(drag, state(window: window, position))
+        notify_post(name + ".drag")
+    }
+
+    static func state(window: Int, _ position: CGPoint?) -> UInt64 {
+        func half(_ value: CGFloat?) -> UInt64 {
+            let number = value.map { Int16(max(-32767, min(32767, $0.rounded()))) } ?? .min
+            return UInt64(UInt16(bitPattern: number))
+        }
+        return UInt64(UInt32(truncatingIfNeeded: window)) << 32 | half(position?.x) << 16 | half(position?.y)
+    }
+}

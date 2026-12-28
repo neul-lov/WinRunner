@@ -2,10 +2,13 @@ import AppKit
 import SwiftUI
 
 extension NSWindow.Level {
-    /// 메뉴 막대(24)와 Dock(20)보다 위
-    static let modeBar = NSWindow.Level(NSWindow.Level.mainMenu.rawValue + 1)
-    static let modeFlyout = NSWindow.Level(NSWindow.Level.mainMenu.rawValue + 2)
-    static let modeLock = NSWindow.Level(NSWindow.Level.mainMenu.rawValue + 3)
+    // 윈도우 모드의 모든 창은 맥의 일반 창(0), Dock(20), 알림(23), 메뉴 막대(24)보다 위에 있어 맥에서 무엇이 떠도 가려진다.
+    static let modeDesktop = NSWindow.Level(29)
+    /// Wine 창의 높이. engine/winemac-windows-mode.patch의 WINRUNNER_BASE_LEVEL과 같아야 한다. 항상 위에 있는 창은 1 더 높다.
+    static let modeWindow = NSWindow.Level(30)
+    static let modeBar = NSWindow.Level(34)
+    static let modeFlyout = NSWindow.Level(35)
+    static let modeLock = NSWindow.Level(39) // 전체 화면 게임(38)보다 위
 }
 
 /// 윈도우 모드의 화면 조각. 눌러도 앱을 앞으로 가져오지 않아 쓰던 윈도우 창이 초점을 잃지 않는다.

@@ -3,7 +3,7 @@
 맥에서 윈도우용 스팀 게임을 실행하는 개인용 프로그램. 보틀을 만들어 윈도우 프로그램을 실행하고, 맥 화면을 윈도우처럼 바꾸는 윈도우 모드가 있다.
 
     scripts/build-app.sh        # dist/WinRunner.app과 바탕화면용 dist/윈도우.app 만들기
-    swift test                  # 시험. Wine으로 임시 보틀을 만드는 시험도 있어 약 20초 걸림
+    swift test                  # 시험. Wine으로 임시 보틀을 만드는 시험도 있어 약 30초 걸림
     swift run winrunner         # 명령줄 도구 사용법
 
 - `Sources/Core`: 엔진, 보틀, 실행, 로그, 맥 폴더 차단
@@ -32,9 +32,13 @@
 - macOS 전체 화면 공간을 쓰면 Wine 창이 다른 공간에 떠서 보이지 않는다. 화면을 채우는 테두리 없는 창을 쓴다.
 - Dock과 메뉴 막대는 숨기지 않고 더 높은 창으로 덮는다. 앱이 강제로 꺼져도 바로 맥 화면으로 돌아온다.
 - 앱은 활성 상태를 양보해야만(`yieldActivation`) Wine 창을 앞으로 보낼 수 있다.
-- 맥으로 돌아가면 Wine 창은 숨기기만 한다. 다른 맥 앱을 앞으로 가져와도 맥으로 돌아간다.
+- Wine 창은 윈도우 모드에서만 보인다. 앱이 Darwin 알림 `local.winrunner.app.mode`로 켜짐을 알리고(`ModeSignal.swift`), 엔진이 스스로 창을
+  숨기거나 보인다(`engine/winemac-windows-mode.patch`). 앱이 꺼지거나 강제로 끝나도 숨는다. 환경 변수 `WINRUNNER_MODE`가 없으면 보통 Wine처럼 움직인다.
+- 창 높이: 바탕화면 29, 윈도우 창 30, 작업 표시줄 34, 메뉴와 대화 상자 35, 게임 38, 잠금화면 39. Dock 20, 맥 알림 23, 메뉴 막대 24보다 모두 높아
+  맥 것은 가려진다. 알림 소리는 막지 못하므로 집중 모드를 쓴다.
+- 맥 앱이 저절로 앞에 나오면 키보드를 되찾는다. 10초에 세 번까지만 한다. 맥으로는 단축키, 잠금화면, 메뉴로 돌아간다.
 - 주 모니터 하나만 바꾼다.
-- Wine 창의 맥 제목 줄은 끌 수 없다. 그 위에 윈도우 모양 제목 줄(`TitleBars.swift`)을 얹는다. 엔진이나 게임 프로세스는 건드리지 않는다.
+- Wine 창의 맥 제목 줄은 끌 수 없다. 그 위에 윈도우 모양 제목 줄(`TitleBars.swift`)을 얹는다. 끄는 동안의 위치는 `ModeSignal.drag`로 엔진에 알려 창이 바로 따라온다.
 - Wine이 활성일 때 `NSApp.activate()`는 거절될 수 있다. 탐색기와 설정 창은 활성화 없이 키보드를 받는 패널로 만든다.
 - 전체 화면 창이 앞에 오면 게임으로 보고 작업 표시줄과 제목 줄을 치우고, Control+Option+M과 Command+Tab만 남기고 단축키를 끈다. 게임에서 다른 창으로 가면 게임을 최소화한다.
 
@@ -67,7 +71,11 @@ Command+Tab(`CommandTab.swift`): 윈도우 모드 동안 맥 것을 비공개 �
 
 - 프록시 자동 찾기(WPAD): Wine이 `wpad.local`을 찾는데, 없는 이름에도 주소를 돌려주는 통신사에서는 스팀 첫 업데이트가 멈춘다.
   보틀을 켤 때마다 도메인을 비워 막는다(`WineRunner.prepare`). 레지스트리의 프록시 설정만으로는 막히지 않는다.
+- 인터넷 창: 맥의 WebKit으로 그린다(`Browser.swift`). 받은 파일은 보틀의 다운로드 폴더로 간다. 윈도우용 Firefox 162는 켜고 18초쯤 뒤 꺼져 쓰지 않는다.
+- 스팀 설치: 공식 설치 파일을 받아 `/S`로 설치한다(`SteamInstall.swift`). 막 설치한 스팀에 `-noverifyfiles`를 주면 나머지 파일을 받지 않고 멈춘다.
 - 스팀 화면: 화면을 다른 프로세스에서 그려 까맣게 나온다. `steamwebhelper.exe`를 바꿔 고친다(`SteamScreen.swift`).
+  이 방식에서는 `Validating command decoder is not supported`로 죽는 일이 있어 WebGL과 가속 캔버스를 끈다. 상점의 3D 화면은 나오지 않는다.
+- `wineserver -k`로도 멈춘 프로그램은 남을 수 있어, 보틀을 끌 때 남은 것을 찾아 끝낸다(`Leftovers.swift`).
 - 그래픽: 엔진이 둘이고 보틀마다 고른다. 새 보틀은 게임용을 쓴다.
 
   | 엔진 | DirectX 9 | 10, 11 | 12 |

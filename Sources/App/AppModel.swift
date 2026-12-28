@@ -69,9 +69,10 @@ final class AppModel {
     }
 
     func runNotepad(in bottle: Bottle) {
-        perform("메모장을 여는 중…") { [workspace] in
-            _ = try WineRunner(workspace: workspace, bottle: bottle).start(Self.notepad) { _ in }
-        }
+        // 윈도우 창은 윈도우 모드에서만 보인다.
+        enterWindowsMode()
+        guard windowsMode.isOn, let notepad = BottleProgram.builtIn.first(where: { $0.kind == .notepad }) else { return }
+        windowsMode.run(notepad)
     }
 
     func closeNotepad(in bottle: Bottle) {

@@ -3,7 +3,7 @@ import Foundation
 /// 시작 메뉴나 바탕화면에서 실행할 수 있는 항목
 public struct BottleProgram: Equatable, Sendable, Identifiable {
     public enum Kind: Equatable, Sendable { case notepad, wordpad, files, minesweeper, tasks, control
-        case settings, terminal, registry, installed
+        case settings, terminal, registry, browser, steam, installed
     }
 
     public let name: String
@@ -42,6 +42,7 @@ public struct BottleProgram: Equatable, Sendable, Identifiable {
 
     /// Wine에 들어 있는 프로그램
     public static let builtIn: [BottleProgram] = [
+        .init(name: "인터넷", kind: .browser, command: BottleProgram.shell, arguments: ["browser"]),
         .init(name: "메모장", kind: .notepad, command: "notepad.exe", arguments: []),
         .init(name: "파일 탐색기", kind: .files, command: BottleProgram.shell, arguments: ["explorer"]),
         .init(name: "워드패드", kind: .wordpad,
@@ -53,6 +54,12 @@ public struct BottleProgram: Equatable, Sendable, Identifiable {
         .init(name: "명령 프롬프트", kind: .terminal, command: "wineconsole.exe", arguments: ["cmd.exe"]),
         .init(name: "레지스트리 편집기", kind: .registry, command: "regedit.exe", arguments: []),
     ]
+
+    /// 스팀이 없는 보틀의 바탕화면과 시작 메뉴에 나온다.
+    public static let steamInstall = BottleProgram(name: "Steam 설치", kind: .steam, command: shell, arguments: ["steam"])
+
+    /// 작업 표시줄에 늘 있어 떼어 낼 수 없는 것
+    public var staysOnTaskbar: Bool { kind == .files || kind == .browser }
 
     /// Wine이 아니라 이 앱이 직접 여는 창. 뒤의 인자가 어떤 창인지 정한다.
     public static let shell = "winrunner-shell"

@@ -120,6 +120,7 @@ struct DesktopView: View {
     @State private var selection: String?
     @State private var renaming: String?
     @State private var items: [BottleFiles.Item] = []
+    @State private var hasSteam = true
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -139,6 +140,18 @@ struct DesktopView: View {
                     .background(selection == "pc" ? .white.opacity(0.24) : .black.opacity(0.001), in: .rect(cornerRadius: 4))
                     .contentShape(.rect)
                     .modifier(FileClick(open: { mode.openExplorer() }) { selection = "pc" })
+                    ForEach(programs) { program in
+                        VStack(spacing: 5) {
+                            ProgramIcon(program: program, size: 44)
+                            Text(program.name).font(.system(size: 12)).foregroundStyle(.white)
+                        }
+                        .modifier(DesktopShadow())
+                        .padding(.top, 8)
+                        .frame(width: 92, height: 96, alignment: .top)
+                        .background(selection == program.id ? .white.opacity(0.24) : .black.opacity(0.001), in: .rect(cornerRadius: 4))
+                        .contentShape(.rect)
+                        .modifier(FileClick(open: { mode.run(program) }) { selection = program.id })
+                    }
                     ForEach(items) { item in
                         FileCell(item: item, files: files, isSelected: selection == item.id, renaming: $renaming, asList: false, theme: Theme(dark: true), onDesktop: true)
                             .frame(width: 92)
@@ -170,8 +183,14 @@ struct DesktopView: View {
         .onChange(of: mode.focused) { reload() }
     }
 
+    /// 처음부터 있는 바탕화면 아이콘
+    private var programs: [BottleProgram] {
+        BottleProgram.builtIn.filter { $0.kind == .browser } + (hasSteam ? [] : [.steamInstall])
+    }
+
     private func reload() {
         guard let files = mode.files else { return }
+        hasSteam = mode.runner.map { SteamInstall.isInstalled(in: $0.bottle) } ?? true
         let found = files.users.flatMap { (try? files.list(files.drive.appending(path: "users/\($0)/Desktop"))) ?? [] }
         if found != items { items = found }
     }
@@ -207,7 +226,7 @@ struct TaskbarView: View {
         var open = Dictionary(grouping: mode.taskWindows, by: \.app)
         let order = mode.taskWindows.map(\.app)
         let all = BottleProgram.builtIn + mode.catalog.installed
-        let fixed = all.filter { $0.arguments == ["explorer"] || mode.settings.pinned.contains($0.id) }
+        let fixed = all.filter { $0.staysOnTaskbar || mode.settings.pinned.contains($0.id) }
         var result = fixed.map { program in
             let app = program.arguments.first.flatMap { program.command == BottleProgram.shell ? $0 : nil }
                 ?? open.keys.first { $0.hasSuffix("\\" + program.command.lowercased()) || $0 == program.command.lowercased() }
@@ -281,7 +300,7 @@ struct TaskbarView: View {
             ForEach(entry.windows) { window in Button(window.title) { mode.bring(window) } }
             if let program = entry.program {
                 if !entry.windows.isEmpty { Divider(); Button("새 창") { mode.run(program) } }
-                if program.arguments != ["explorer"] { Button("작업 표시줄에서 제거") { mode.settings.pinned.removeAll { $0 == program.id } } }
+                if !program.staysOnTaskbar { Button("작업 표시줄에서 제거") { mode.settings.pinned.removeAll { $0 == program.id } } }
             }
             if !entry.windows.isEmpty {
                 Divider()
@@ -291,7 +310,7 @@ struct TaskbarView: View {
     }
 
     @ViewBuilder private var startMenu: some View {
-        ForEach(BottleProgram.builtIn.filter { [.files, .settings, .tasks, .terminal].contains($0.kind) }) { program in
+        ForEach(BottleProgram.builtIn.filter { [.browser, .files, .settings, .tasks, .terminal].contains($0.kind) }) { program in
             Button(program.name) { mode.run(program) }
         }
         Button("실행") { mode.openShell(.run) }
@@ -491,7 +510,7 @@ struct StartMenuView: View {
     }
 
     @ViewBuilder private func pin(_ program: BottleProgram) -> some View {
-        if program.arguments != ["explorer"] {
+        if !program.staysOnTaskbar {
             if mode.settings.pinned.contains(program.id) {
                 Button("작업 표시줄에서 제거") { mode.settings.pinned.removeAll { $0 == program.id } }
             } else { Button("작업 표시줄에 고정") { mode.settings.pinned.append(program.id) } }
@@ -669,6 +688,8 @@ struct ProgramIcon: View {
             case .control: ("slider.horizontal.3", Color(red: 0.20, green: 0.45, blue: 0.80))
             case .settings: ("gearshape.fill", .gray)
             case .terminal: ("terminal.fill", Color(white: 0.2))
+            case .browser: ("globe", Color(red: 0.05, green: 0.48, blue: 0.85))
+            case .steam: ("arrow.down.circle.fill", Color(red: 0.10, green: 0.22, blue: 0.36))
             case .registry: ("square.stack.3d.up.fill", .cyan)
             case .installed, .files: ("app.fill", Color(red: 0.45, green: 0.55, blue: 0.68))
             }
