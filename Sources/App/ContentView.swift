@@ -57,8 +57,11 @@ struct ContentView: View {
         }
         .task(id: model.selection) {
             while !Task.isCancelled {
-                if model.busy == nil { model.reload() }
-                await model.refresh()
+                // 윈도우 모드에서는 이 창이 보이지 않으므로 상태 확인을 쉰다.
+                if !model.windowsMode.isOn {
+                    if model.busy == nil { model.reload() }
+                    await model.refresh()
+                }
                 try? await Task.sleep(for: .seconds(2))
             }
         }
@@ -82,8 +85,15 @@ struct BottleView: View {
                 Text("Wine \(bottle.config.engineVersion)").foregroundStyle(.secondary)
             }
             HStack {
-                Button("메모장 실행", systemImage: "play.fill") { model.runNotepad(in: bottle) }
+                Button("윈도우 모드", systemImage: "macwindow.on.rectangle") { model.enterWindowsMode() }
                     .buttonStyle(.borderedProminent)
+                Text(model.hotKeyWorks ? "Control+Option+M으로 맥과 윈도우를 오갑니다."
+                    : "Control+Option+M을 다른 앱이 쓰고 있어 단축키가 꺼져 있습니다.")
+                    .foregroundStyle(.secondary)
+            }
+            .disabled(model.busy != nil)
+            HStack {
+                Button("메모장 실행", systemImage: "play.fill") { model.runNotepad(in: bottle) }
                 Button("종료") { model.closeNotepad(in: bottle) }.disabled(!model.active)
                 Button("강제 종료") { confirmingStop = true }.disabled(!model.active)
                 Spacer()

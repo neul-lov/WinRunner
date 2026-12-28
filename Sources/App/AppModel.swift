@@ -10,6 +10,9 @@ final class AppModel {
     private(set) var engines: [Engine] = []
     private(set) var bottles: [Bottle] = []
     var selection: Bottle.ID?
+    let windowsMode = WindowsMode()
+    private(set) var hotKeyWorks = true
+    private var hotKey: HotKey?
     private(set) var busy: String?
     private(set) var active = false
     private(set) var isolated = false
@@ -69,6 +72,21 @@ final class AppModel {
         perform("강제 종료하는 중…") { [workspace] in
             try WineRunner(workspace: workspace, bottle: bottle).forceStop()
         }
+    }
+
+    // MARK: 윈도우 모드
+
+    func registerHotKey() {
+        hotKey = HotKey { [weak self] in
+            guard let self else { return }
+            if windowsMode.isOn { windowsMode.leave() } else { enterWindowsMode() }
+        }
+        hotKeyWorks = hotKey != nil
+    }
+
+    func enterWindowsMode() {
+        guard busy == nil, let bottle = selected else { return }
+        do { windowsMode.enter(try WineRunner(workspace: workspace, bottle: bottle)) } catch { show(error) }
     }
 
     private func perform<T: Sendable>(_ label: String, _ work: @escaping @Sendable () throws -> T,

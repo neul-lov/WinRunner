@@ -115,7 +115,7 @@ public struct WineRunner: Sendable {
         return env
     }
 
-    private func wineProcess(_ arguments: [String]) -> Process {
+    func wineProcess(_ arguments: [String]) -> Process {
         let process = Process()
         if bottle.config.macFolderAccess {
             process.executableURL = engine.wine

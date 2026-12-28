@@ -1,11 +1,14 @@
 #!/bin/sh
 # dist/WinRunner.app을 만든다. 이 맥에서만 쓰는 임시 서명을 한다.
+# 'debug'를 붙이면 자동 조작 시험(Sources/App/SelfTest.swift)이 든 .build/debug-app/WinRunner.app을 만든다.
 set -eu
 cd "$(dirname "$0")/.."
 home=$(cd .. && pwd)
-swift build -c release
-bin=$(swift build -c release --show-bin-path)
+config=${1:-release}
+swift build -c "$config"
+bin=$(swift build -c "$config" --show-bin-path)
 app=dist/WinRunner.app
+[ "$config" = debug ] && app=.build/debug-app/WinRunner.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp "$bin/WinRunnerApp" "$app/Contents/MacOS/WinRunner"
