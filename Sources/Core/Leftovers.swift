@@ -23,6 +23,28 @@ enum Leftovers {
         return Date(timeIntervalSince1970: Double(info.pbi_start_tvsec))
     }
 
+    /// Wine이 뒤에서 켜 두는 프로그램. 켜진 채 남아 있어도 화면에 창을 만들지 않는다.
+    private static let background: Set<String> = [
+        "services.exe", "winedevice.exe", "svchost.exe", "plugplay.exe", "rpcss.exe", "explorer.exe", "conhost.exe",
+        "lsass.exe", "start.exe", "winrunner-helper.exe", "steamservice.exe",
+    ]
+
+    /// 사람이 켠 윈도우 프로그램인지. wineserver처럼 이름이 .exe로 끝나지 않는 것도 뺀다.
+    static func isUserProgram(_ pid: pid_t) -> Bool {
+        var mib = [CTL_KERN, KERN_PROCARGS2, pid], size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return false }
+        var bytes = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &bytes, &size, nil, 0) == 0, size > 4 else { return false }
+        // 인자 수(4바이트), 실행 파일 경로, 0 몇 개, 첫 인자 순서로 들어 있다. Wine은 첫 인자를 윈도우 명령으로 바꾼다.
+        let command = String(decoding: bytes[4..<size].drop { $0 != 0 }.drop { $0 == 0 }.prefix { $0 != 0 }, as: UTF8.self).lowercased()
+        return isUserProgram(command: command)
+    }
+
+    static func isUserProgram(command: String) -> Bool {
+        guard let end = command.range(of: ".exe", options: .caseInsensitive)?.upperBound else { return false }
+        return !background.contains(command[..<end].split(whereSeparator: { "\\/\"".contains($0) }).last.map { $0.lowercased() } ?? "")
+    }
+
     private static func text(_ chars: [CChar]) -> String {
         String(decoding: chars.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
     }

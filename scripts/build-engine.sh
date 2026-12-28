@@ -70,4 +70,5 @@ JSON
 if [ -e "$home/engines/$name" ]; then mv "$home/engines/$name" "$work/old"; fi
 mv "$new" "$home/engines/$name"
 rm -rf "$work"
+"$app/scripts/warm-engine.sh" "$home/engines/$name"
 echo "만든 엔진: $home/engines/$name"

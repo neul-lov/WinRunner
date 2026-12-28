@@ -3,6 +3,7 @@
 // 원래 파일(steamwebhelper_real.exe)에 한 프로세스에서 그리라는 옵션을 붙여 실행하고 끝날 때까지 기다린다.
 // --disable-software-rasterizer는 붙이지 않는다. 붙이면 상점의 영상이 재생될 때 'Validating command decoder is not supported' 오류로
 // 스팀 화면 전체가 꺼졌다 켜지기를 되풀이한다. WebGL은 CPU로 그려 느리므로 끈다.
+// --disable-stack-profiler: 크로미움이 자기 속도를 재려고 다른 스레드의 스택을 읽다가 Wine에서 가끔 죽어(StackCopier), 스팀이 화면을 다시 켜느라 10초 넘게 더 걸렸다.
 typedef unsigned short WCHAR;
 typedef unsigned int DWORD;
 typedef void *HANDLE;
@@ -19,7 +20,7 @@ API void __stdcall ExitProcess(DWORD);
 static WCHAR exe[1024], command[32768];
 static const WCHAR suffix[] = u"_real.exe";
 static const WCHAR options[] = u" --in-process-gpu --disable-gpu --disable-gpu-compositing"
-    u" --disable-3d-apis --disable-accelerated-2d-canvas --disable-accelerated-video-decode";
+    u" --disable-3d-apis --disable-accelerated-2d-canvas --disable-accelerated-video-decode --disable-stack-profiler";
 
 void start(void) {
     DWORD n = GetModuleFileNameW(0, exe, 1000), k = 0;

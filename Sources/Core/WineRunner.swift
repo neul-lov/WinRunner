@@ -109,7 +109,7 @@ public struct WineRunner: Sendable {
         let driver = engine.library.appending(path: "x86_64-unix/winemac.so").path
         guard let built = try? FileManager.default.attributesOfItem(atPath: driver)[.modificationDate] as? Date else { return false }
         return Leftovers.find(engine: engine.directory, bottle: bottle.directory)
-            .contains { Leftovers.startDate(of: $0).map { $0 < built } ?? false }
+            .contains { Leftovers.isUserProgram($0) && Leftovers.startDate(of: $0).map { $0 < built } ?? false }
     }
 
     func initializePrefix() throws {
@@ -163,6 +163,8 @@ public struct WineRunner: Sendable {
         env["WINEDEBUG"] = "fixme-all"
         // 그래픽 변환 도구는 오류만 남긴다. 기본값은 실행할 때마다 기능 목록을 150줄 넘게 쓴다.
         env["MVK_CONFIG_LOG_LEVEL"] = "1"
+        // 영상 부품(GStreamer) 목록을 보틀에 적어 둔다. 원래 자리(~/.cache)는 막혀 있어, 스팀을 켤 때마다 부품 250개를 다시 열어 보며 2초를 썼다.
+        env["GST_REGISTRY_1_0"] = bottle.prefix.appending(path: "winrunner-media-\(engine.id).bin").path
         // 맥의 Command+Tab과 Dock에 윈도우 프로그램이 나오지 않게 한다. engine/winemac-mac-apps.patch가 읽는다.
         env["WINRUNNER_HIDE_FROM_MAC"] = "1"
         // 윈도우 모드가 켜져 있을 때만 창을 보이게 한다. 꺼져 있으면 새로 뜨는 창과 오류 창도 숨는다.

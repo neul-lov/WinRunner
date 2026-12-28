@@ -212,3 +212,13 @@ private func addBottle(_ ws: Workspace, id: String = "bottle-1") throws -> Bottl
     #expect(WebAddress.url(for: "file:///etc/passwd")?.host() == "www.google.com")
     #expect(WebAddress.url(for: "  ") == nil)
 }
+
+@Test func 뒤에서_도는_Wine_프로그램은_엔진이_바뀌어도_알리지_않는다() {
+    for background in ["C:\\windows\\system32\\services.exe", "C:\\windows\\system32\\explorer.exe /desktop", "wineserver",
+                       "C:\\Program Files (x86)\\Common Files\\Steam\\steamservice.exe"] {
+        #expect(!Leftovers.isUserProgram(command: background))
+    }
+    for program in ["C:\\Program Files (x86)\\Steam\\steam.exe", "notepad.exe", "\"C:\\Game One\\Game.EXE\" -w"] {
+        #expect(Leftovers.isUserProgram(command: program))
+    }
+}
