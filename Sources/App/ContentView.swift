@@ -86,7 +86,7 @@ struct BottleView: View {
                     get: { bottle.config.engineID }, set: { model.setEngine($0, for: bottle) })) {
                     ForEach(model.engines) { Text($0.title).tag($0.id) }
                 }
-                .fixedSize()
+                .frame(width: 270)
                 .disabled(model.active || model.busy != nil)
                 .help("DirectX 10, 11 게임은 게임용 엔진을 쓰세요. 실행 중에는 바꿀 수 없습니다.")
             }
