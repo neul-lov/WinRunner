@@ -1,0 +1,37 @@
+Subject: ntdll: Read the performance counter with rdtsc when it is the same clock (Rosetta).
+Licence: LGPL-2.1-or-later, same as Wine. Written for WinRunner (2026-12-29).
+
+NOT APPLIED by scripts/build-engine.sh. One call drops from about 400 ns to 9 ns in a test program, but offline CS2
+runs showed no difference beyond the noise (101 against 103 fps on average, two runs each, different views).
+Kept for later work. Build target: dlls/ntdll/x86_64-windows/ntdll.dll, then strip the debug info.
+
+--- a/dlls/ntdll/time.c
++++ b/dlls/ntdll/time.c
+@@ -381,6 +381,27 @@
+  */
+ BOOL WINAPI DECLSPEC_HOTPATCH RtlQueryPerformanceCounter( LARGE_INTEGER *counter )
+ {
++#ifdef __x86_64__
++    /* Rosetta's rdtsc is mach_continuous_time() in nanoseconds, the clock behind NtQueryPerformanceCounter.
++     * Reading it here saves a system call; games ask for the time thousands of times per frame. */
++    static LONG tsc_clock; /* 0 = not checked, 1 = same clock, -1 = different clock */
++
++    if (!tsc_clock)
++    {
++        LARGE_INTEGER before, after;
++        LONGLONG now;
++
++        NtQueryPerformanceCounter( &before, NULL );
++        now = __rdtsc() / 100;
++        NtQueryPerformanceCounter( &after, NULL );
++        tsc_clock = (now >= before.QuadPart - 1 && now <= after.QuadPart + 1) ? 1 : -1;
++    }
++    if (tsc_clock > 0)
++    {
++        counter->QuadPart = __rdtsc() / 100;
++        return TRUE;
++    }
++#endif
+     NtQueryPerformanceCounter( counter, NULL );
+     return TRUE;
+ }
