@@ -117,6 +117,9 @@ Command+Tab(`CommandTab.swift`): 윈도우 모드 동안 맥 것을 비공개 �
 - msync의 알려진 차이: 핸들을 닫은 뒤 버려진 뮤텍스를 다른 핸들로 기다리면 시간 초과가 난다(Wine 시험 kernel32 sync.c:416, 420).
 - 레티나 화면에서 Wine은 게임을 반쪽 해상도로 그리고 그대로 늘려 거칠게 보인다. 빠른 엔진은 `manifest.json`의 `DXMT_METALFX_SPATIAL_SWAPCHAIN`으로
   Apple MetalFX가 2배로 키우게 한다. 스팀 창은 제외했다. 시험 장면에서 속도 차이는 없었다.
+- 블루 아카이브(스팀 3557620)가 켜지지 않던 원인: 스팀이 게임보다 먼저 돌리는 32비트 `NGService.exe -install`이 `wow64cpu.dll`에서 끝없이 오류를 냈다.
+  32비트에서 64비트로 넘어간 뒤 `mov edx, [rip+0x2ec5]`가 32비트 명령으로 읽혀 주소 0x2ec5를 읽는다(Rosetta 오류). 예전 엔진과 빠른 엔진이 같았다.
+  `engine/wow64cpu-rosetta.patch`를 넣으면 설치가 11~14초에 정상으로 끝난다. 보안 프로그램과 게임 파일은 고치지 않았다.
 - DXMT의 셰이더 캐시는 맥의 사용자 캐시 폴더(`getconf DARWIN_USER_CACHE_DIR`)의 `dxmt/<exe>`에 저장된다. 격리(sandbox) 안에서도 된다.
 
 ## 라이선스 규칙
@@ -128,7 +131,7 @@ Microsoft의 로고, 배경 사진, 아이콘, 글꼴 파일도 넣지 않는다
 |---|---|---|
 | [Wine](https://www.winehq.org) | LGPL-2.1 이상 | 윈도우 프로그램 실행. 별도 프로그램으로 부르며 저장소에는 없다. |
 | [DXMT](https://github.com/3Shain/dxmt) 0.81 | LGPL-2.1 이상 | 게임용 엔진의 DirectX 10, 11. 저장소에는 없다. 엔진을 배포하면 고친 Wine 소스(`engine/`)도 공개한다. |
-| [anvilmac-runtime](https://github.com/Mhd-tz/anvilmac-runtime) cc8cb5a의 Wine 패치 | LGPL-2.1 이상 | `engine/ntdll-sync.patch`(빠른 동기화 msync와 짧은 대기), `wow64cpu-rosetta.patch`, `winemac-start-race.patch`. 원작자는 각 파일 머리에 있다. 빠른 게임용 엔진에 넣었다. `wow64cpu-rosetta.patch`는 아직 넣지 않았다. |
+| [anvilmac-runtime](https://github.com/Mhd-tz/anvilmac-runtime) cc8cb5a의 Wine 패치 | LGPL-2.1 이상 | `engine/ntdll-sync.patch`(빠른 동기화 msync와 짧은 대기), `wow64cpu-rosetta.patch`, `winemac-start-race.patch`. 원작자는 각 파일 머리에 있다. 모두 빠른 게임용 엔진에 넣었다. |
 | [libinotify-kqueue](https://github.com/libinotify-kqueue/libinotify-kqueue) 20240724 | MIT | wineserver를 만들 때 머리 파일만 받는다. 라이브러리는 받은 Wine에 들어 있다. |
 | [win11React](https://github.com/blueedgetechno/win11React) | CC0-1.0 | 작업 표시줄과 메뉴의 크기, 색을 참고했다. 코드는 복사하지 않았다. |
 
