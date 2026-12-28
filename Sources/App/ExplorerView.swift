@@ -1,0 +1,459 @@
+import AppKit
+import Core
+import SwiftUI
+
+@MainActor @Observable
+final class ExplorerModel {
+    let files: BottleFiles
+    @ObservationIgnored private weak var mode: WindowsMode?
+    private(set) var folder: URL
+    private(set) var items: [BottleFiles.Item] = []
+    private(set) var back: [URL] = []
+    private(set) var forward: [URL] = []
+    var selection = Set<String>()
+    var renaming: String?
+    var query = ""
+    var asList = false
+    var address = ""
+
+    init(files: BottleFiles, folder: URL, mode: WindowsMode) {
+        self.files = files
+        self.folder = folder
+        self.mode = mode
+        reload()
+    }
+
+    var title: String { folder.path == files.drive.path ? "로컬 디스크 (C:)" : Self.name(of: folder) }
+    var shown: [BottleFiles.Item] { query.isEmpty ? items : items.filter { $0.name.localizedCaseInsensitiveContains(query) } }
+    var selected: [URL] { items.filter { selection.contains($0.id) }.map(\.url) }
+    var canGoUp: Bool { folder.path != files.drive.path }
+
+    static func name(of folder: URL) -> String {
+        ["Desktop": "바탕 화면", "Documents": "문서", "Downloads": "다운로드", "Pictures": "사진", "Music": "음악", "Videos": "동영상"][folder.lastPathComponent]
+            ?? folder.lastPathComponent
+    }
+
+    func reload() {
+        address = files.windowsPath(folder)
+        do { items = try files.list(folder) } catch {
+            items = []
+            mode?.show("폴더를 열지 못했습니다: \(error.localizedDescription)")
+        }
+        selection.formIntersection(items.map(\.id))
+    }
+
+    func go(_ url: URL) {
+        guard files.contains(url) else { mode?.show("보틀 밖의 폴더는 열 수 없습니다."); return }
+        guard url.standardizedFileURL.path != folder.standardizedFileURL.path else { return reload() }
+        back.append(folder)
+        forward = []
+        show(url)
+    }
+
+    func goBack() { if let url = back.popLast() { forward.append(folder); show(url) } }
+    func goForward() { if let url = forward.popLast() { back.append(folder); show(url) } }
+    func goUp() { if canGoUp { go(folder.deletingLastPathComponent()) } }
+
+    func goToAddress() {
+        if let url = files.folder(at: address) { go(url) } else {
+            mode?.show("'\(address)' 폴더를 찾을 수 없습니다.")
+            address = files.windowsPath(folder)
+        }
+    }
+
+    private func show(_ url: URL) {
+        folder = url
+        query = ""
+        selection = []
+        renaming = nil
+        reload()
+    }
+
+    func open(_ item: BottleFiles.Item) { if item.isFolder { go(item.url) } else { mode?.open(item.url) } }
+
+    func create(folder isFolder: Bool) {
+        mode?.attempt {
+            let url = try files.create(folder: isFolder, named: isFolder ? "새 폴더" : "새 텍스트 문서.txt", in: folder)
+            reload()
+            selection = [url.path]
+            renaming = url.path
+        }
+    }
+}
+
+struct ExplorerView: View {
+    @Environment(WindowsMode.self) private var mode
+    @Bindable var model: ExplorerModel
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let theme = mode.settings.theme
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                ToolButton("chevron.left", "뒤로", enabled: !model.back.isEmpty) { model.goBack() }
+                ToolButton("chevron.right", "앞으로", enabled: !model.forward.isEmpty) { model.goForward() }
+                ToolButton("arrow.up", "위로", enabled: model.canGoUp) { model.goUp() }
+                ToolButton("arrow.clockwise", "새로 고침") { model.reload() }
+                TextField("", text: $model.address)
+                    .textFieldStyle(.plain).font(.system(size: 12)).onSubmit { model.goToAddress() }
+                    .padding(.horizontal, 10).frame(height: 30)
+                    .background(theme.field, in: .rect(cornerRadius: 4))
+                    .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(theme.line) }
+                TextField("\(model.title) 검색", text: $model.query)
+                    .textFieldStyle(.plain).font(.system(size: 12))
+                    .padding(.horizontal, 10).frame(width: 200, height: 30)
+                    .background(theme.field, in: .rect(cornerRadius: 4))
+                    .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(theme.line) }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            HStack(spacing: 4) {
+                Menu {
+                    Button("폴더") { model.create(folder: true) }
+                    Button("텍스트 문서") { model.create(folder: false) }
+                } label: { Label("새로 만들기", systemImage: "plus.circle") }
+                    .menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 6)
+                Divider().frame(height: 18)
+                ToolButton("scissors", "잘라내기", enabled: !model.selection.isEmpty) { mode.clipboard = (model.selected, true) }
+                ToolButton("doc.on.doc", "복사", enabled: !model.selection.isEmpty) { mode.clipboard = (model.selected, false) }
+                ToolButton("clipboard", "붙여넣기", enabled: mode.clipboard != nil) { mode.paste(into: model.folder) }
+                ToolButton("character.cursor.ibeam", "이름 바꾸기", enabled: model.selection.count == 1) { model.renaming = model.selection.first }
+                ToolButton("trash", "맥 휴지통으로 옮기기", enabled: !model.selection.isEmpty) { mode.trash(model.selected) }
+                Divider().frame(height: 18)
+                ToolButton("square.and.arrow.down", "맥에서 파일 가져오기") { mode.importFromMac(into: model.folder) }
+                Spacer()
+                ToolButton(model.asList ? "square.grid.2x2" : "list.bullet", model.asList ? "큰 아이콘" : "자세히") { model.asList.toggle() }
+            }
+            .font(.system(size: 12))
+            .padding(.horizontal, 10)
+            .padding(.bottom, 6)
+            Rectangle().fill(theme.line).frame(height: 1)
+            HStack(spacing: 0) {
+                sidebar(theme)
+                Rectangle().fill(theme.line).frame(width: 1)
+                content(theme)
+            }
+            .background(theme.layer)
+            HStack {
+                Text("\(model.shown.count)개 항목" + (model.selection.isEmpty ? "" : "   \(model.selection.count)개 선택함"))
+                Spacer()
+            }
+            .font(.system(size: 11)).foregroundStyle(theme.secondary)
+            .padding(.horizontal, 12).frame(height: 24)
+        }
+        .focusable()
+        .focusEffectDisabled()
+        .focused($focused)
+        .onAppear { focused = true }
+        .onKeyPress(phases: .down) { press in key(press) }
+        .onChange(of: mode.filesVersion) { model.reload() }
+        .onChange(of: model.renaming) { if model.renaming == nil { focused = true } }
+        // Wine 프로그램이 파일을 저장하고 돌아왔을 때 바로 보이게 한다.
+        .onChange(of: mode.focused) { model.reload() }
+    }
+
+    private func key(_ press: KeyPress) -> KeyPress.Result {
+        guard model.renaming == nil else { return .ignored }
+        let command = press.modifiers.contains(.command) || press.modifiers.contains(.control)
+        switch press.key {
+        case .return where model.selection.count == 1: model.items.first { model.selection.contains($0.id) }.map(model.open)
+        case .delete where press.modifiers.isEmpty: model.goUp()
+        case .deleteForward: mode.trash(model.selected)
+        case .delete where command: mode.trash(model.selected)
+        case "c" where command: mode.clipboard = (model.selected, false)
+        case "x" where command: mode.clipboard = (model.selected, true)
+        case "v" where command: mode.paste(into: model.folder)
+        case "a" where command: model.selection = Set(model.shown.map(\.id))
+        default: return .ignored
+        }
+        return .handled
+    }
+
+    private func sidebar(_ theme: Theme) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach([("Desktop", "menubar.dock.rectangle"), ("Documents", "doc.text"), ("Downloads", "arrow.down.to.line"),
+                     ("Pictures", "photo"), ("Music", "music.note"), ("Videos", "film")], id: \.0) { name, symbol in
+                place(ExplorerModel.name(of: URL(filePath: name)), symbol, model.files.userFolder(name), theme)
+            }
+            Rectangle().fill(theme.line).frame(height: 1).padding(.vertical, 6)
+            place("로컬 디스크 (C:)", "internaldrive", model.files.drive, theme)
+            Spacer()
+        }
+        .padding(8)
+        .frame(width: 190)
+    }
+
+    private func place(_ name: String, _ symbol: String, _ url: URL, _ theme: Theme) -> some View {
+        Button { model.go(url) } label: {
+            Label(name, systemImage: symbol)
+                .font(.system(size: 12))
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+                .background(model.folder.path == url.path ? theme.hover : .black.opacity(0.001), in: .rect(cornerRadius: 4))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func content(_ theme: Theme) -> some View {
+        ScrollView {
+            if model.asList {
+                LazyVStack(spacing: 0) {
+                    row(theme, name: "이름", date: "수정한 날짜", size: "크기").foregroundStyle(theme.secondary).frame(height: 28)
+                    ForEach(model.shown) { item in
+                        FileCell(item: item, files: model.files, isSelected: model.selection.contains(item.id), renaming: $model.renaming, asList: true, theme: theme)
+                            .modifier(FileActions(item: item, model: model))
+                    }
+                }
+                .padding(.horizontal, 10)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 100, maximum: 120), spacing: 6)], alignment: .leading, spacing: 6) {
+                    ForEach(model.shown) { item in
+                        FileCell(item: item, files: model.files, isSelected: model.selection.contains(item.id), renaming: $model.renaming, asList: false, theme: theme)
+                            .modifier(FileActions(item: item, model: model))
+                    }
+                }
+                .padding(10)
+            }
+            if model.shown.isEmpty {
+                Text(model.query.isEmpty ? "이 폴더는 비어 있습니다." : "검색 결과가 없습니다.")
+                    .font(.system(size: 12)).foregroundStyle(theme.secondary).padding(.top, 40).frame(maxWidth: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(theme.layer)
+        .contentShape(.rect)
+        .onTapGesture { model.selection = []; focused = true }
+        .contextMenu {
+            Button("새 폴더") { model.create(folder: true) }
+            Button("새 텍스트 문서") { model.create(folder: false) }
+            Divider()
+            Button("붙여넣기") { mode.paste(into: model.folder) }.disabled(mode.clipboard == nil)
+            Button("맥에서 파일 가져오기…") { mode.importFromMac(into: model.folder) }
+            Button("새로 고침") { model.reload() }
+        }
+    }
+
+    private func row(_ theme: Theme, name: String, date: String, size: String) -> some View {
+        HStack {
+            Text(name).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 30)
+            Text(date).frame(width: 150, alignment: .leading)
+            Text(size).frame(width: 80, alignment: .trailing)
+        }
+        .font(.system(size: 12))
+        .padding(.horizontal, 8)
+    }
+}
+
+extension WindowsMode {
+    func paste(into folder: URL) {
+        guard let files, let clipboard else { return }
+        attempt { try files.paste(clipboard.urls, into: folder, moving: clipboard.moving) }
+        if clipboard.moving { self.clipboard = nil }
+    }
+
+    func trash(_ urls: [URL]) {
+        guard let files, !urls.isEmpty else { return }
+        attempt { try urls.forEach(files.trash) }
+    }
+
+    func rename(_ url: URL, to name: String) {
+        guard let files else { return }
+        var name = name.trimmingCharacters(in: .whitespaces)
+        let type = url.pathExtension
+        // 확장자를 빠뜨리면 프로그램이나 문서로 열 수 없게 되므로 원래 것을 붙여 준다.
+        if !type.isEmpty, !url.hasDirectoryPath, !name.isEmpty, !name.contains(".") { name += "." + type }
+        attempt { try files.rename(url, to: name) }
+    }
+}
+
+private struct FileActions: ViewModifier {
+    @Environment(WindowsMode.self) private var mode
+    let item: BottleFiles.Item
+    let model: ExplorerModel
+
+    func body(content: Content) -> some View {
+        content
+            .modifier(FileClick(open: { model.open(item) }) {
+                if NSEvent.modifierFlags.contains(.command) || NSEvent.modifierFlags.contains(.control) {
+                    model.selection.formSymmetricDifference([item.id])
+                } else { model.selection = [item.id] }
+            })
+            .contextMenu { FileMenu(url: item.url, open: { model.open(item) }, rename: { model.selection = [item.id]; model.renaming = item.id }) }
+    }
+}
+
+/// 윈도우처럼 누르는 순간 고르고, 두 번 누르면 연다.
+struct FileClick: ViewModifier {
+    let open: () -> Void
+    let select: () -> Void
+    @State private var pressed = false
+
+    init(open: @escaping () -> Void, select: @escaping () -> Void) {
+        self.open = open
+        self.select = select
+    }
+
+    func body(content: Content) -> some View {
+        content.simultaneousGesture(DragGesture(minimumDistance: 0)
+            .onChanged { _ in
+                guard !pressed else { return }
+                pressed = true
+                select()
+            }
+            .onEnded { value in
+                pressed = false
+                if NSApp.currentEvent?.clickCount == 2, abs(value.translation.width) + abs(value.translation.height) < 6 { open() }
+            })
+    }
+}
+
+/// 탐색기와 바탕화면의 파일을 오른쪽 클릭했을 때
+struct FileMenu: View {
+    @Environment(WindowsMode.self) private var mode
+    let url: URL
+    let open: () -> Void
+    let rename: () -> Void
+
+    var body: some View {
+        Button("열기", action: open)
+        Divider()
+        Button("잘라내기") { mode.clipboard = ([url], true) }
+        Button("복사") { mode.clipboard = ([url], false) }
+        Button("이름 바꾸기", action: rename)
+        Button("맥 휴지통으로 옮기기") { mode.trash([url]) }
+    }
+}
+
+/// 밝은 배경에서도 흰 글자와 아이콘이 읽히게 한다.
+struct DesktopShadow: ViewModifier {
+    var on = true
+    func body(content: Content) -> some View {
+        content.shadow(color: on ? .black.opacity(0.9) : .clear, radius: 1, y: 1).shadow(color: on ? .black.opacity(0.55) : .clear, radius: 3)
+    }
+}
+
+/// 파일 하나의 아이콘과 이름
+struct FileCell: View {
+    @Environment(WindowsMode.self) private var mode
+    let item: BottleFiles.Item
+    let files: BottleFiles
+    let isSelected: Bool
+    @Binding var renaming: String?
+    let asList: Bool
+    let theme: Theme
+    var onDesktop = false
+
+    var body: some View {
+        let layout = asList ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 5))
+        layout {
+            icon.modifier(DesktopShadow(on: onDesktop && !item.isFolder))
+            if renaming == item.id {
+                NameField(name: item.name) { new in
+                    renaming = nil
+                    if let new { mode.rename(item.url, to: new) }
+                }
+            } else {
+                Text(label)
+                    .font(.system(size: 12))
+                    .foregroundStyle(onDesktop ? .white : theme.text)
+                    .modifier(DesktopShadow(on: onDesktop))
+                    .lineLimit(asList ? 1 : 2)
+                    .multilineTextAlignment(asList ? .leading : .center)
+                    .frame(maxWidth: .infinity, alignment: asList ? .leading : .center)
+            }
+            if asList {
+                Text(item.modified, format: .dateTime.year().month(.twoDigits).day(.twoDigits).hour().minute())
+                    .frame(width: 150, alignment: .leading)
+                Text(item.isFolder ? "" : item.size.formatted(.byteCount(style: .file))).frame(width: 80, alignment: .trailing)
+            }
+        }
+        .font(.system(size: 12))
+        .padding(asList ? EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8) : EdgeInsets(top: 8, leading: 4, bottom: 6, trailing: 4))
+        .frame(height: asList ? 28 : 96, alignment: asList ? .center : .top)
+        .background(isSelected ? (onDesktop ? .white.opacity(0.24) : theme.accent.opacity(0.18)) : .black.opacity(0.001), in: .rect(cornerRadius: 4))
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private var label: String {
+        if item.isFolder { return ExplorerModel.name(of: item.url) }
+        return ["lnk", "url"].contains(item.url.pathExtension.lowercased()) ? item.url.deletingPathExtension().lastPathComponent : item.name
+    }
+
+    @ViewBuilder private var icon: some View {
+        let size: CGFloat = asList ? 18 : 44
+        let type = item.url.pathExtension.lowercased()
+        if item.isFolder {
+            Image(systemName: "folder.fill").resizable().scaledToFit()
+                .foregroundStyle(.linearGradient(colors: [Color(red: 1, green: 0.85, blue: 0.42), Color(red: 0.96, green: 0.69, blue: 0.18)], startPoint: .top, endPoint: .bottom))
+                .frame(width: size, height: size)
+        } else if ["exe", "lnk", "url", "ico"].contains(type) {
+            ProgramIcon(program: BottleProgram(file: item.url, in: files), size: size)
+        } else {
+            let symbol = switch type {
+            case "txt", "log", "ini", "rtf", "md": "doc.text"
+            case "png", "jpg", "jpeg", "gif", "bmp": "photo"
+            case "zip", "7z", "rar", "cab": "doc.zipper"
+            case "mp3", "wav", "ogg", "flac": "music.note"
+            case "mp4", "avi", "mkv", "wmv": "film"
+            case "msi": "shippingbox"
+            case "dll", "sys": "gearshape"
+            default: "doc"
+            }
+            Image(systemName: symbol).resizable().scaledToFit()
+                .foregroundStyle(onDesktop ? .white : theme.secondary)
+                .padding(size * 0.1)
+                .frame(width: size, height: size)
+        }
+    }
+}
+
+private struct NameField: View {
+    let name: String
+    let done: (String?) -> Void
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("", text: $text)
+            .textFieldStyle(.roundedBorder)
+            .font(.system(size: 12))
+            .focused($focused)
+            .onAppear { text = name; focused = true }
+            .onSubmit { done(text) }
+            .onExitCommand { done(nil) }
+            .onChange(of: focused) { old, new in if old, !new { done(nil) } }
+    }
+}
+
+struct ToolButton: View {
+    @Environment(WindowsMode.self) private var mode
+    let symbol: String
+    let help: String
+    let enabled: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    init(_ symbol: String, _ help: String, enabled: Bool = true, action: @escaping () -> Void) {
+        self.symbol = symbol
+        self.help = help
+        self.enabled = enabled
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13))
+                .frame(width: 32, height: 30)
+                .background(hovering && enabled ? mode.settings.theme.hover : .black.opacity(0.001), in: .rect(cornerRadius: 4))
+                .opacity(enabled ? 1 : 0.35)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}

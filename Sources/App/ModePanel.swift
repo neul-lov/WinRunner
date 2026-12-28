@@ -1,0 +1,61 @@
+import AppKit
+import SwiftUI
+
+extension NSWindow.Level {
+    /// 메뉴 막대(24)와 Dock(20)보다 위
+    static let modeBar = NSWindow.Level(NSWindow.Level.mainMenu.rawValue + 1)
+    static let modeFlyout = NSWindow.Level(NSWindow.Level.mainMenu.rawValue + 2)
+    static let modeLock = NSWindow.Level(NSWindow.Level.mainMenu.rawValue + 3)
+}
+
+/// 윈도우 모드의 화면 조각. 눌러도 앱을 앞으로 가져오지 않아 쓰던 윈도우 창이 초점을 잃지 않는다.
+final class ModePanel: NSPanel {
+    var onMouseDown: ((NSEvent) -> Void)?
+    var onMouseDragged: ((NSEvent) -> Void)?
+    var onMouseUp: ((NSEvent) -> Void)?
+    var onKeyDown: ((NSEvent) -> Bool)?
+    var onResignKey: (() -> Void)?
+    private let takesKeys: Bool
+
+    init(frame: NSRect, level: NSWindow.Level, takesKeys: Bool = false, content: some View) {
+        self.takesKeys = takesKeys
+        super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        self.level = level
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        animationBehavior = .none
+        collectionBehavior = [.ignoresCycle, .fullScreenNone]
+        contentView = FirstClickView(rootView: AnyView(content.ignoresSafeArea()))
+        setFrame(frame, display: true)
+    }
+
+    override var canBecomeKey: Bool { takesKeys }
+    override var canBecomeMain: Bool { false }
+    // 메뉴 막대 자리까지 덮어야 하므로 화면 안으로 밀어 넣지 않게 한다.
+    override func constrainFrameRect(_ rect: NSRect, to screen: NSScreen?) -> NSRect { rect }
+
+    override func resignKey() {
+        super.resignKey()
+        onResignKey?()
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .keyDown: if onKeyDown?(event) == true { return }
+        case .leftMouseDown, .rightMouseDown:
+            NSApp.preventWindowOrdering()
+            onMouseDown?(event)
+        case .leftMouseDragged: onMouseDragged?(event)
+        case .leftMouseUp: onMouseUp?(event)
+        default: break
+        }
+        super.sendEvent(event)
+    }
+}
+
+final class FirstClickView: NSHostingView<AnyView> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}

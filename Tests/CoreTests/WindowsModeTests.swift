@@ -4,42 +4,109 @@ import Testing
 
 private var fm: FileManager { .default }
 
-@Test func 잘려서_온_창_목록도_읽는다() throws {
-    var parser = WindowListParser()
-    let line = "W\t65644\tfx\t0\t35\t908\t681\tC:\\windows\\system32\\notepad.exe\t제목 없음 - 메모장\n"
-    let bytes = Data((line + "END\n").utf8)
-    let half = parser.feed(bytes.prefix(70))
-    #expect(half == nil) // 한글 한 글자의 중간일 수도 있는 곳에서 자른다.
-    let rest = parser.feed(bytes.dropFirst(70))
-    let windows = try #require(rest)
-    #expect(windows.map(\.title) == ["제목 없음 - 메모장"])
-    #expect(windows[0].id == 65644 && windows[0].isFocused && windows[0].isMaximized && !windows[0].isMinimized)
-    #expect(windows[0].frame == CGRect(x: 0, y: 35, width: 908, height: 681))
-    let empty = parser.feed(Data("END\n".utf8))
-    #expect(empty == [])
-    let broken = parser.feed(Data("깨진 줄\nEND\n".utf8))
-    #expect(broken == [])
+private func makeBottle() throws -> Bottle {
+    let root = fm.temporaryDirectory.appending(path: "winrunner-test-\(UUID().uuidString)").resolvingSymlinksInPath()
+    let bottle = Bottle(config: BottleConfig(id: "b", name: "b", createdAt: Date(), engineID: "e", engineVersion: "1"), directory: root)
+    for folder in ["windows/system32", "users/\(NSUserName())/Desktop", "users/Public/Desktop", "Games"] {
+        try fm.createDirectory(at: bottle.prefix.appending(path: "drive_c/" + folder), withIntermediateDirectories: true)
+    }
+    return bottle
+}
+
+@Test func 잘려서_온_창_목록과_아이콘도_읽는다() throws {
+    var parser = HelperParser()
+    let bytes = Data("W\t65644\tfxcnzs\t0\t35\t908\t681\tC:\\windows\\system32\\notepad.exe\t제목 없음 - 메모장\nEND\n".utf8)
+    for cut in 1..<bytes.count { // 한글 한 글자의 중간에서도 잘릴 수 있다.
+        let messages = parser.feed(bytes.prefix(cut)) + parser.feed(bytes.dropFirst(cut))
+        guard case .windows(let windows) = messages.first, messages.count == 1 else { Issue.record("\(cut)"); return }
+        #expect(windows.map(\.title) == ["제목 없음 - 메모장"])
+        #expect(windows[0].id == 65644 && windows[0].isFocused && windows[0].isMaximized && !windows[0].isMinimized)
+        #expect(windows[0].hasCaption && windows[0].canMinimize && windows[0].canMaximize && windows[0].canResize && !windows[0].isDialog)
+        #expect(windows[0].frame == CGRect(x: 0, y: 35, width: 908, height: 681))
+    }
+    let broken = parser.feed(Data("깨진 줄\nI\t하나\nEND\n".utf8))
+    #expect(broken == [.windows([])])
+    let icons = parser.feed(Data("I\t7\t1\t00ff10a0\nI\t8\t0\t\nI\t9\t1\t00ff\n".utf8))
+    guard icons.count == 3, case .icon(7, let icon?) = icons[0] else { Issue.record("아이콘"); return }
+    #expect(icon.side == 1 && Array(icon.pixels) == [0, 255, 16, 160])
+    #expect(icons[1] == .icon(request: 8, nil) && icons[2] == .icon(request: 9, nil))
 }
 
 @Test func 바로가기에서_프로그램을_찾는다() throws {
-    let root = fm.temporaryDirectory.appending(path: "winrunner-test-\(UUID().uuidString)")
-    defer { try? fm.removeItem(at: root) }
-    let config = BottleConfig(id: "b", name: "b", createdAt: Date(), engineID: "e", engineVersion: "1")
-    let bottle = Bottle(config: config, directory: root)
-    let menu = "ProgramData/Microsoft/Windows/Start Menu/Programs/"
-    for file in [menu + "Steam/Steam.lnk", menu + "Steam/desktop.ini", "users/me/Desktop/내 게임.url",
-                 "users/me/Desktop/a b.exe", "users/me/Desktop/folder/deep.exe"] {
-        let url = bottle.prefix.appending(path: "drive_c/" + file)
-        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data().write(to: url)
-    }
+    let bottle = try makeBottle()
+    defer { try? fm.removeItem(at: bottle.directory) }
+    let menu = bottle.prefix.appending(path: "drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs/Steam")
+    try fm.createDirectory(at: menu, withIntermediateDirectories: true)
+    for file in ["Steam.lnk", "desktop.ini"] { try Data().write(to: menu.appending(path: file)) }
     let catalog = ProgramCatalog(bottle: bottle)
     #expect(catalog.installed.map(\.name) == ["Steam"])
     #expect(catalog.installed[0].command == "start.exe")
     #expect(catalog.installed[0].arguments
         == ["C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Steam\\Steam.lnk"])
-    #expect(Set(catalog.desktop.map(\.name)) == ["a b", "내 게임"])
-    #expect(catalog.desktop.first { $0.name == "a b" }?.command == "C:\\users\\me\\Desktop\\a b.exe")
+}
+
+@Test func 바로가기의_아이콘_위치를_읽는다() throws {
+    let steam = Data("[InternetShortcut]\r\nURL=steam://rungameid/1\r\nIconFile=C:\\Steam\\a.ico\r\nIconIndex=2\r\n".utf8)
+    #expect(Shortcut(url: steam)?.icon == .init(path: "C:\\Steam\\a.ico", index: 2))
+    #expect(Shortcut(url: Data("아무 글".utf8)) == nil)
+
+    // 아이콘 위치(유니코드)만 있는 가장 작은 .lnk
+    var lnk = [UInt8](repeating: 0, count: 0x4C)
+    lnk[0] = 0x4C; lnk[0x14] = 0x40 | 0x80; lnk[0x38] = 3
+    let path = Array("C:\\게임\\a.exe".utf16)
+    lnk += [UInt8(path.count), 0] + path.flatMap { [UInt8($0 & 255), UInt8($0 >> 8)] }
+    #expect(Shortcut(lnk: Data(lnk))?.icon == .init(path: "C:\\게임\\a.exe", index: 3))
+    for length in 0..<lnk.count { #expect(Shortcut(lnk: Data(lnk.prefix(length)))?.icon == nil) } // 잘린 파일에도 죽지 않는다.
+}
+
+@Test func 파일은_드라이브_안에서만_바꾼다() throws {
+    let bottle = try makeBottle()
+    defer { try? fm.removeItem(at: bottle.directory) }
+    let files = BottleFiles(bottle: bottle), games = files.drive.appending(path: "Games")
+    let outside = bottle.directory.appending(path: "outside")
+    try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+    try Data("x".utf8).write(to: outside.appending(path: "secret.txt"))
+    let link = games.appending(path: "link")
+    try fm.createSymbolicLink(at: link, withDestinationURL: outside)
+
+    #expect(throws: (any Error).self) { try files.list(link) }
+    #expect(throws: (any Error).self) { try files.create(folder: true, named: "a", in: link) }
+    #expect(throws: (any Error).self) { try files.rename(link.appending(path: "secret.txt"), to: "b.txt") }
+    #expect(throws: (any Error).self) { try files.trash(link.appending(path: "secret.txt")) }
+    #expect(throws: (any Error).self) { try files.paste([outside], into: games, moving: true) }
+    #expect(files.folder(at: "C:\\..\\..") == nil && files.folder(at: "C:\\Games\\link") == nil && files.folder(at: "Z:\\") == nil)
+    #expect(fm.fileExists(atPath: outside.appending(path: "secret.txt").path))
+
+    for name in ["windows", "users"] {
+        #expect(throws: (any Error).self) { try files.trash(files.drive.appending(path: name)) }
+    }
+    #expect(throws: (any Error).self) { try files.rename(files.drive.appending(path: "Windows/system32"), to: "x") }
+    for name in ["", "..", "a/b", "a\\b", "con?", "a."] {
+        #expect(throws: (any Error).self) { try files.create(folder: false, named: name, in: games) }
+    }
+}
+
+@Test func 파일을_만들고_복사하고_옮긴다() throws {
+    let bottle = try makeBottle()
+    defer { try? fm.removeItem(at: bottle.directory) }
+    let files = BottleFiles(bottle: bottle)
+    let games = try #require(files.folder(at: "c:\\games"))
+    let first = try files.create(folder: false, named: "새 문서.txt", in: games)
+    let second = try files.create(folder: false, named: "새 문서.txt", in: games)
+    #expect(second.lastPathComponent == "새 문서 (2).txt")
+    #expect(files.windowsPath(first) == "C:\\Games\\새 문서.txt")
+    #expect(throws: (any Error).self) { try files.rename(second, to: "새 문서.txt") }
+    let folder = try files.create(folder: true, named: "저장", in: games)
+    #expect(throws: (any Error).self) { try files.paste([folder], into: folder, moving: false) }
+    try files.paste([first, second], into: folder, moving: false)
+    try files.paste([first], into: folder, moving: true)
+    #expect(try files.list(folder).count == 3)
+    #expect(try files.list(games).map(\.name) == ["저장", "새 문서 (2).txt"])
+    let engine = Engine(manifest: EngineManifest(id: "e", name: "e", version: "1", cpuMode: .rosetta, supports32Bit: true, directXVersions: [], winePath: "w", wineserverPath: "s"), directory: bottle.directory)
+    let runner = WineRunner(workspace: Workspace(root: bottle.directory), bottle: bottle, engine: engine)
+    #expect(runner.startFolder(for: "C:\\Games\\a b.exe").lastPathComponent == "Games")
+    #expect(runner.startFolder(for: "notepad.exe").lastPathComponent == NSUserName())
+    #expect(files.userFolder("Desktop").path.hasSuffix("users/\(NSUserName())/Desktop"))
 }
 
 private actor Seen {
@@ -64,7 +131,9 @@ func 도우미가_창을_찾고_닫는다() async throws {
     let file = runner.bottle.prefix.appending(path: "drive_c/a b.txt")
     try Data("hi".utf8).write(to: file)
     let seen = Seen()
-    let helper = try runner.startHelper { w in Task { await seen.set(w) } } onExit: { Task { await seen.end() } }
+    let helper = try runner.startHelper { message in
+        if case .windows(let w) = message { Task { await seen.set(w) } }
+    } onExit: { Task { await seen.end() } }
     try runner.start("start.exe", arguments: ["C:\\a b.txt"]) { _ in }
 
     func wait(_ what: String, until done: ([BottleWindow]) -> Bool) async throws -> BottleWindow? {

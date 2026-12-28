@@ -11,6 +11,12 @@ public struct BottleWindow: Equatable, Sendable, Identifiable {
     public let isFocused: Bool
     public let isMinimized: Bool
     public let isMaximized: Bool
+    public let hasCaption: Bool
+    public let canMinimize: Bool
+    public let canMaximize: Bool
+    public let canResize: Bool
+    /// 다른 창에 딸린 대화 상자. 작업 표시줄에는 나오지 않는다.
+    public let isDialog: Bool
 
     /// 도우미가 보낸 한 줄을 읽는다. 형식은 Helper/helper.c에 있다.
     init?(line: String) {
@@ -21,39 +27,73 @@ public struct BottleWindow: Equatable, Sendable, Identifiable {
         isFocused = f[2].contains("f")
         isMinimized = f[2].contains("m")
         isMaximized = f[2].contains("x")
+        hasCaption = f[2].contains("c")
+        canMinimize = f[2].contains("n")
+        canMaximize = f[2].contains("z")
+        canResize = f[2].contains("s")
+        isDialog = f[2].contains("o")
         frame = CGRect(x: x, y: y, width: w, height: h)
         executable = f[7]
         title = f[8]
     }
 }
 
-/// 조각으로 들어오는 도우미 출력을 모아 완성된 창 목록만 돌려준다.
-struct WindowListParser {
+/// 도우미가 뽑아 준 정사각형 아이콘. 픽셀은 BGRA 순서다.
+public struct BottleIcon: Equatable, Sendable {
+    public let side: Int
+    public let pixels: Data
+
+    init?(side: Int, hex: Substring) {
+        let digits = Array(hex.utf8)
+        guard side > 0, digits.count == side * side * 8 else { return nil }
+        func value(_ c: UInt8) -> UInt8 { c >= 97 ? c - 87 : c - 48 }
+        self.side = side
+        pixels = Data(stride(from: 0, to: digits.count, by: 2).map { value(digits[$0]) &* 16 &+ value(digits[$0 + 1]) })
+    }
+}
+
+public enum HelperMessage: Equatable, Sendable {
+    /// 앞에 있는 창부터
+    case windows([BottleWindow])
+    case icon(request: Int, BottleIcon?)
+}
+
+/// 조각으로 들어오는 도우미 출력을 모아 완성된 것만 돌려준다.
+struct HelperParser {
     private var buffer = Data()
     private var pending: [BottleWindow] = []
 
-    mutating func feed(_ data: Data) -> [BottleWindow]? {
+    mutating func feed(_ data: Data) -> [HelperMessage] {
+        var messages: [HelperMessage] = []
         buffer.append(data)
-        var latest: [BottleWindow]?
-        while let end = buffer.firstIndex(of: UInt8(ascii: "\n")) {
-            let line = String(decoding: buffer[buffer.startIndex..<end], as: UTF8.self)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
-            buffer.removeSubrange(buffer.startIndex...end)
+        guard let last = buffer.lastIndex(of: UInt8(ascii: "\n")) else { return [] }
+        let complete = buffer[buffer.startIndex..<last]
+        buffer = Data(buffer[(last + 1)...])
+        for bytes in complete.split(separator: UInt8(ascii: "\n")) {
+            let line = String(decoding: bytes, as: UTF8.self)
             if line == "END" {
-                latest = pending
+                messages.append(.windows(pending))
                 pending = []
+            } else if line.hasPrefix("I\t") {
+                let f = line.split(separator: "\t", omittingEmptySubsequences: false)
+                guard f.count == 4, let request = Int(f[1]), let side = Int(f[2]) else { continue }
+                messages.append(.icon(request: request, BottleIcon(side: side, hex: f[3])))
             } else if let window = BottleWindow(line: line) {
                 pending.append(window)
             }
         }
-        return latest
+        return messages
     }
 }
 
 /// 보틀 안에서 도는 작은 윈도우 프로그램(Helper/helper.c)과 주고받는다.
 public final class BottleHelper: Sendable {
     public enum Command: Sendable {
-        case activate(BottleWindow.ID), minimize(BottleWindow.ID), close(BottleWindow.ID)
+        case activate(BottleWindow.ID), minimize(BottleWindow.ID), maximize(BottleWindow.ID)
+        case restore(BottleWindow.ID), close(BottleWindow.ID)
+        case move(BottleWindow.ID, CGPoint), place(BottleWindow.ID, CGRect)
+        /// 실행 파일이나 .ico 안의 index번째 아이콘
+        case icon(request: Int, index: Int, path: String)
         /// 최대화한 창이 남겨 둘 화면 아래쪽 높이
         case taskbar(Int)
 
@@ -62,6 +102,12 @@ public final class BottleHelper: Sendable {
             case .activate(let id): "activate \(id)\n"
             case .minimize(let id): "minimize \(id)\n"
             case .close(let id): "close \(id)\n"
+            case .maximize(let id): "maximize \(id)\n"
+            case .restore(let id): "restore \(id)\n"
+            case .move(let id, let p): "move \(id) \(Int(p.x)) \(Int(p.y))\n"
+            case .place(let id, let r): "place \(id) \(Int(r.minX)) \(Int(r.minY)) \(Int(r.width)) \(Int(r.height))\n"
+            case .icon(let request, let index, let path):
+                "icon \(request) \(index) \(path.replacingOccurrences(of: "\n", with: ""))\n"
             case .taskbar(let height): "taskbar \(height)\n"
             }
         }
@@ -69,7 +115,7 @@ public final class BottleHelper: Sendable {
 
     private let input: FileHandle
 
-    init(process: Process, onWindows: @escaping @Sendable ([BottleWindow]) -> Void,
+    init(process: Process, onMessage: @escaping @Sendable (HelperMessage) -> Void,
          onExit: @escaping @Sendable () -> Void) throws {
         let input = Pipe(), output = Pipe()
         self.input = input.fileHandleForWriting
@@ -81,11 +127,11 @@ public final class BottleHelper: Sendable {
         try process.run()
         let reader = output.fileHandleForReading
         Thread.detachNewThread {
-            var parser = WindowListParser()
+            var parser = HelperParser()
             while true {
                 let data = reader.availableData
                 if data.isEmpty { break }
-                if let windows = parser.feed(data) { onWindows(windows) }
+                parser.feed(data).forEach(onMessage)
             }
         }
     }
@@ -99,7 +145,7 @@ public final class BottleHelper: Sendable {
 }
 
 extension WineRunner {
-    public func startHelper(onWindows: @escaping @Sendable ([BottleWindow]) -> Void,
+    public func startHelper(onMessage: @escaping @Sendable (HelperMessage) -> Void,
                             onExit: @escaping @Sendable () -> Void) throws -> BottleHelper {
         if !bottle.config.macFolderAccess { try Isolation.disconnect(prefix: bottle.prefix) }
         let folder = bottle.prefix.appending(path: "drive_c/winrunner")
@@ -112,6 +158,6 @@ extension WineRunner {
             try binary.write(to: file, options: .atomic)
         }
         return try BottleHelper(process: wineProcess(["C:\\winrunner\\winrunner-helper.exe"]),
-                                onWindows: onWindows, onExit: onExit)
+                                onMessage: onMessage, onExit: onExit)
     }
 }

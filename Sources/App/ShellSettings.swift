@@ -1,0 +1,65 @@
+import SwiftUI
+
+/// 윈도우 모드의 개인 설정. 앱을 껐다 켜도 남는다.
+@MainActor @Observable
+final class ShellSettings {
+    enum Background: String, CaseIterable, Identifiable {
+        case bloom, dusk, night, plain
+        var id: String { rawValue }
+        var name: String {
+            switch self { case .bloom: "꽃잎"; case .dusk: "노을"; case .night: "밤"; case .plain: "단색" }
+        }
+    }
+
+    var background: Background { didSet { store.set(background.rawValue, forKey: "shell.background") } }
+    var dark: Bool { didSet { store.set(dark, forKey: "shell.dark") } }
+    var centered: Bool { didSet { store.set(centered, forKey: "shell.centered") } }
+    /// Wine 창에 맥의 빨강, 노랑, 초록 단추 대신 윈도우 제목 줄을 씌운다.
+    var titleBars: Bool { didSet { store.set(titleBars, forKey: "shell.titleBars") } }
+    var pinned: [String] { didSet { store.set(pinned, forKey: "shell.pinned") } }
+    var recent: [String] { didSet { store.set(recent, forKey: "shell.recent") } }
+
+    @ObservationIgnored private let store = UserDefaults.standard
+
+    init() {
+        background = store.string(forKey: "shell.background").flatMap(Background.init) ?? .bloom
+        dark = store.bool(forKey: "shell.dark")
+        centered = store.object(forKey: "shell.centered") as? Bool ?? true
+        titleBars = store.object(forKey: "shell.titleBars") as? Bool ?? true
+        pinned = store.stringArray(forKey: "shell.pinned") ?? []
+        recent = store.stringArray(forKey: "shell.recent") ?? []
+    }
+
+    var theme: Theme { Theme(dark: dark) }
+}
+
+/// 윈도우 11과 비슷한 색. 크기와 색은 win11React(CC0-1.0)의 스타일을 참고했다.
+struct Theme: Equatable {
+    let dark: Bool
+    var text: Color { dark ? .white : Color(white: 0.1) }
+    var secondary: Color { dark ? .white.opacity(0.62) : .black.opacity(0.58) }
+    /// 작업 표시줄과 창 바탕
+    var mica: Color { dark ? Color(white: 0.125) : Color(white: 0.953) }
+    var layer: Color { dark ? Color(white: 0.17) : Color(white: 0.985) }
+    var hover: Color { dark ? .white.opacity(0.08) : .black.opacity(0.05) }
+    var pressed: Color { dark ? .white.opacity(0.13) : .white.opacity(0.75) }
+    var line: Color { dark ? .white.opacity(0.10) : .black.opacity(0.09) }
+    var field: Color { dark ? .black.opacity(0.25) : .white }
+    var accent: Color { dark ? Color(red: 0.30, green: 0.76, blue: 1) : Color(red: 0, green: 0.40, blue: 0.75) }
+    var onAccent: Color { dark ? .black : .white }
+}
+
+/// 뒤가 흐리게 비치는 바탕
+struct Acrylic: NSViewRepresentable {
+    let theme: Theme
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.blendingMode = .behindWindow
+        view.state = .active
+        view.material = .popover
+        return view
+    }
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {
+        view.appearance = NSAppearance(named: theme.dark ? .darkAqua : .aqua)
+    }
+}

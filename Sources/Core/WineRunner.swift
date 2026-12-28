@@ -37,6 +37,7 @@ public struct WineRunner: Sendable {
         try output.seekToEnd()
 
         let process = wineProcess([program] + arguments)
+        process.currentDirectoryURL = startFolder(for: program)
         process.standardOutput = output
         process.standardError = output
         process.terminationHandler = { finished in
@@ -80,7 +81,8 @@ public struct WineRunner: Sendable {
         process.standardError = output
         do {
             try run(process, name: "보틀 만들기", timeout: 180)
-            try installKoreanFonts()
+            try importRegistry(KoreanFonts.registryFile, name: "한글 글꼴 연결")
+            try applyWindowsLook()
             // 레지스트리가 디스크에 다 써질 때까지 기다린다.
             try run(wineserver("-w"), name: "보틀 마무리", timeout: 60)
         } catch {
@@ -92,14 +94,23 @@ public struct WineRunner: Sendable {
         }
     }
 
-    func installKoreanFonts() throws {
-        let file = bottle.prefix.appending(path: "drive_c/winrunner-fonts.reg")
-        try Data(KoreanFonts.registryFile.utf8).write(to: file)
-        defer { try? FileManager.default.removeItem(at: file) }
-        try run(wineProcess(["regedit", "/S", "C:\\winrunner-fonts.reg"]), name: "한글 글꼴 연결", timeout: 60)
+    func importRegistry(_ content: String, name: String) throws {
+        let file = "winrunner-\(UUID().uuidString.prefix(8)).reg"
+        let url = bottle.prefix.appending(path: "drive_c/" + file)
+        try Data(content.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try run(wineProcess(["regedit", "/S", "C:\\" + file]), name: name, timeout: 60)
     }
 
     // MARK: 프로세스 만들기
+
+    /// 윈도우처럼 프로그램은 자기 폴더에서, 나머지는 사용자 폴더에서 시작한다. 게임은 이 폴더에서 자기 파일을 찾는다.
+    func startFolder(for program: String) -> URL {
+        let files = BottleFiles(bottle: bottle)
+        if let slash = program.lastIndex(of: "\\"), let folder = files.folder(at: String(program[...slash])) { return folder }
+        let user = files.userFolder("Desktop").deletingLastPathComponent()
+        return files.contains(user) && FileManager.default.fileExists(atPath: user.path) ? user : bottle.prefix
+    }
 
     func environment(base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
         // 앱을 실행한 쪽의 WINE*, DYLD_* 값이나 비밀 값이 윈도우 프로그램에 넘어가지 않게 필요한 것만 고른다.

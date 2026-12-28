@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import Core
 import Foundation
 import Observation
@@ -12,7 +13,7 @@ final class AppModel {
     var selection: Bottle.ID?
     let windowsMode = WindowsMode()
     private(set) var hotKeyWorks = true
-    private var hotKey: HotKey?
+    private(set) var hotKey: HotKey?
     private(set) var busy: String?
     private(set) var active = false
     private(set) var isolated = false
@@ -77,7 +78,7 @@ final class AppModel {
     // MARK: 윈도우 모드
 
     func registerHotKey() {
-        hotKey = HotKey { [weak self] in
+        hotKey = HotKey(kVK_ANSI_M, controlKey | optionKey) { [weak self] in
             guard let self else { return }
             if windowsMode.isOn { windowsMode.leave() } else { enterWindowsMode() }
         }

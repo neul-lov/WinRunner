@@ -85,6 +85,8 @@ public enum RunnerError: LocalizedError, Equatable {
     case unsupportedFormat(Int)
     case commandFailed(String, Int32)
     case notIsolated([String])
+    case outsideDrive
+    case badFileName
 
     public var errorDescription: String? {
         switch self {
@@ -97,6 +99,8 @@ public enum RunnerError: LocalizedError, Equatable {
         case .outsideBottles: "보틀 폴더 밖의 항목은 삭제할 수 없습니다."
         case .unsupportedFormat(let v): "이 앱이 모르는 설정 형식입니다(버전 \(v))."
         case .commandFailed(let what, let code): "\(what) 작업이 실패했습니다(코드 \(code)). 로그를 확인해 주세요."
+        case .outsideDrive: "보틀의 C: 드라이브 밖에서는 할 수 없는 작업입니다."
+        case .badFileName: "쓸 수 없는 이름입니다. \\ / : * ? \" < > | 는 넣을 수 없습니다."
         case .notIsolated(let links): "맥 폴더 연결을 끄지 못했습니다: \(links.joined(separator: ", "))"
         }
     }

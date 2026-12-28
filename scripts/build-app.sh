@@ -8,14 +8,16 @@ config=${1:-release}
 swift build -c "$config"
 bin=$(swift build -c "$config" --show-bin-path)
 app=dist/WinRunner.app
-[ "$config" = debug ] && app=.build/debug-app/WinRunner.app
+id=local.winrunner.app
+# 시험용 앱이 진짜 앱의 설정을 바꾸지 않게 따로 이름을 준다.
+if [ "$config" = debug ]; then app=.build/debug-app/WinRunner.app; id=local.winrunner.debug; fi
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp "$bin/WinRunnerApp" "$app/Contents/MacOS/WinRunner"
 plist="$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy \
   -c "Add :CFBundleExecutable string WinRunner" \
-  -c "Add :CFBundleIdentifier string local.winrunner.app" \
+  -c "Add :CFBundleIdentifier string $id" \
   -c "Add :CFBundleName string WinRunner" \
   -c "Add :CFBundlePackageType string APPL" \
   -c "Add :CFBundleShortVersionString string 0.1" \

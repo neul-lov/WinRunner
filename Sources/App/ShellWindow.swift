@@ -1,0 +1,299 @@
+import AppKit
+import Core
+import SwiftUI
+
+/// 이 앱이 직접 그리는, 윈도우처럼 생긴 창.
+/// Wine 프로그램이 활성일 때 macOS는 뒤에 있는 앱의 활성화 요청을 거절하므로, 앱이 활성이 아니어도 키보드를 받는 패널로 만든다.
+@MainActor @Observable
+final class ShellWindow: NSPanel {
+    enum Kind {
+        case explorer(ExplorerModel), settings, run
+
+        var name: String {
+            switch self { case .explorer: "explorer"; case .settings: "settings"; case .run: "run" }
+        }
+        @MainActor var title: String {
+            switch self { case .explorer(let model): model.title; case .settings: "설정"; case .run: "실행" }
+        }
+        var size: NSSize {
+            switch self {
+            case .explorer: NSSize(width: 980, height: 600)
+            case .settings: NSSize(width: 900, height: 600)
+            case .run: NSSize(width: 420, height: 190)
+            }
+        }
+        var icon: BottleProgram.Kind {
+            switch self { case .explorer: .files; case .settings: .settings; case .run: .terminal }
+        }
+    }
+
+    @ObservationIgnored let kind: Kind
+    var isMinimizedInMode = false
+    private(set) var isKey = false
+    private(set) var isMaximizedInMode = false
+    @ObservationIgnored private var area: NSRect
+    @ObservationIgnored private var normalFrame = NSRect.zero
+    @ObservationIgnored private weak var mode: WindowsMode?
+
+    init(kind: Kind, area: NSRect, offset: CGFloat, mode: WindowsMode) {
+        self.kind = kind
+        self.area = area
+        self.mode = mode
+        let size = NSSize(width: min(kind.size.width, area.width - 40), height: min(kind.size.height, area.height - 40))
+        let frame: NSRect
+        if case .run = kind {
+            frame = NSRect(x: area.minX + 16, y: area.minY + 16, width: size.width, height: size.height)
+        } else {
+            frame = NSRect(x: area.midX - size.width / 2 + offset, y: area.midY - size.height / 2 - offset, width: size.width, height: size.height)
+        }
+        super.init(contentRect: frame, styleMask: resizable(kind) ? [.borderless, .nonactivatingPanel, .resizable] : [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        isFloatingPanel = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        animationBehavior = .none
+        minSize = NSSize(width: 480, height: 320)
+        collectionBehavior = [.fullScreenNone]
+        contentView = FirstClickView(rootView: AnyView(ShellWindowView(window: self).environment(mode)))
+        setFrame(frame, display: true)
+    }
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+
+    override func becomeKey() { super.becomeKey(); isKey = true }
+    override func resignKey() { super.resignKey(); isKey = false }
+
+    override func close() {
+        super.close()
+        mode?.shellClosed(self)
+    }
+
+    func toggleMaximize() {
+        guard resizable(kind) else { return }
+        if isMaximizedInMode { setFrame(normalFrame, display: true) } else {
+            normalFrame = frame
+            setFrame(area, display: true)
+        }
+        isMaximizedInMode.toggle()
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        // 제목 줄을 끌어 옮기기. 단추 자리는 SwiftUI가 받는다.
+        if event.type == .leftMouseDown, event.locationInWindow.y > frame.height - 32,
+           event.locationInWindow.x < frame.width - (resizable(kind) ? 138 : 46), event.locationInWindow.y < frame.height - 4 {
+            if !isKeyWindow { NSApp.activate(); makeKeyAndOrderFront(nil) }
+            if event.clickCount == 2 { return toggleMaximize() }
+            if !isMaximizedInMode {
+                performDrag(with: event)
+                if let snap = mode?.snap(at: NSEvent.mouseLocation), resizable(kind) {
+                    if snap == .full { toggleMaximize() } else if let mode { setFrame(mode.flipped(snap.frame(in: mode.flipped(area))), display: true) }
+                }
+                return
+            }
+        }
+        super.sendEvent(event)
+    }
+}
+
+private func resizable(_ kind: ShellWindow.Kind) -> Bool {
+    if case .run = kind { false } else { true }
+}
+
+private struct ShellWindowView: View {
+    @Environment(WindowsMode.self) private var mode
+    let window: ShellWindow
+
+    var body: some View {
+        let theme = mode.settings.theme
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                ProgramIcon(kind: window.kind.icon, size: 16)
+                Text(window.kind.title).font(.system(size: 12)).lineLimit(1)
+                Spacer(minLength: 0)
+                CaptionButtons(theme: theme, focused: window.isKey, isMaximized: window.isMaximizedInMode,
+                               minimize: resizable(window.kind) ? { mode.minimize(.shell(window)) } : nil,
+                               maximize: resizable(window.kind) ? { window.toggleMaximize() } : nil,
+                               close: { window.close() })
+            }
+            .padding(.leading, 12)
+            .frame(height: 32)
+            Group {
+                switch window.kind {
+                case .explorer(let model): ExplorerView(model: model)
+                case .settings: SettingsView()
+                case .run: RunView(window: window)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .foregroundStyle(theme.text)
+        .background(theme.mica)
+        .clipShape(.rect(cornerRadius: window.isMaximizedInMode ? 0 : 8))
+        .overlay { RoundedRectangle(cornerRadius: window.isMaximizedInMode ? 0 : 8).strokeBorder(theme.line) }
+        .environment(\.colorScheme, theme.dark ? .dark : .light)
+    }
+}
+
+struct RunView: View {
+    @Environment(WindowsMode.self) private var mode
+    let window: ShellWindow
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("프로그램, 폴더 또는 문서 이름을 입력하면 엽니다.").font(.system(size: 12))
+            HStack {
+                Text("열기:").font(.system(size: 12))
+                TextField("", text: $text).textFieldStyle(.roundedBorder).focused($focused).onSubmit(open)
+            }
+            HStack {
+                Spacer()
+                Button("확인", action: open).disabled(text.isEmpty)
+                Button("취소") { window.close() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(20)
+        .onAppear { focused = true }
+    }
+
+    private func open() {
+        let value = text.trimmingCharacters(in: .whitespaces)
+        guard !value.isEmpty else { return }
+        window.close()
+        if let folder = mode.files?.folder(at: value) { return mode.openExplorer(folder) }
+        mode.run(BottleProgram(name: value, kind: .terminal, command: "start.exe", arguments: [value]))
+    }
+}
+
+struct SettingsView: View {
+    @Environment(WindowsMode.self) private var mode
+    @State private var page = Page.personal
+
+    enum Page: String, CaseIterable, Identifiable {
+        case personal = "개인 설정", apps = "앱", keys = "단축키", system = "시스템"
+        var id: String { rawValue }
+        var symbol: String {
+            switch self { case .personal: "paintbrush"; case .apps: "square.grid.2x2"; case .keys: "keyboard"; case .system: "display" }
+        }
+    }
+
+    var body: some View {
+        let theme = mode.settings.theme
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Page.allCases) { item in
+                    Button { page = item } label: {
+                        Label(item.rawValue, systemImage: item.symbol)
+                            .font(.system(size: 13))
+                            .padding(.horizontal, 12)
+                            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                            .background(page == item ? theme.hover : .black.opacity(0.001), in: .rect(cornerRadius: 4))
+                            .overlay(alignment: .leading) {
+                                if page == item { Capsule().fill(theme.accent).frame(width: 3, height: 16) }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer()
+            }
+            .frame(width: 220)
+            .padding(12)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(page.rawValue).font(.system(size: 24, weight: .semibold)).padding(.bottom, 10)
+                    content(theme)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    @ViewBuilder private func content(_ theme: Theme) -> some View {
+        @Bindable var settings = mode.settings
+        switch page {
+        case .personal:
+            SettingRow(title: "배경") {
+                HStack {
+                    ForEach(ShellSettings.Background.allCases) { item in
+                        Button { settings.background = item } label: {
+                            Wallpaper(style: item).frame(width: 84, height: 52).clipShape(.rect(cornerRadius: 5))
+                                .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(settings.background == item ? theme.accent : .clear, lineWidth: 3) }
+                        }
+                        .buttonStyle(.plain)
+                        .help(item.name)
+                    }
+                }
+            }
+            SettingRow(title: "색 모드", detail: "작업 표시줄, 시작 메뉴, 탐색기, 설정에 적용됩니다.") {
+                Picker("", selection: $settings.dark) { Text("밝게").tag(false); Text("어둡게").tag(true) }.pickerStyle(.segmented).fixedSize()
+            }
+            SettingRow(title: "작업 표시줄 맞춤") {
+                Picker("", selection: $settings.centered) { Text("왼쪽").tag(false); Text("가운데").tag(true) }.pickerStyle(.segmented).fixedSize()
+                    .onChange(of: settings.centered) { mode.rebuild() }
+            }
+            SettingRow(title: "윈도우 제목 줄", detail: "끄면 프로그램 창에 맥의 빨강, 노랑, 초록 단추가 보입니다.") {
+                Toggle("", isOn: $settings.titleBars).toggleStyle(.switch).labelsHidden()
+            }
+        case .apps:
+            SettingRow(title: "설치된 앱", detail: "프로그램 제거 창을 엽니다.") {
+                Button("프로그램 제거") {
+                    mode.run(BottleProgram(name: "프로그램 제거", kind: .control, command: "uninstaller.exe", arguments: []))
+                }
+            }
+            SettingRow(title: "맥에서 파일 가져오기", detail: "다운로드 폴더로 복사합니다. 믿을 수 있는 곳에서 받은 파일만 실행하세요.") {
+                Button("파일 고르기") { if let files = mode.files { mode.importFromMac(into: files.userFolder("Downloads")) } }
+            }
+            ForEach(mode.catalog.installed) { program in
+                SettingRow(title: program.name) { ProgramIcon(program: program, size: 24) }
+            }
+        case .keys:
+            ForEach(Self.keys, id: \.0) { key, what in
+                SettingRow(title: what) { Text(key).font(.system(size: 12, design: .monospaced)) }
+            }
+            Text("전체 화면 게임을 하는 동안에는 '맥으로' 단축키만 동작합니다.").font(.system(size: 12)).foregroundStyle(theme.secondary)
+        case .system:
+            if let runner = mode.runner {
+                SettingRow(title: "보틀") { Text(runner.bottle.name) }
+                SettingRow(title: "윈도우 호환 엔진") { Text("\(runner.engine.manifest.name) \(runner.engine.manifest.version)") }
+                SettingRow(title: "맥 폴더 연결", detail: "꺼져 있으면 윈도우 프로그램이 맥의 개인 폴더를 열 수 없습니다.") {
+                    Text(runner.bottle.config.macFolderAccess ? "켜짐" : "꺼짐")
+                }
+            }
+        }
+    }
+
+    static let keys = [
+        ("Control+Option+M", "맥과 윈도우 오가기"), ("Control+Esc", "시작 메뉴"), ("Option+Tab", "창 전환"),
+        ("Control+Option+D", "바탕화면 보기"), ("Control+Option+E", "파일 탐색기"), ("Control+Option+R", "실행"),
+        ("Control+Option+L", "잠금화면"), ("Control+Option+방향키", "창을 절반에 놓기, 최대화, 최소화"),
+    ]
+}
+
+private struct SettingRow<Control: View>: View {
+    @Environment(WindowsMode.self) private var mode
+    let title: String
+    var detail: String?
+    @ViewBuilder let control: Control
+
+    var body: some View {
+        let theme = mode.settings.theme
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13))
+                if let detail { Text(detail).font(.system(size: 11)).foregroundStyle(theme.secondary) }
+            }
+            Spacer()
+            control.font(.system(size: 12))
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(minHeight: 56)
+        .background(theme.layer, in: .rect(cornerRadius: 6))
+        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(theme.line) }
+    }
+}

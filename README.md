@@ -34,9 +34,31 @@
 - 앱은 활성 상태를 양보해야만(`yieldActivation`) Wine 창을 앞으로 보낼 수 있다.
 - 맥으로 돌아가면 Wine 창은 숨기기만 한다. 다른 맥 앱을 앞으로 가져와도 맥으로 돌아간다.
 - 주 모니터 하나만 바꾼다.
+- Wine 창의 맥 제목 줄은 끌 수 없다. 그 위에 윈도우 모양 제목 줄(`TitleBars.swift`)을 얹는다. 엔진이나 게임 프로세스는 건드리지 않는다.
+- Wine이 활성일 때 `NSApp.activate()`는 거절될 수 있다. 탐색기와 설정 창은 활성화 없이 키보드를 받는 패널로 만든다.
+- 전체 화면 창이 앞에 오면 게임으로 보고 작업 표시줄과 제목 줄을 치우고, Control+Option+M만 남기고 단축키를 끈다.
+
+| 단축키 | 동작 |
+|---|---|
+| Control+Option+M | 맥과 윈도우 전환 |
+| Control+Esc | 시작 메뉴 |
+| Option+Tab | 창 전환 |
+| Control+Option+D, E, R, L | 바탕화면 보기, 탐색기, 실행, 잠금 |
+| Control+Option+방향키 | 창을 왼쪽, 오른쪽에 붙이기, 최대화, 최소화 |
+
+파일 탐색기는 보틀의 C: 드라이브 안에서만 움직이고(`BottleFiles.swift`), 지운 파일은 맥 휴지통으로 간다.
+위젯, 알림 센터, 가상 데스크톱, 창 미리보기, Microsoft 계정과 스토어, 윈도우 업데이트, 화면 밝기는 만들지 않았다.
 
 `scripts/build-app.sh debug`로 만든 앱은 `Sources/App/SelfTest.swift`의 명령으로 화면을 자동 조작할 수 있다.
 
 ## 라이선스 규칙
 
-Whisky(GPL-3.0) 코드는 복사하지 않는다. Apple D3DMetal은 저장소에 넣지 않는다.
+GPL 코드(Whisky, Explorer++, ReactOS, alt-tab-macos 등)는 복사하지 않는다. Apple D3DMetal은 저장소에 넣지 않는다.
+Microsoft의 로고, 배경 사진, 아이콘, 글꼴 파일도 넣지 않는다. 배경과 아이콘은 직접 그리거나 macOS의 SF Symbols를 쓴다.
+
+| 쓴 것 | 라이선스 | 쓰임 |
+|---|---|---|
+| [Wine](https://www.winehq.org) | LGPL-2.1 이상 | 윈도우 프로그램 실행. 별도 프로그램으로 부르며 저장소에는 없다. |
+| [win11React](https://github.com/blueedgetechno/win11React) | CC0-1.0 | 작업 표시줄과 메뉴의 크기, 색을 참고했다. 코드는 복사하지 않았다. |
+
+Explorer++(GPL-3.0)를 탐색기로 쓰려 했으나 1.4.0 x64가 Wine 11.23에서 시작하자마자 죽어 직접 만들었다.

@@ -12,14 +12,16 @@ imports() { # DLL 이름, 함수들
   "$llvm/llvm-dlltool" -m i386:x86-64 -d "$out/$dll.def" -l "$out/$dll.lib"
 }
 imports kernel32 GetStdHandle ReadFile WriteFile CreateThread Sleep ExitProcess OpenProcess CloseHandle \
-  QueryFullProcessImageNameW WideCharToMultiByte
+  QueryFullProcessImageNameW WideCharToMultiByte MultiByteToWideChar
 imports user32 EnumWindows IsWindow IsWindowVisible IsIconic IsZoomed GetWindow GetWindowLongW \
   InternalGetWindowText GetWindowRect GetWindowThreadProcessId GetForegroundWindow SetForegroundWindow \
-  ShowWindowAsync PostMessageW SetWindowPos GetSystemMetrics
+  ShowWindowAsync PostMessageW SetWindowPos GetSystemMetrics \
+  PrivateExtractIconsW GetIconInfo DestroyIcon
+imports gdi32 CreateCompatibleDC GetDIBits DeleteObject DeleteDC
 "$llvm/clang" -target x86_64-pc-windows-gnu -Os -Wall -ffreestanding -fno-builtin -mno-stack-arg-probe \
   -fno-asynchronous-unwind-tables -c Helper/helper.c -o "$out/helper.o"
 lld-link /nologo /entry:start /subsystem:windows /nodefaultlib /Brepro \
-  "/out:$out/winrunner-helper.exe" "$out/helper.o" "$out/kernel32.lib" "$out/user32.lib"
+  "/out:$out/winrunner-helper.exe" "$out/helper.o" "$out/kernel32.lib" "$out/user32.lib" "$out/gdi32.lib"
 {
   echo "// scripts/build-helper.sh가 Helper/helper.c로 만든 파일. 직접 고치지 않는다."
   echo "enum HelperBinary {"

@@ -2,58 +2,141 @@ import Foundation
 
 /// 시작 메뉴나 바탕화면에서 실행할 수 있는 항목
 public struct BottleProgram: Equatable, Sendable, Identifiable {
-    public enum Kind: Equatable, Sendable { case notepad, wordpad, files, minesweeper, tasks, control, installed }
+    public enum Kind: Equatable, Sendable { case notepad, wordpad, files, minesweeper, tasks, control
+        case settings, terminal, registry, installed
+    }
 
     public let name: String
     public let kind: Kind
     public let command: String
     public let arguments: [String]
+    /// 아이콘이 들어 있는 윈도우 파일 경로와 순서
+    public var iconPath: String?
+    public var iconIndex = 0
     public var id: String { ([command] + arguments).joined(separator: "\u{1}") }
+
+    public init(name: String, kind: Kind, command: String, arguments: [String], iconPath: String? = nil, iconIndex: Int = 0) {
+        self.name = name
+        self.kind = kind
+        self.command = command
+        self.arguments = arguments
+        self.iconPath = iconPath
+        self.iconIndex = iconIndex
+    }
+
+    /// 파일을 두 번 눌렀을 때처럼 연다. 실행 파일이 아니면 윈도우가 정한 프로그램으로 열린다.
+    public init(file: URL, in files: BottleFiles) {
+        let path = files.windowsPath(file), type = file.pathExtension.lowercased()
+        let name = ["exe", "lnk", "url"].contains(type) ? file.deletingPathExtension().lastPathComponent : file.lastPathComponent
+        // 윈도우의 start와 달리 Wine의 start는 앞에 빈 창 제목을 넣으면 실패한다. 경로만 넘긴다.
+        self.init(name: name, kind: .installed, command: type == "exe" ? path : "start.exe", arguments: type == "exe" ? [] : [path])
+        switch type {
+        case "exe", "ico": iconPath = path
+        case "lnk", "url":
+            let icon = (try? Data(contentsOf: file)).flatMap { type == "lnk" ? Shortcut(lnk: $0) : Shortcut(url: $0) }?.icon
+            iconPath = icon?.path
+            iconIndex = icon?.index ?? 0
+        default: break
+        }
+    }
 
     /// Wine에 들어 있는 프로그램
     public static let builtIn: [BottleProgram] = [
         .init(name: "메모장", kind: .notepad, command: "notepad.exe", arguments: []),
-        .init(name: "파일 탐색기", kind: .files, command: "explorer.exe", arguments: ["C:\\"]),
+        .init(name: "파일 탐색기", kind: .files, command: BottleProgram.shell, arguments: ["explorer"]),
         .init(name: "워드패드", kind: .wordpad,
               command: "C:\\Program Files\\Windows NT\\Accessories\\wordpad.exe", arguments: []),
         .init(name: "지뢰 찾기", kind: .minesweeper, command: "winemine.exe", arguments: []),
         .init(name: "작업 관리자", kind: .tasks, command: "taskmgr.exe", arguments: []),
         .init(name: "제어판", kind: .control, command: "control.exe", arguments: []),
+        .init(name: "설정", kind: .settings, command: BottleProgram.shell, arguments: ["settings"]),
+        .init(name: "명령 프롬프트", kind: .terminal, command: "wineconsole.exe", arguments: ["cmd.exe"]),
+        .init(name: "레지스트리 편집기", kind: .registry, command: "regedit.exe", arguments: []),
     ]
+
+    /// Wine이 아니라 이 앱이 직접 여는 창. 뒤의 인자가 어떤 창인지 정한다.
+    public static let shell = "winrunner-shell"
 }
 
-/// 보틀에 설치된 프로그램을 바로가기에서 찾는다.
+/// 시작 메뉴에 등록된, 보틀에 설치된 프로그램
 public struct ProgramCatalog: Equatable, Sendable {
-    public var desktop: [BottleProgram] = []
     public var installed: [BottleProgram] = []
 
     public init() {}
 
     public init(bottle: Bottle) {
-        let drive = bottle.prefix.resolvingSymlinksInPath().appending(path: "drive_c")
-        let users = ((try? FileManager.default.contentsOfDirectory(atPath: drive.path + "/users")) ?? [])
-            .sorted().map { "users/" + $0 }
-        desktop = users.flatMap { Self.scan($0 + "/Desktop", in: drive, types: ["lnk", "url", "exe"]) }
-        let menus = ["ProgramData"] + users.map { $0 + "/AppData/Roaming" }
-        installed = menus.flatMap {
-            Self.scan($0 + "/Microsoft/Windows/Start Menu/Programs", in: drive, types: ["lnk", "url"], deep: true)
-        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let files = BottleFiles(bottle: bottle)
+        let menus = ["ProgramData"] + files.users.map { "users/\($0)/AppData/Roaming" }
+        var seen = Set<String>()
+        for menu in menus {
+            let folder = files.drive.appending(path: menu + "/Microsoft/Windows/Start Menu/Programs")
+            guard let items = FileManager.default.enumerator(atPath: folder.path) else { continue }
+            for case let item as String in items where ["lnk", "url"].contains(URL(filePath: item).pathExtension.lowercased()) {
+                let program = BottleProgram(file: folder.appending(path: item), in: files)
+                if seen.insert(program.name).inserted { installed.append(program) }
+            }
+        }
+        installed.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+}
+
+/// 바로가기 파일에서 아이콘 위치만 읽는다. 실행은 Wine에 맡긴다.
+struct Shortcut: Equatable {
+    var icon: Icon?
+    struct Icon: Equatable { var path: String; var index: Int }
+
+    /// 인터넷 바로가기. 스팀 게임의 바탕화면 아이콘이 이 형식이다.
+    init?(url data: Data) {
+        var values: [String: String] = [:]
+        for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
+            let pair = line.split(separator: "=", maxSplits: 1).map(String.init)
+            if pair.count == 2 { values[pair[0].lowercased()] = pair[1] }
+        }
+        guard values["url"] != nil else { return nil }
+        icon = values["iconfile"].map { Icon(path: $0, index: values["iconindex"].flatMap(Int.init) ?? 0) }
     }
 
-    private static func scan(_ folder: String, in drive: URL, types: Set<String>, deep: Bool = false) -> [BottleProgram] {
-        guard let items = FileManager.default.enumerator(atPath: drive.path + "/" + folder) else { return [] }
-        var found: [BottleProgram] = []
-        for case let item as String in items {
-            if !deep { items.skipDescendants() }
-            let file = URL(filePath: item)
-            guard types.contains(file.pathExtension.lowercased()) else { continue }
-            let path = "C:\\" + (folder + "/" + item).replacingOccurrences(of: "/", with: "\\")
-            let name = file.deletingPathExtension().lastPathComponent
-            // 윈도우의 start와 달리 Wine의 start는 앞에 빈 창 제목을 넣으면 실패한다. 경로만 넘긴다.
-            found.append(file.pathExtension.lowercased() == "exe"
-                ? .init(name: name, kind: .installed, command: path, arguments: [])
-                : .init(name: name, kind: .installed, command: "start.exe", arguments: [path]))
+    /// 형식: Microsoft가 공개한 MS-SHLLINK 문서
+    init?(lnk data: Data) {
+        let bytes = [UInt8](data)
+        func number(_ at: Int, _ size: Int) -> Int? {
+            guard at >= 0, at + size <= bytes.count else { return nil }
+            return (0..<size).reduce(0) { $0 | Int(bytes[at + $1]) << (8 * $1) }
         }
-        return found.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        guard number(0, 4) == 0x4C, let flags = number(0x14, 4), let rawIndex = number(0x38, 4) else { return nil }
+        var at = 0x4C, target: String?
+        if flags & 1 != 0 {
+            guard let size = number(at, 2) else { return nil }
+            at += 2 + size
+        }
+        if flags & 2 != 0 {
+            guard let size = number(at, 4), let header = number(at + 4, 4) else { return nil }
+            if header >= 0x24, let offset = number(at + 28, 4), offset > 0 {
+                var units: [UInt16] = [], p = at + offset
+                while let unit = number(p, 2), unit != 0 { units.append(UInt16(unit)); p += 2 }
+                target = String(decoding: units, as: UTF16.self)
+            } else if let offset = number(at + 16, 4), offset > 0, at + offset < bytes.count {
+                target = Self.text(Array(bytes[(at + offset)...].prefix { $0 != 0 }))
+            }
+            at += size
+        }
+        var strings: [Int: String] = [:]
+        for bit in 2...6 where flags & (1 << bit) != 0 {
+            guard let count = number(at, 2) else { return nil }
+            let width = flags & 0x80 != 0 ? 2 : 1, end = at + 2 + count * width
+            guard end <= bytes.count else { return nil }
+            let raw = Array(bytes[(at + 2)..<end])
+            strings[bit] = width == 1 ? Self.text(raw)
+                : String(decoding: stride(from: 0, to: raw.count, by: 2).map { UInt16(raw[$0]) | UInt16(raw[$0 + 1]) << 8 }, as: UTF16.self)
+            at = end
+        }
+        if let path = strings[6] ?? target, !path.isEmpty {
+            icon = Icon(path: path, index: strings[6] == nil ? 0 : Int(Int32(truncatingIfNeeded: rawIndex)))
+        }
+    }
+
+    private static func text(_ bytes: [UInt8]) -> String {
+        let cp949 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.dosKorean.rawValue)))
+        return String(bytes: bytes, encoding: cp949) ?? String(decoding: bytes, as: UTF8.self)
     }
 }
