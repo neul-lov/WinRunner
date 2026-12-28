@@ -18,9 +18,12 @@ public struct EngineManifest: Codable, Equatable, Sendable {
     /// 엔진 폴더 기준 상대 경로
     public var winePath: String
     public var wineserverPath: String
+    /// 이 엔진에서만 켤 Wine 설정(예: WINEMSYNC). 보틀 안의 프로그램이 모두 같은 값을 써야 하므로 엔진에 적는다.
+    public var environment: [String: String]?
 
     public init(formatVersion: Int = 1, id: String, name: String, version: String, cpuMode: CPUMode,
-                supports32Bit: Bool, directXVersions: [Int], winePath: String, wineserverPath: String) {
+                supports32Bit: Bool, directXVersions: [Int], winePath: String, wineserverPath: String,
+                environment: [String: String]? = nil) {
         self.formatVersion = formatVersion
         self.id = id
         self.name = name
@@ -30,6 +33,7 @@ public struct EngineManifest: Codable, Equatable, Sendable {
         self.directXVersions = directXVersions
         self.winePath = winePath
         self.wineserverPath = wineserverPath
+        self.environment = environment
     }
 }
 

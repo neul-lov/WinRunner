@@ -106,6 +106,11 @@ Command+Tab(`CommandTab.swift`): 윈도우 모드 동안 맥 것을 비공개 �
 - 주 화면이 아닌 모니터는 배경으로 덮는다. 모니터를 연결해 시험한 적은 없다.
 - .reg 파일은 UTF-16으로 넣어야 한다. 아니면 regedit이 hex(7) 값을 망가뜨린다.
 
+- 게임용 엔진에는 msync가 없어, 이벤트와 세마포어를 기다릴 때마다 wineserver를 거친다. `engine/ntdll-sync.patch`가 고치지만 실행해 재 보지는 않았다.
+  쓰려면 `ntdll.so`와 `wineserver`를 함께 바꾸고, 엔진 `manifest.json`의 `environment`에 `"WINEMSYNC": "1"`을 적는다. wineserver는 원본처럼 `libinotify`와
+  연결해 만들어야 한다. 빠지면 파일 변경 알림이 사라진다. 켜져 있는 보틀의 엔진 파일은 바꾸지 않는다(새 프로그램과 옛 wineserver가 맞지 않는다).
+- DXMT의 셰이더 캐시는 맥의 사용자 캐시 폴더(`getconf DARWIN_USER_CACHE_DIR`)의 `dxmt/<exe>`에 저장된다. 격리(sandbox) 안에서도 된다.
+
 ## 라이선스 규칙
 
 GPL 코드(Whisky, Explorer++, ReactOS, alt-tab-macos 등)는 복사하지 않는다. Apple D3DMetal은 저장소에 넣지 않는다.
@@ -115,6 +120,7 @@ Microsoft의 로고, 배경 사진, 아이콘, 글꼴 파일도 넣지 않는다
 |---|---|---|
 | [Wine](https://www.winehq.org) | LGPL-2.1 이상 | 윈도우 프로그램 실행. 별도 프로그램으로 부르며 저장소에는 없다. |
 | [DXMT](https://github.com/3Shain/dxmt) 0.81 | LGPL-2.1 이상 | 게임용 엔진의 DirectX 10, 11. 저장소에는 없다. 엔진을 배포하면 고친 Wine 소스(`engine/`)도 공개한다. |
+| [anvilmac-runtime](https://github.com/Mhd-tz/anvilmac-runtime) cc8cb5a의 Wine 패치 | LGPL-2.1 이상 | `engine/ntdll-sync.patch`(빠른 동기화 msync와 짧은 대기), `wow64cpu-rosetta.patch`, `winemac-start-race.patch`. 원작자는 각 파일 머리에 있다. **아직 어느 엔진에도 넣지 않았다**(소스에 적용되고 컴파일되는 것까지만 확인). |
 | [win11React](https://github.com/blueedgetechno/win11React) | CC0-1.0 | 작업 표시줄과 메뉴의 크기, 색을 참고했다. 코드는 복사하지 않았다. |
 
 Explorer++(GPL-3.0)를 탐색기로 쓰려 했으나 1.4.0 x64가 Wine 11.23에서 시작하자마자 죽어 직접 만들었다.

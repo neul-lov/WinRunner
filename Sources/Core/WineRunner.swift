@@ -159,6 +159,9 @@ public struct WineRunner: Sendable {
         var env = base.filter { ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"].contains($0.key) }
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
         if env["LANG"] == nil { env["LANG"] = "ko_KR.UTF-8" }
+        for (name, value) in engine.manifest.environment ?? [:] where name.hasPrefix("WINE") || name.hasPrefix("DXMT_") {
+            env[name] = value
+        }
         env["WINEPREFIX"] = bottle.prefix.path
         env["WINEDEBUG"] = "fixme-all"
         // 그래픽 변환 도구는 오류만 남긴다. 기본값은 실행할 때마다 기능 목록을 150줄 넘게 쓴다.

@@ -222,3 +222,17 @@ private func addBottle(_ ws: Workspace, id: String = "bottle-1") throws -> Bottl
         #expect(Leftovers.isUserProgram(command: program))
     }
 }
+
+@Test func 엔진에_적힌_설정이_실행_환경에_들어간다() throws {
+    var m = manifest()
+    m.environment = ["WINEMSYNC": "1", "WINEPREFIX": "/etc", "DYLD_INSERT_LIBRARIES": "x"]
+    let copy = try JSONDecoder().decode(EngineManifest.self, from: JSONEncoder().encode(m))
+    let bottle = Bottle(config: BottleConfig(id: "b", name: "b", createdAt: Date(), engineID: "e1", engineVersion: "1"),
+                        directory: URL(filePath: "/tmp/b"))
+    let runner = WineRunner(workspace: Workspace(root: URL(filePath: "/tmp")), bottle: bottle,
+                            engine: Engine(manifest: copy, directory: URL(filePath: "/tmp/e")))
+    let env = runner.environment(base: [:])
+    #expect(env["WINEMSYNC"] == "1")
+    #expect(env["WINEPREFIX"] == bottle.prefix.path)
+    #expect(env["DYLD_INSERT_LIBRARIES"] == nil)
+}
