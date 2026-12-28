@@ -94,6 +94,7 @@ Command+Tab(`CommandTab.swift`): 윈도우 모드 동안 맥 것을 비공개 �
 
   | 엔진 | DirectX 9 | 10, 11 | 12 |
   |---|---|---|---|
+  | `wine-devel-11.23-dxmt-fast` (빠른 게임용) | 됨 | 됨(기능 수준 11_1까지) | 안 됨 |
   | `wine-devel-11.23-dxmt` (게임용) | 됨 | 됨(기능 수준 11_1까지) | 안 됨 |
   | `wine-devel-11.23` (기본) | 됨 | 9_3까지만 | 11_0까지만 |
 
@@ -107,9 +108,15 @@ Command+Tab(`CommandTab.swift`): 윈도우 모드 동안 맥 것을 비공개 �
 - 주 화면이 아닌 모니터는 배경으로 덮는다. 모니터를 연결해 시험한 적은 없다.
 - .reg 파일은 UTF-16으로 넣어야 한다. 아니면 regedit이 hex(7) 값을 망가뜨린다.
 
-- 게임용 엔진에는 msync가 없어, 이벤트와 세마포어를 기다릴 때마다 wineserver를 거친다. `engine/ntdll-sync.patch`가 고치지만 실행해 재 보지는 않았다.
-  쓰려면 `ntdll.so`와 `wineserver`를 함께 바꾸고, 엔진 `manifest.json`의 `environment`에 `"WINEMSYNC": "1"`을 적는다. wineserver는 원본처럼 `libinotify`와
-  연결해 만들어야 한다. 빠지면 파일 변경 알림이 사라진다. 켜져 있는 보틀의 엔진 파일은 바꾸지 않는다(새 프로그램과 옛 wineserver가 맞지 않는다).
+- 빠른 게임용 엔진은 `engine/ntdll-sync.patch`(msync와 짧은 대기)를 넣어 이벤트, 뮤텍스, 세마포어를 wineserver 없이 처리한다. 시험 프로그램에서
+  이벤트 30 → 2.2µs, 4ms 대기의 늦음 1.0 → 0.02ms, 무거운 D3D11 장면 76~83 → 120fps(화면 한계). 실제 게임에서는 아직 재지 않았다.
+- `ntdll.so`와 `wineserver`는 짝이라 함께 바꾼다. 켜져 있는 보틀의 엔진 파일은 바꾸지 않는다. 되돌리려면 앱이나 `winrunner engine <보틀> wine-devel-11.23-dxmt`로 바꾼다.
+- 공식 빌드의 `ntdll.so`에는 공개된 소스에 없는 코드(`VK_DRIVER_FILES` 설정)가 있다. 없으면 스팀 로그인 창이 뜨지 않아 `engine/ntdll-vulkan.patch`로 넣었다.
+- 빠른 엔진에서 스팀을 140번쯤 켰을 때 1~2%가 로그인 창 전에 멈췄다(크로미움 IO 스레드가 `%gs` 명령에서 되풀이해 오류). 예전 엔진은 60번쯤 켜서 없었다.
+  원인과 엔진 차이인지는 모른다. 스팀을 다시 켜면 된다.
+- msync의 알려진 차이: 핸들을 닫은 뒤 버려진 뮤텍스를 다른 핸들로 기다리면 시간 초과가 난다(Wine 시험 kernel32 sync.c:416, 420).
+- 레티나 화면에서 Wine은 게임을 반쪽 해상도로 그리고 그대로 늘려 거칠게 보인다. 빠른 엔진은 `manifest.json`의 `DXMT_METALFX_SPATIAL_SWAPCHAIN`으로
+  Apple MetalFX가 2배로 키우게 한다. 스팀 창은 제외했다. 시험 장면에서 속도 차이는 없었다.
 - DXMT의 셰이더 캐시는 맥의 사용자 캐시 폴더(`getconf DARWIN_USER_CACHE_DIR`)의 `dxmt/<exe>`에 저장된다. 격리(sandbox) 안에서도 된다.
 
 ## 라이선스 규칙
@@ -121,7 +128,8 @@ Microsoft의 로고, 배경 사진, 아이콘, 글꼴 파일도 넣지 않는다
 |---|---|---|
 | [Wine](https://www.winehq.org) | LGPL-2.1 이상 | 윈도우 프로그램 실행. 별도 프로그램으로 부르며 저장소에는 없다. |
 | [DXMT](https://github.com/3Shain/dxmt) 0.81 | LGPL-2.1 이상 | 게임용 엔진의 DirectX 10, 11. 저장소에는 없다. 엔진을 배포하면 고친 Wine 소스(`engine/`)도 공개한다. |
-| [anvilmac-runtime](https://github.com/Mhd-tz/anvilmac-runtime) cc8cb5a의 Wine 패치 | LGPL-2.1 이상 | `engine/ntdll-sync.patch`(빠른 동기화 msync와 짧은 대기), `wow64cpu-rosetta.patch`, `winemac-start-race.patch`. 원작자는 각 파일 머리에 있다. **아직 어느 엔진에도 넣지 않았다**(소스에 적용되고 컴파일되는 것까지만 확인). |
+| [anvilmac-runtime](https://github.com/Mhd-tz/anvilmac-runtime) cc8cb5a의 Wine 패치 | LGPL-2.1 이상 | `engine/ntdll-sync.patch`(빠른 동기화 msync와 짧은 대기), `wow64cpu-rosetta.patch`, `winemac-start-race.patch`. 원작자는 각 파일 머리에 있다. 빠른 게임용 엔진에 넣었다. `wow64cpu-rosetta.patch`는 아직 넣지 않았다. |
+| [libinotify-kqueue](https://github.com/libinotify-kqueue/libinotify-kqueue) 20240724 | MIT | wineserver를 만들 때 머리 파일만 받는다. 라이브러리는 받은 Wine에 들어 있다. |
 | [win11React](https://github.com/blueedgetechno/win11React) | CC0-1.0 | 작업 표시줄과 메뉴의 크기, 색을 참고했다. 코드는 복사하지 않았다. |
 
 Explorer++(GPL-3.0)를 탐색기로 쓰려 했으나 1.4.0 x64가 Wine 11.23에서 시작하자마자 죽어 직접 만들었다.

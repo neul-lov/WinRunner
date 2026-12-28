@@ -25,7 +25,8 @@ public struct Workspace: Sendable {
     public func listEngines() -> [Engine] {
         subfolders(of: engines).compactMap { try? loadEngine(at: $0) }.sorted {
             let (a, b) = ($0.manifest.directXVersions.count, $1.manifest.directXVersions.count)
-            return a == b ? $0.id < $1.id : a > b
+            // 새 보틀은 맨 앞의 엔진을 쓴다. 같은 종류면 빠른 엔진(이름이 더 긴 쪽)이 먼저다.
+            return a == b ? $0.id > $1.id : a > b
         }
     }
 

@@ -27,6 +27,7 @@ release 18.9 -> 1.40 us, thread hand-off 24.4 -> 6.2 us, five pairs at once 73.9
 the same as 11.19-12. Owner sessions of a ReXGlue game port: wineserver CPU 20-50 % -> 1.5 %, audio improved.
   Refreshed for wine-11.22 (AnvilMac, 2026-11-13): same changes; include/wine/server_protocol.h regenerated with tools/make_requests (SERVER_PROTOCOL_VERSION 979 -> 980).
 
+WinRunner (2026-12-29): NtReleaseMutant returns the previous count as Windows does (1 - count).
 WinRunner (2026-12-28): taken from https://github.com/Mhd-tz/anvilmac-runtime at cc8cb5a8121771dec9ccafb9e0a5428282715157
 (patches/wine/0017) and moved to Wine 11.23: same changes, generated files made again with tools/make_requests.
 
@@ -825,7 +826,7 @@ yields without lowering the priority, so only the timer part is here, rewritten 
 +    if (mutex->tid != GetCurrentThreadId())
 +        return STATUS_MUTANT_NOT_OWNED;
 +
-+    if (prev_count) *prev_count = mutex->count;
++    if (prev_count) *prev_count = 1 - mutex->count;
 +
 +    if (!--mutex->count)
 +    {

@@ -1,13 +1,15 @@
 #!/bin/sh
-# DirectX 10, 11을 Metal로 그리는 엔진(engines/wine-devel-11.23-dxmt)을 만든다.
+# DirectX 10, 11을 Metal로 그리는 게임용 엔진(engines/wine-devel-11.23-dxmt-fast)을 만든다.
 # 받아 둔 Wine 11.23 엔진을 복사하고, DXMT와 함께 쓰도록 고친 맥 창 코드(winemac.so)와 DXMT 파일을 넣는다.
+# 동기화를 빠르게 고친 ntdll.so와 wineserver(engine/ntdll-sync.patch)도 넣는다. 둘은 서로 짝이라 함께 바꿔야 한다.
+# 예전 엔진(wine-devel-11.23-dxmt)이 있으면 건드리지 않는다. 앱에서 엔진을 골라 되돌릴 수 있다.
 # 메모장도 BOM 없는 UTF-8 파일을 알아보게 고쳐 두 엔진에 넣는다.
 # Homebrew의 bison, gettext, llvm, lld가 필요하다.
 set -eu
 app=$(cd "$(dirname "$0")/.." && pwd)
 home=${WINRUNNER_HOME:-$(dirname "$app")}
 base=$home/engines/wine-devel-11.23
-name=wine-devel-11.23-dxmt
+name=wine-devel-11.23-dxmt-fast
 downloads=$home/downloads
 work=$app/.build/engine
 rm -rf "$work"; mkdir -p "$work/build" "$work/dxmt" "$downloads"
@@ -21,22 +23,34 @@ fetch https://dl.winehq.org/wine/source/11.x/wine-11.23.tar.xz "$downloads/wine-
 fetch https://github.com/3Shain/dxmt/releases/download/v0.81/dxmt-v0.81.tar.gz "$downloads/dxmt-v0.81.tar.gz" \
   476e59eccd974c3dc74510ea8a9d8d923684414ff1a67c3c76d919cc05eccbe3
 
+# wineserver가 파일 변경을 알아채는 데 쓰는 libinotify(MIT)의 머리 파일. 라이브러리는 받아 둔 엔진에 들어 있다.
+fetch https://raw.githubusercontent.com/libinotify-kqueue/libinotify-kqueue/20240724/sys/inotify.h \
+  "$downloads/libinotify-20240724.h" 8b59eb4e1c93299a20855b4eeae7903162b486a60ff8e11221b21a7364dbf0d4
+
 tar xJf "$downloads/wine-11.23.tar.xz" -C "$work"
 tar xzf "$downloads/dxmt-v0.81.tar.gz" -C "$work/dxmt" --strip-components 1
 patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-dxmt.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-mac-apps.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-windows-mode.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/notepad-utf8.patch"
+patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-start-race.patch"
+patch -d "$work/wine-11.23" -p1 < "$app/engine/ntdll-sync.patch"
+patch -d "$work/wine-11.23" -p1 < "$app/engine/ntdll-vulkan.patch"
+mkdir -p "$work/inotify/sys"
+cp "$downloads/libinotify-20240724.h" "$work/inotify/sys/inotify.h"
+ln -s "$base/Wine Devel.app/Contents/Resources/wine/lib/libinotify.0.dylib" "$work/inotify/libinotify.dylib"
 
-# winemac.so와 메모장만 쓰므로 나머지 기능은 끄고 설정한다.
+# 몇 파일만 쓰므로 나머지 기능은 끄고 설정한다. pipe2는 새 SDK에만 있어 옛 macOS에서 죽으므로 끈다(공식 빌드도 같다).
 brew=$(brew --prefix)
 export MACOSX_DEPLOYMENT_TARGET=10.15
 export PATH="$brew/opt/bison/bin:$brew/opt/gettext/bin:$brew/opt/llvm/bin:$brew/opt/lld/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 cd "$work/build"
 arch -x86_64 ../wine-11.23/configure --build=x86_64-apple-darwin --enable-archs=x86_64 \
   --without-freetype --without-x --without-gstreamer --without-gnutls --without-sdl \
-  CC="/usr/bin/clang -arch x86_64" OBJC="/usr/bin/clang -arch x86_64" > configure.log 2>&1
-arch -x86_64 /usr/bin/make -j8 dlls/winemac.drv/winemac.so programs/notepad/x86_64-windows/notepad.exe > make.log 2>&1
+  CC="/usr/bin/clang -arch x86_64" OBJC="/usr/bin/clang -arch x86_64" \
+  INOTIFY_CFLAGS="-I$work/inotify" INOTIFY_LIBS="-L$work/inotify -linotify" ac_cv_func_pipe2=no > configure.log 2>&1
+arch -x86_64 /usr/bin/make -j8 dlls/winemac.drv/winemac.so programs/notepad/x86_64-windows/notepad.exe \
+  dlls/ntdll/ntdll.so server/wineserver > make.log 2>&1
 
 # 기본 엔진도 윈도우 모드에서만 창이 보이도록 맥 창 코드만 바꾼다. 원본은 winemac.so.orig로 남긴다.
 unix="Wine Devel.app/Contents/Resources/wine/lib/wine/x86_64-unix"
@@ -54,17 +68,32 @@ lib="$new/Wine Devel.app/Contents/Resources/wine/lib/wine"
 cp dlls/winemac.drv/winemac.so "$work/dxmt/x86_64-unix/winemetal.so" "$lib/x86_64-unix/"
 cp "$work"/dxmt/x86_64-windows/*.dll "$lib/x86_64-windows/"
 cp "$work"/dxmt/i386-windows/*.dll "$lib/i386-windows/"
+wine="$new/Wine Devel.app/Contents/Resources/wine"
+cp dlls/ntdll/ntdll.so "$lib/x86_64-unix/"
+cp server/wineserver "$wine/bin/"
+# 공식 빌드처럼 엔진에 든 라이브러리를 찾게 한다.
+install_name_tool -add_rpath @loader_path/../../ "$lib/x86_64-unix/ntdll.so"
+install_name_tool -change libinotify.dylib @rpath/libinotify.0.dylib -add_rpath @loader_path/../lib "$wine/bin/wineserver"
+codesign -f -s - "$lib/x86_64-unix/ntdll.so" "$wine/bin/wineserver"
+"$wine/bin/wineserver" --version
+
+# DXMT_*: 레티나 화면에서 게임이 반쪽 해상도를 거칠게 늘린 모래알처럼 보이지 않게 MetalFX로 2배 키운다. 스팀 창은 빼 둔다.
 cat > "$new/manifest.json" <<JSON
 {
   "formatVersion": 1,
   "id": "$name",
-  "name": "Wine Devel + DXMT 0.81",
+  "name": "Wine Devel + DXMT 0.81 + msync",
   "version": "11.23",
   "cpuMode": "rosetta",
   "supports32Bit": true,
   "directXVersions": [10, 11],
   "winePath": "Wine Devel.app/Contents/Resources/wine/bin/wine",
-  "wineserverPath": "Wine Devel.app/Contents/Resources/wine/bin/wineserver"
+  "wineserverPath": "Wine Devel.app/Contents/Resources/wine/bin/wineserver",
+  "environment": {
+    "WINEMSYNC": "1",
+    "DXMT_METALFX_SPATIAL_SWAPCHAIN": "1",
+    "DXMT_CONFIG": "d3d11.metalSpatialUpscaleFactor=2;[steam.exe];d3d11.metalSpatialUpscaleFactor=1;[steamwebhelper.exe];d3d11.metalSpatialUpscaleFactor=1;[steamwebhelper_real.exe];d3d11.metalSpatialUpscaleFactor=1"
+  }
 }
 JSON
 if [ -e "$home/engines/$name" ]; then mv "$home/engines/$name" "$work/old"; fi

@@ -48,7 +48,8 @@ public struct Engine: Equatable, Sendable, Identifiable {
         guard let low = manifest.directXVersions.min(), let high = manifest.directXVersions.max() else {
             return "기본 (Wine \(manifest.version))"
         }
-        return "게임용 (DirectX \(low == high ? "\(low)" : "\(low)~\(high)"))"
+        let fast = manifest.environment?["WINEMSYNC"] == "1" ? "빠른 게임용" : "게임용"
+        return "\(fast) (DirectX \(low == high ? "\(low)" : "\(low)~\(high)"))"
     }
     /// 윈도우용 DLL이 있는 폴더(x86_64-windows, i386-windows)의 위치
     var library: URL { wine.deletingLastPathComponent().deletingLastPathComponent().appending(path: "lib/wine") }

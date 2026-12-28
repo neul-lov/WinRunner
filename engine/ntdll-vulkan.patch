@@ -1,0 +1,26 @@
+Subject: ntdll: Point the bundled Vulkan loader at the MoltenVK driver shipped next to Wine.
+Licence: LGPL-2.1-or-later, same as Wine. Written for WinRunner (2026-12-29).
+
+The prebuilt Wine Devel package sets VK_DRIVER_FILES to its share/vulkan/icd.d in ntdll.so, but its published recipe
+and sources do not mention it. An ntdll.so built from the plain 11.23 sources lacks this, and then Steam's browser
+process never paints and the login window never appears.
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -406,6 +406,17 @@
+ #else
+         wineloader = build_path( ntdll_dir, "wine" );
+ #endif
++#ifdef __APPLE__
++        /* let the bundled Vulkan loader find the driver that ships next to Wine */
++        if (!getenv( "VK_DRIVER_FILES" ) && !getenv( "VK_ICD_FILENAMES" ) && !getenv( "VK_ADD_DRIVER_FILES" ))
++        {
++            char *drivers = build_path( data_dir, "../vulkan/icd.d" );
++            struct stat st;
++
++            if (!stat( drivers, &st ) && S_ISDIR( st.st_mode )) setenv( "VK_DRIVER_FILES", drivers, 1 );
++            free( drivers );
++        }
++#endif
+     }
+ 
+     set_dll_path();
