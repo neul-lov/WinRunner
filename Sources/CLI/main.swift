@@ -38,6 +38,7 @@ do {
         print(try workspace.createBottle(name: argument(1), engine: engine).id)
     case "run":
         let runner = try WineRunner(workspace: workspace, bottle: workspace.bottle(id: argument(1)))
+        try runner.applyWindowsLook()
         let log = try runner.start(argument(2), arguments: Array(args.dropFirst(3))) { exit($0) }
         print("로그:", log.path)
         dispatchMain()

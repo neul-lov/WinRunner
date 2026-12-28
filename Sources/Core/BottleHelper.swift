@@ -147,7 +147,7 @@ public final class BottleHelper: Sendable {
 extension WineRunner {
     public func startHelper(onMessage: @escaping @Sendable (HelperMessage) -> Void,
                             onExit: @escaping @Sendable () -> Void) throws -> BottleHelper {
-        if !bottle.config.macFolderAccess { try Isolation.disconnect(prefix: bottle.prefix) }
+        try prepare()
         let folder = bottle.prefix.appending(path: "drive_c/winrunner")
         let file = folder.appending(path: "winrunner-helper.exe")
         guard let binary = Data(base64Encoded: HelperBinary.base64) else {

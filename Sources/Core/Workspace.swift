@@ -127,7 +127,16 @@ public struct Workspace: Sendable {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
         let base = program.split(whereSeparator: { "/\\:".contains($0) }).last.map(String.init) ?? "program"
-        return folder.appending(path: "\(formatter.string(from: Date()))-\(base).log")
+        // 같은 순간에 시작한 프로그램끼리 로그가 섞이지 않게, 아직 없는 이름으로 파일을 먼저 만든다.
+        while true {
+            let file = folder.appending(path: "\(formatter.string(from: Date()))-\(base).log")
+            do {
+                try Data().write(to: file, options: .withoutOverwriting)
+                return file
+            } catch CocoaError.fileWriteFileExists {
+                Thread.sleep(forTimeInterval: 0.002)
+            }
+        }
     }
 
     private func subfolders(of url: URL) -> [URL] {

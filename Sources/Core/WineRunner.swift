@@ -20,9 +20,8 @@ public struct WineRunner: Sendable {
     @discardableResult
     public func start(_ program: String, arguments: [String] = [],
                       onExit: @escaping @Sendable (Int32) -> Void) throws -> URL {
-        if !bottle.config.macFolderAccess {
-            try Isolation.disconnect(prefix: bottle.prefix)
-        }
+        try prepare()
+        let arguments = SteamScreen.arguments(for: program, arguments)
         let log = try workspace.newLogFile(for: bottle, program: program)
         let header = """
         보틀: \(bottle.name) (\(bottle.id))
@@ -49,6 +48,19 @@ public struct WineRunner: Sendable {
         }
         try process.run()
         return log
+    }
+
+    /// 프로그램을 시작하기 전에 할 일. 꺼져 있던 보틀은 여기서 켜진다.
+    func prepare() throws {
+        if !bottle.config.macFolderAccess {
+            try Isolation.disconnect(prefix: bottle.prefix)
+        }
+        SteamScreen.keepFixed(self)
+        guard !isActive() else { return }
+        // Wine은 켜질 때마다 맥 이름(예: macbook.local)에서 도메인 'local'을 가져와 'wpad.local'이라는 프록시 서버를 찾는다.
+        // 없는 이름에도 주소를 돌려주는 통신사에서는 스팀 업데이트가 그 주소를 기다리다 멈추므로 도메인을 비운다.
+        try run(wineProcess(["reg.exe", "add", "HKLM\\System\\CurrentControlSet\\Services\\Tcpip\\Parameters",
+                             "/v", "Domain", "/d", "", "/f"]), name: "네트워크 준비", timeout: 60)
     }
 
     /// 창의 닫기 버튼과 같다. 저장하지 않은 내용이 있으면 프로그램이 물어본다.
@@ -97,7 +109,8 @@ public struct WineRunner: Sendable {
     func importRegistry(_ content: String, name: String) throws {
         let file = "winrunner-\(UUID().uuidString.prefix(8)).reg"
         let url = bottle.prefix.appending(path: "drive_c/" + file)
-        try Data(content.utf8).write(to: url)
+        // UTF-16이 아니면 regedit이 hex(7) 값을 다른 글자 방식으로 읽는다.
+        try (Data([0xFF, 0xFE]) + (content.data(using: .utf16LittleEndian) ?? Data())).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
         try run(wineProcess(["regedit", "/S", "C:\\" + file]), name: name, timeout: 60)
     }

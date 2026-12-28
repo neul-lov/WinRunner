@@ -4,7 +4,7 @@ import Foundation
 /// Wine 기본값은 윈도우 2000 시절의 색과 각진 Tahoma 글꼴이다. 글꼴 파일은 넣지 않고 맥에 있는 것으로 잇는다.
 enum WindowsLook {
     /// 내용을 바꾸면 올린다. 보틀마다 한 번만 적용한다.
-    static let version = 1
+    static let version = 2
 
     private static var font: String {
         // LOGFONTW: 높이 -12(9포인트), 굵기 400, 한글 문자 집합(129), ClearType(5)
@@ -14,6 +14,14 @@ enum WindowsLook {
         face += Array(repeating: 0, count: 64 - face.count)
         return "hex:" + (bytes + face).map { String(format: "%02x", $0) }.joined(separator: ",")
     }
+
+    /// 한글이 없는 맥 글꼴에서 한글만 Apple SD 산돌고딕 Neo로 가져온다. 없으면 메모장과 설치 화면의 한글이 네모로 나온다.
+    private static let fontsWithoutKorean = ["Tahoma", "Microsoft Sans Serif", "Arial", "Arial Black", "Comic Sans MS", "Courier New", "Georgia", "Impact",
+                                             "Times New Roman", "Trebuchet MS", "Verdana", "Menlo", "Consolas", "Lucida Console"]
+
+    // 글꼴 이름은 맥 언어에 따라 달라져서 파일 이름만 쓴다. REG_MULTI_SZ라 0 두 개로 끝난다.
+    private static let koreanLink = "hex(7):" + "AppleSDGothicNeo.ttc\0\0".utf16
+        .flatMap { [$0 & 255, $0 >> 8] }.map { String(format: "%02x", $0) }.joined(separator: ",")
 
     static var registryFile: String {
         let fonts = ["CaptionFont", "SmCaptionFont", "MenuFont", "StatusFont", "MessageFont", "IconFont"]
@@ -39,6 +47,14 @@ enum WindowsLook {
 
         [HKEY_CURRENT_USER\\Software\\Wine\\Fonts\\Replacements]
         \(faces.map { "\"\($0)\"=\"Apple SD Gothic Neo\"" }.joined(separator: "\n"))
+        "Consolas"="Menlo"
+        "Lucida Console"="Menlo"
+
+        [HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\FontLink\\SystemLink]
+        \(fontsWithoutKorean.map { "\"\($0)\"=\(koreanLink)" }.joined(separator: "\n"))
+
+        [HKEY_CURRENT_USER\\Software\\Microsoft\\Notepad]
+        "lfFaceName"="Malgun Gothic"
 
         [HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\FontSubstitutes]
         "MS Shell Dlg"="Malgun Gothic"
@@ -57,6 +73,7 @@ extension WineRunner {
     /// 아직 적용하지 않은 보틀에만 모양 설정을 넣는다. 그 뒤에 연 프로그램부터 보인다.
     public func applyWindowsLook() throws {
         guard (try? String(contentsOf: lookMarker, encoding: .utf8)) != "\(WindowsLook.version)" else { return }
+        try prepare()
         try importRegistry(WindowsLook.registryFile, name: "윈도우 모양 맞추기")
         try Data("\(WindowsLook.version)".utf8).write(to: lookMarker, options: .atomic)
     }

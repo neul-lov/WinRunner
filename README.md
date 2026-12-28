@@ -9,7 +9,7 @@
 - `Sources/Core`: 엔진, 보틀, 실행, 로그, 맥 폴더 차단
 - `Sources/CLI`: 앱 화면 없이 Core를 쓰는 명령줄 도구
 - `Sources/App`: SwiftUI 앱
-- `Helper`: 보틀 안에서 도는 작은 윈도우 프로그램(C). 고치면 `scripts/build-helper.sh`를 실행한다.
+- `Helper`: 보틀 안에서 도는 작은 윈도우 프로그램 둘(C). 창 목록 도우미와 스팀 화면 고치기. 고치면 `scripts/build-helper.sh`를 실행한다.
 
 작업 폴더는 이 저장소의 바로 위 폴더이고 `WINRUNNER_HOME`으로 바꿀 수 있다.
 
@@ -50,6 +50,18 @@
 위젯, 알림 센터, 가상 데스크톱, 창 미리보기, Microsoft 계정과 스토어, 윈도우 업데이트, 화면 밝기는 만들지 않았다.
 
 `scripts/build-app.sh debug`로 만든 앱은 `Sources/App/SelfTest.swift`의 명령으로 화면을 자동 조작할 수 있다.
+
+## 인터넷, 스팀, 그래픽
+
+2026-12-28에 Wine 11.23, M5에서 확인한 것:
+
+- 프록시 자동 찾기(WPAD): Wine이 `wpad.local`을 찾는데, 없는 이름에도 주소를 돌려주는 통신사에서는 스팀 첫 업데이트가 멈춘다.
+  보틀을 켤 때마다 도메인을 비워 막는다(`WineRunner.prepare`). 레지스트리의 프록시 설정만으로는 막히지 않는다.
+- 스팀 화면: 화면을 다른 프로세스에서 그려 까맣게 나온다. `steamwebhelper.exe`를 바꿔 고친다(`SteamScreen.swift`).
+- 그래픽: DirectX 9는 그려진다. 10과 11은 안 된다(기능 수준 9_3까지만 됨. Metal에 지오메트리 셰이더가 없어 wined3d가 거절하고,
+  Vulkan 방식이나 그래픽카드 이름 설정으로도 같다). 12는 기능 수준 11_0까지 되고 12_0 이상은 만들어지지 않는다.
+- Wine 메모장은 BOM 없는 UTF-8 파일을 CP949로 읽어 한글이 깨진다. CP949와 BOM 있는 UTF-8은 정상이다.
+- .reg 파일은 UTF-16으로 넣어야 한다. 아니면 regedit이 hex(7) 값을 망가뜨린다.
 
 ## 라이선스 규칙
 

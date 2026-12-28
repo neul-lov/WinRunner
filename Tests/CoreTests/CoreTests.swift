@@ -137,3 +137,38 @@ private func addBottle(_ ws: Workspace, id: String = "bottle-1") throws -> Bottl
         #expect(ws.readLog(file) == "가\n가\n")
     }
 }
+
+@Test func 동시에_시작한_프로그램은_로그가_섞이지_않는다() throws {
+    try withWorkspace { ws in
+        let bottle = try addBottle(ws)
+        let files = try (0..<20).map { _ in try ws.newLogFile(for: bottle, program: "a.exe") }
+        #expect(Set(files).count == 20)
+    }
+}
+
+@Test func 스팀_화면_파일을_바꾸고_되돌아가면_다시_바꾼다() throws {
+    try withWorkspace { ws in
+        let bottle = try addBottle(ws)
+        #expect(try !SteamScreen.fix(bottle.prefix)) // 스팀이 없으면 아무 일도 하지 않는다.
+        let cef = bottle.prefix.appending(path: "drive_c/Program Files (x86)/Steam/bin/cef/cef.win64")
+        try fm.createDirectory(at: cef, withIntermediateDirectories: true)
+        let file = cef.appending(path: "steamwebhelper.exe")
+        for version in [UInt8(1), 2] {
+            let original = Data("MZ".utf8) + Data(repeating: version, count: 2_000_000)
+            try original.write(to: file)
+            #expect(try SteamScreen.fix(bottle.prefix))
+            #expect(try !SteamScreen.fix(bottle.prefix))
+            let new = try Data(contentsOf: file), ours = try #require(Data(base64Encoded: HelperBinary.steamWebHelper))
+            #expect(new.starts(with: ours) && new.count == original.count)
+            #expect(try Data(contentsOf: cef.appending(path: "steamwebhelper_real.exe")) == original)
+        }
+    }
+}
+
+@Test func 스팀을_켤_때만_파일_검사를_건너뛴다() {
+    let flag = ["-noverifyfiles"]
+    #expect(SteamScreen.arguments(for: "C:\\Program Files (x86)\\Steam\\Steam.exe", []) == flag)
+    #expect(SteamScreen.arguments(for: "start.exe", ["C:\\x\\Steam.lnk"]) == ["C:\\x\\Steam.lnk"] + flag)
+    #expect(SteamScreen.arguments(for: "C:\\t\\notsteam.exe", ["a"]) == ["a"])
+    #expect(SteamScreen.arguments(for: "notepad.exe", []) == [])
+}
