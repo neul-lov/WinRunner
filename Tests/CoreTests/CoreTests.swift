@@ -19,7 +19,7 @@ private func manifest(wine: String = "bin/wine") -> EngineManifest {
 
 @discardableResult
 private func installFakeEngine(_ ws: Workspace, manifest m: EngineManifest = manifest()) throws -> URL {
-    let dir = ws.engines.appending(path: "e1")
+    let dir = ws.engines.appending(path: m.id)
     try fm.createDirectory(at: dir.appending(path: "bin"), withIntermediateDirectories: true)
     for tool in ["wine", "wineserver"] {
         fm.createFile(atPath: dir.appending(path: "bin/\(tool)").path, contents: Data("#!/bin/sh\nexit 1\n".utf8),
@@ -50,6 +50,24 @@ private func addBottle(_ ws: Workspace, id: String = "bottle-1") throws -> Bottl
         let dir = try installFakeEngine(ws, manifest: manifest(wine: "../../bin/sh"))
         #expect(throws: RunnerError.self) { try ws.loadEngine(at: dir) }
         #expect(ws.listEngines().isEmpty)
+    }
+}
+
+@Test func 게임용_엔진이_먼저_오고_보틀의_엔진을_바꾼다() throws {
+    try withWorkspace { ws in
+        var plain = manifest()
+        plain.id = "a0"
+        plain.directXVersions = []
+        try installFakeEngine(ws, manifest: plain)
+        try installFakeEngine(ws)
+        #expect(ws.listEngines().map(\.id) == ["e1", "a0"])
+        #expect(ws.listEngines().map(\.title) == ["게임용 (DirectX 11)", "기본 (Wine 1.0)"])
+
+        let bottle = try addBottle(ws)
+        try ws.setEngine(ws.engine(id: "a0"), for: bottle)
+        let changed = try ws.bottle(id: bottle.id)
+        #expect(changed.config.engineID == "a0")
+        #expect(changed.name == bottle.name && changed.config.createdAt == bottle.config.createdAt)
     }
 }
 

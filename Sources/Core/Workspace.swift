@@ -21,8 +21,12 @@ public struct Workspace: Sendable {
 
     // MARK: 엔진
 
+    /// 새 보틀은 첫 엔진을 쓰므로 그릴 수 있는 DirectX 버전이 많은 엔진이 먼저 온다.
     public func listEngines() -> [Engine] {
-        subfolders(of: engines).compactMap { try? loadEngine(at: $0) }
+        subfolders(of: engines).compactMap { try? loadEngine(at: $0) }.sorted {
+            let (a, b) = ($0.manifest.directXVersions.count, $1.manifest.directXVersions.count)
+            return a == b ? $0.id < $1.id : a > b
+        }
     }
 
     public func engine(id: String) throws -> Engine {
@@ -83,6 +87,19 @@ public struct Workspace: Sendable {
             throw error
         }
         return bottle
+    }
+
+    /// 보틀이 쓰는 엔진을 바꾼다. 설치한 프로그램과 파일은 그대로 남는다.
+    public func setEngine(_ engine: Engine, for bottle: Bottle) throws {
+        var config = try self.bottle(id: bottle.id).config
+        guard config.engineID != engine.id else { return }
+        if let old = try? self.engine(id: config.engineID),
+           WineRunner(workspace: self, bottle: bottle, engine: old).isActive() {
+            throw RunnerError.bottleRunning
+        }
+        config.engineID = engine.id
+        config.engineVersion = engine.manifest.version
+        try JSONFile.write(config, to: bottle.directory.appending(path: "bottle.json"))
     }
 
     /// 보틀을 휴지통으로 옮긴다.

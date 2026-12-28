@@ -58,8 +58,16 @@
 - 프록시 자동 찾기(WPAD): Wine이 `wpad.local`을 찾는데, 없는 이름에도 주소를 돌려주는 통신사에서는 스팀 첫 업데이트가 멈춘다.
   보틀을 켤 때마다 도메인을 비워 막는다(`WineRunner.prepare`). 레지스트리의 프록시 설정만으로는 막히지 않는다.
 - 스팀 화면: 화면을 다른 프로세스에서 그려 까맣게 나온다. `steamwebhelper.exe`를 바꿔 고친다(`SteamScreen.swift`).
-- 그래픽: DirectX 9는 그려진다. 10과 11은 안 된다(기능 수준 9_3까지만 됨. Metal에 지오메트리 셰이더가 없어 wined3d가 거절하고,
-  Vulkan 방식이나 그래픽카드 이름 설정으로도 같다). 12는 기능 수준 11_0까지 되고 12_0 이상은 만들어지지 않는다.
+- 그래픽: 엔진이 둘이고 보틀마다 고른다. 새 보틀은 게임용을 쓴다.
+
+  | 엔진 | DirectX 9 | 10, 11 | 12 |
+  |---|---|---|---|
+  | `wine-devel-11.23-dxmt` (게임용) | 됨 | 됨(기능 수준 11_1까지) | 안 됨 |
+  | `wine-devel-11.23` (기본) | 됨 | 9_3까지만 | 11_0까지만 |
+
+- 게임용 엔진은 `scripts/build-engine.sh`로 만든다. [DXMT](https://github.com/3Shain/dxmt)가 DirectX를 Metal로 그린다. 공식 Wine의
+  `winemac.so`에는 DXMT가 찾는 함수가 없어 `engine/winemac-dxmt.patch`로 더했다. 프레임마다 Wine에 알리지 않으면 Wine이 게임 화면을 숨긴다.
+- DXMT의 `dxgi.dll`이 Wine 것을 대신하므로 게임용 엔진에서는 Wine의 DirectX 12가 만들어지지 않는다.
 - Wine 메모장은 BOM 없는 UTF-8 파일을 CP949로 읽어 한글이 깨진다. CP949와 BOM 있는 UTF-8은 정상이다.
 - .reg 파일은 UTF-16으로 넣어야 한다. 아니면 regedit이 hex(7) 값을 망가뜨린다.
 
@@ -71,6 +79,7 @@ Microsoft의 로고, 배경 사진, 아이콘, 글꼴 파일도 넣지 않는다
 | 쓴 것 | 라이선스 | 쓰임 |
 |---|---|---|
 | [Wine](https://www.winehq.org) | LGPL-2.1 이상 | 윈도우 프로그램 실행. 별도 프로그램으로 부르며 저장소에는 없다. |
+| [DXMT](https://github.com/3Shain/dxmt) 0.81 | LGPL-2.1 이상 | 게임용 엔진의 DirectX 10, 11. 저장소에는 없다. 엔진을 배포하면 고친 Wine 소스(`engine/`)도 공개한다. |
 | [win11React](https://github.com/blueedgetechno/win11React) | CC0-1.0 | 작업 표시줄과 메뉴의 크기, 색을 참고했다. 코드는 복사하지 않았다. |
 
 Explorer++(GPL-3.0)를 탐색기로 쓰려 했으나 1.4.0 x64가 Wine 11.23에서 시작하자마자 죽어 직접 만들었다.

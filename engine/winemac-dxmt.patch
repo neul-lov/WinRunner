@@ -1,0 +1,150 @@
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -816,6 +816,34 @@
+ @end
+ 
+ 
++/* Metal layer that can report each frame to the client surface it belongs to.
++ * DXMT draws straight to the layer, so this is how win32u hears about it. */
++@interface WineMetalLayer : CAMetalLayer
++{
++@public
++    void *client;
++    void (*present)(void *client);
++}
++@end
++
++@implementation WineMetalLayer
++
++- (id<CAMetalDrawable>) nextDrawable
++{
++    if (present) present(client);
++    return [super nextDrawable];
++}
++
++@end
++
++void macdrv_layer_set_present_callback(CAMetalLayer *layer, void (*present)(void *client), void *client)
++{
++    if (![layer isKindOfClass:[WineMetalLayer class]]) return;
++    ((WineMetalLayer *)layer)->client = client;
++    ((WineMetalLayer *)layer)->present = present;
++}
++
++
+ @implementation WineMetalView
+ 
+     - (id) initWithFrame:(NSRect)frame device:(id<MTLDevice>)device
+@@ -844,7 +872,7 @@
+ 
+     - (CALayer*) makeBackingLayer
+     {
+-        CAMetalLayer *layer = [CAMetalLayer layer];
++        CAMetalLayer *layer = [WineMetalLayer layer];
+         layer.device = _device;
+         layer.framebufferOnly = YES;
+         layer.magnificationFilter = kCAFilterNearest;
+@@ -3686,7 +3714,7 @@
+         return nil;
+     }
+ 
+-    offscreen_layer = [[CAMetalLayer alloc] init];
++    offscreen_layer = [[WineMetalLayer alloc] init];
+     if (!offscreen_layer)
+     {
+         macdrv_release_metal_device(device);
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -2188,3 +2188,92 @@
+     pthread_mutex_init(&win_data_mutex, &attr);
+     pthread_mutexattr_destroy(&attr);
+ }
++
++
++/**********************************************************************
++ *              macdrv_functions
++ *
++ * Entry points that DXMT looks up to put a Metal layer in a window. They are
++ * built on Wine's own client surfaces, so that win32u keeps the layer at the
++ * right place and size. The view handle given to DXMT is the HWND.
++ */
++struct dxmt_win_data
++{
++    HWND        hwnd;
++    WineWindow *cocoa_window;
++    void       *cocoa_view;
++    void       *client_cocoa_view;
++};
++
++extern void macdrv_layer_set_present_callback(void * layer, void (*present)(void *client), void *client);
++
++static struct dxmt_win_data *dxmt_get_win_data(HWND hwnd)
++{
++    struct dxmt_win_data *data;
++
++    if (!(data = calloc(1, sizeof(*data)))) return NULL;
++    data->hwnd = hwnd;
++    data->cocoa_window = macdrv_get_cocoa_window(hwnd, FALSE);
++    data->cocoa_view = data->client_cocoa_view = hwnd;
++    return data;
++}
++
++static void dxmt_release_win_data(struct dxmt_win_data *data)
++{
++    free(data);
++}
++
++static void *dxmt_view_get_metal_layer(void *view)
++{
++    return macdrv_swapchain_get_layer(impl_from_client_surface(view)->metal_swapchain);
++}
++
++static void dxmt_present(void *client)
++{
++    client_surface_present(client);
++}
++
++static void *dxmt_view_create_metal_view(void *view, void *device)
++{
++    struct client_surface *client;
++
++    if (!view || !(client = macdrv_CreateClientSurface(view, 0, FALSE))) return NULL;
++    if (!macdrv_client_surface_acquire_metal_swapchain(impl_from_client_surface(client)))
++    {
++        client_surface_release(client);
++        return NULL;
++    }
++    macdrv_layer_set_present_callback(dxmt_view_get_metal_layer(client), dxmt_present, client);
++    /* keep GDI drawing out of the client area, as for Vulkan windows */
++    NtUserPostMessage(view, WM_WINE_SETPIXELFORMAT, -1, TRUE);
++    return client;
++}
++
++static void dxmt_view_release_metal_view(void *view)
++{
++    if (!view) return;
++    macdrv_layer_set_present_callback(dxmt_view_get_metal_layer(view), NULL, NULL);
++    client_surface_release(view);
++}
++
++/* the order of the members is fixed by DXMT */
++DECLSPEC_EXPORT const struct
++{
++    void *init_display_devices;
++    struct dxmt_win_data *(*get_win_data)(HWND);
++    void (*release_win_data)(struct dxmt_win_data *);
++    void *get_cocoa_window;
++    void *create_metal_device;
++    void *release_metal_device;
++    void *(*view_create_metal_view)(void *, void *);
++    void *(*view_get_metal_layer)(void *);
++    void (*view_release_metal_view)(void *);
++    void *on_main_thread;
++} macdrv_functions =
++{
++    .get_win_data = dxmt_get_win_data,
++    .release_win_data = dxmt_release_win_data,
++    .view_create_metal_view = dxmt_view_create_metal_view,
++    .view_get_metal_layer = dxmt_view_get_metal_layer,
++    .view_release_metal_view = dxmt_view_release_metal_view,
++};

@@ -82,7 +82,13 @@ struct BottleView: View {
                 Label(model.isolated ? "맥 폴더 연결 꺼짐" : "맥 폴더 연결 있음",
                       systemImage: model.isolated ? "lock.fill" : "lock.open.fill")
                     .foregroundStyle(model.isolated ? Color.secondary : .orange)
-                Text("Wine \(bottle.config.engineVersion)").foregroundStyle(.secondary)
+                Picker("엔진", selection: Binding(
+                    get: { bottle.config.engineID }, set: { model.setEngine($0, for: bottle) })) {
+                    ForEach(model.engines) { Text($0.title).tag($0.id) }
+                }
+                .fixedSize()
+                .disabled(model.active || model.busy != nil)
+                .help("DirectX 10, 11 게임은 게임용 엔진을 쓰세요. 실행 중에는 바꿀 수 없습니다.")
             }
             HStack {
                 Button("윈도우 모드", systemImage: "macwindow.on.rectangle") { model.enterWindowsMode() }

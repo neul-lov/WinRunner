@@ -13,7 +13,7 @@ public struct EngineManifest: Codable, Equatable, Sendable {
     public var version: String
     public var cpuMode: CPUMode
     public var supports32Bit: Bool
-    /// Metal로 변환할 수 있는 DirectX 버전. 변환 도구를 붙이는 3단계 전에는 비어 있다.
+    /// DXMT가 Metal로 바로 그리는 DirectX 버전. 비어 있으면 Wine에 들어 있는 방식만 쓴다.
     public var directXVersions: [Int]
     /// 엔진 폴더 기준 상대 경로
     public var winePath: String
@@ -39,6 +39,15 @@ public struct Engine: Equatable, Sendable, Identifiable {
     public var id: String { manifest.id }
     public var wine: URL { directory.appending(path: manifest.winePath) }
     public var wineserver: URL { directory.appending(path: manifest.wineserverPath) }
+    /// 화면에 보여 줄 이름
+    public var title: String {
+        guard let low = manifest.directXVersions.min(), let high = manifest.directXVersions.max() else {
+            return "기본 (Wine \(manifest.version))"
+        }
+        return "게임용 (DirectX \(low == high ? "\(low)" : "\(low)~\(high)"))"
+    }
+    /// 윈도우용 DLL이 있는 폴더(x86_64-windows, i386-windows)의 위치
+    var library: URL { wine.deletingLastPathComponent().deletingLastPathComponent().appending(path: "lib/wine") }
 }
 
 /// 보틀 폴더의 bottle.json

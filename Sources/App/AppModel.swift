@@ -53,6 +53,11 @@ final class AppModel {
         } then: { self.selection = $0 }
     }
 
+    func setEngine(_ id: Engine.ID, for bottle: Bottle) {
+        guard let engine = engines.first(where: { $0.id == id }) else { return }
+        perform("엔진을 바꾸는 중…") { [workspace] in try workspace.setEngine(engine, for: bottle) }
+    }
+
     func delete(_ bottle: Bottle) {
         perform("휴지통으로 옮기는 중…") { [workspace] in try workspace.deleteBottle(bottle) }
     }

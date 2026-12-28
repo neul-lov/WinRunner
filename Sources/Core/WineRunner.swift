@@ -56,11 +56,25 @@ public struct WineRunner: Sendable {
             try Isolation.disconnect(prefix: bottle.prefix)
         }
         SteamScreen.keepFixed(self)
+        try addGraphicsFiles()
         guard !isActive() else { return }
         // Wine은 켜질 때마다 맥 이름(예: macbook.local)에서 도메인 'local'을 가져와 'wpad.local'이라는 프록시 서버를 찾는다.
         // 없는 이름에도 주소를 돌려주는 통신사에서는 스팀 업데이트가 그 주소를 기다리다 멈추므로 도메인을 비운다.
         try run(wineProcess(["reg.exe", "add", "HKLM\\System\\CurrentControlSet\\Services\\Tcpip\\Parameters",
                              "/v", "Domain", "/d", "", "/f"]), name: "네트워크 준비", timeout: 60)
+    }
+
+    /// Wine은 보틀의 시스템 폴더에 이름이 있는 DLL만 찾는다. DXMT가 더한 winemetal.dll은 보틀을 만들 때 들어가지 않으므로 넣어 준다.
+    private func addGraphicsFiles() throws {
+        let fm = FileManager.default
+        for (source, target) in [("x86_64-windows", "system32"), ("i386-windows", "syswow64")] {
+            let from = engine.library.appending(path: source + "/winemetal.dll")
+            let folder = bottle.prefix.appending(path: "drive_c/windows/" + target)
+            let to = folder.appending(path: "winemetal.dll")
+            guard fm.fileExists(atPath: from.path), fm.fileExists(atPath: folder.path),
+                  !fm.contentsEqual(atPath: from.path, andPath: to.path) else { continue }
+            try Data(contentsOf: from).write(to: to, options: .atomic)
+        }
     }
 
     /// 창의 닫기 버튼과 같다. 저장하지 않은 내용이 있으면 프로그램이 물어본다.

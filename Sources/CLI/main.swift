@@ -8,6 +8,7 @@ let usage = """
   create <이름>                   보틀 만들기
   run <보틀 ID> <프로그램> [인자]  실행하고 끝날 때까지 기다리기
   close <보틀 ID> <프로그램>      창 닫기 요청
+  engine <보틀 ID> <엔진 ID>      보틀이 쓰는 엔진 바꾸기
   stop <보틀 ID>                  강제 종료
   check <보틀 ID>                 맥 폴더 연결이 꺼졌는지 확인
   log <보틀 ID>                   마지막 로그 보기
@@ -44,6 +45,8 @@ do {
         dispatchMain()
     case "close":
         try WineRunner(workspace: workspace, bottle: workspace.bottle(id: argument(1))).requestClose(argument(2))
+    case "engine":
+        try workspace.setEngine(workspace.engine(id: argument(2)), for: workspace.bottle(id: argument(1)))
     case "stop":
         try WineRunner(workspace: workspace, bottle: workspace.bottle(id: argument(1))).forceStop()
     case "check":
