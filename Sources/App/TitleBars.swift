@@ -32,9 +32,14 @@ final class TitleBars {
 
     #if DEBUG
     static var testMouse: NSPoint?
-    private static var mouse: NSPoint { testMouse ?? NSEvent.mouseLocation }
+    /// 처음 한 번 읽은 뒤에 옮겨 갈 자리
+    static var mouseAfterFirst: NSPoint?
+    static var mouse: NSPoint {
+        defer { if let next = mouseAfterFirst { testMouse = next; mouseAfterFirst = nil } }
+        return testMouse ?? NSEvent.mouseLocation
+    }
     #else
-    private static var mouse: NSPoint { NSEvent.mouseLocation }
+    static var mouse: NSPoint { NSEvent.mouseLocation }
     #endif
 
     private(set) var bars: [BottleWindow.ID: Bar] = [:]

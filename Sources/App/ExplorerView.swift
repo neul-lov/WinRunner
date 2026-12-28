@@ -34,6 +34,8 @@ final class ExplorerModel {
     }
 
     func reload() {
+        // 보고 있던 폴더가 지워졌으면 남아 있는 위쪽 폴더를 보여 준다.
+        while canGoUp, !FileManager.default.fileExists(atPath: folder.path) { folder = folder.deletingLastPathComponent() }
         address = files.windowsPath(folder)
         do { items = try files.list(folder) } catch {
             items = []
@@ -413,6 +415,7 @@ private struct NameField: View {
     let name: String
     let done: (String?) -> Void
     @State private var text = ""
+    @State private var finished = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -421,9 +424,16 @@ private struct NameField: View {
             .font(.system(size: 12))
             .focused($focused)
             .onAppear { text = name; focused = true }
-            .onSubmit { done(text) }
-            .onExitCommand { done(nil) }
-            .onChange(of: focused) { old, new in if old, !new { done(nil) } }
+            .onSubmit { finish(text) }
+            .onExitCommand { finish(nil) }
+            // 윈도우처럼 다른 곳을 누르면 적은 이름으로 바뀐다.
+            .onChange(of: focused) { old, new in if old, !new { finish(text) } }
+    }
+
+    private func finish(_ name: String?) {
+        guard !finished else { return }
+        finished = true
+        done(name)
     }
 }
 

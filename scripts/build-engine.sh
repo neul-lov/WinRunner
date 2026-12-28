@@ -1,7 +1,8 @@
 #!/bin/sh
 # DirectX 10, 11을 Metal로 그리는 엔진(engines/wine-devel-11.23-dxmt)을 만든다.
 # 받아 둔 Wine 11.23 엔진을 복사하고, DXMT와 함께 쓰도록 고친 맥 창 코드(winemac.so)와 DXMT 파일을 넣는다.
-# Homebrew의 bison, llvm, lld가 필요하다.
+# 메모장도 BOM 없는 UTF-8 파일을 알아보게 고쳐 두 엔진에 넣는다.
+# Homebrew의 bison, gettext, llvm, lld가 필요하다.
 set -eu
 app=$(cd "$(dirname "$0")/.." && pwd)
 home=${WINRUNNER_HOME:-$(dirname "$app")}
@@ -25,22 +26,27 @@ tar xzf "$downloads/dxmt-v0.81.tar.gz" -C "$work/dxmt" --strip-components 1
 patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-dxmt.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-mac-apps.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-windows-mode.patch"
+patch -d "$work/wine-11.23" -p1 < "$app/engine/notepad-utf8.patch"
 
-# winemac.so 하나만 쓰므로 나머지 기능은 끄고 설정한다.
+# winemac.so와 메모장만 쓰므로 나머지 기능은 끄고 설정한다.
 brew=$(brew --prefix)
 export MACOSX_DEPLOYMENT_TARGET=10.15
-export PATH="$brew/opt/bison/bin:$brew/opt/llvm/bin:$brew/opt/lld/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export PATH="$brew/opt/bison/bin:$brew/opt/gettext/bin:$brew/opt/llvm/bin:$brew/opt/lld/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 cd "$work/build"
 arch -x86_64 ../wine-11.23/configure --build=x86_64-apple-darwin --enable-archs=x86_64 \
   --without-freetype --without-x --without-gstreamer --without-gnutls --without-sdl \
   CC="/usr/bin/clang -arch x86_64" OBJC="/usr/bin/clang -arch x86_64" > configure.log 2>&1
-arch -x86_64 /usr/bin/make -j8 dlls/winemac.drv/winemac.so > make.log 2>&1
+arch -x86_64 /usr/bin/make -j8 dlls/winemac.drv/winemac.so programs/notepad/x86_64-windows/notepad.exe > make.log 2>&1
 
 # 기본 엔진도 윈도우 모드에서만 창이 보이도록 맥 창 코드만 바꾼다. 원본은 winemac.so.orig로 남긴다.
 unix="Wine Devel.app/Contents/Resources/wine/lib/wine/x86_64-unix"
 [ -f "$base/$unix/winemac.so.orig" ] || cp -p "$base/$unix/winemac.so" "$base/$unix/winemac.so.orig"
 cp dlls/winemac.drv/winemac.so "$base/$unix/winemac.so.new"
 mv "$base/$unix/winemac.so.new" "$base/$unix/winemac.so"
+windows="Wine Devel.app/Contents/Resources/wine/lib/wine/x86_64-windows"
+[ -f "$base/$windows/notepad.exe.orig" ] || cp -p "$base/$windows/notepad.exe" "$base/$windows/notepad.exe.orig"
+cp programs/notepad/x86_64-windows/notepad.exe "$base/$windows/notepad.exe.new"
+mv "$base/$windows/notepad.exe.new" "$base/$windows/notepad.exe"
 
 new=$work/$name
 cp -Rc "$base" "$new" # APFS 복사라 디스크를 거의 더 쓰지 않는다.

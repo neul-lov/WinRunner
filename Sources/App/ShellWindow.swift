@@ -33,7 +33,9 @@ final class ShellWindow: NSPanel {
     private(set) var isKey = false
     private(set) var isMaximizedInMode = false
     @ObservationIgnored private var area: NSRect
-    @ObservationIgnored private var normalFrame = NSRect.zero
+    @ObservationIgnored private var frameBefore: NSRect?
+    /// 최대화하지 않았을 때의 자리
+    var normalFrame: NSRect { isMaximizedInMode ? frameBefore ?? frame : frame }
     @ObservationIgnored private weak var mode: WindowsMode?
 
     init(kind: Kind, area: NSRect, offset: CGFloat, mode: WindowsMode) {
@@ -83,11 +85,55 @@ final class ShellWindow: NSPanel {
 
     func toggleMaximize() {
         guard resizable(kind) else { return }
-        if isMaximizedInMode { setFrame(normalFrame, display: true) } else {
-            normalFrame = frame
-            setFrame(area, display: true)
-        }
+        let target = isMaximizedInMode ? normalFrame : area
+        if !isMaximizedInMode { frameBefore = frame }
         isMaximizedInMode.toggle()
+        setFrame(target, display: true)
+    }
+
+    func place(_ snap: Snap) {
+        guard resizable(kind), let mode else { return }
+        if snap == .full { if !isMaximizedInMode { toggleMaximize() }; return }
+        isMaximizedInMode = false
+        setFrame(mode.flipped(snap.frame(in: mode.flipped(area))), display: true)
+    }
+
+    /// 화면이 바뀌면 새 화면 안에 맞춘다.
+    func refit(to area: NSRect) {
+        let normal = normalFrame
+        self.area = area
+        restore(frame: normal, maximized: isMaximizedInMode)
+    }
+
+    func restore(frame: NSRect, maximized: Bool) {
+        let size = NSSize(width: min(frame.width, area.width), height: min(frame.height, area.height))
+        let spot = NSPoint(x: max(area.minX, min(frame.minX, area.maxX - size.width)), y: max(area.minY, min(frame.minY, area.maxY - size.height)))
+        isMaximizedInMode = false
+        setFrame(NSRect(origin: spot, size: size), display: true)
+        if maximized { toggleMaximize() }
+    }
+
+    /// 제목 줄을 잡고 끄는 동안 창을 옮긴다. 최대화한 창은 원래 크기로 돌아와 커서를 따라온다.
+    private func drag() {
+        guard let mode else { return }
+        let start = TitleBars.mouse, before = normalFrame
+        var origin = frame.origin, moved = false
+        while let event = nextEvent(matching: [.leftMouseDragged, .leftMouseUp]), event.type != .leftMouseUp {
+            let mouse = TitleBars.mouse
+            guard moved || abs(mouse.x - start.x) + abs(mouse.y - start.y) > 4 else { continue }
+            if !moved, isMaximizedInMode {
+                let ratio = (start.x - frame.minX) / frame.width, top = start.y - frame.maxY
+                toggleMaximize()
+                origin = NSPoint(x: start.x - frame.width * ratio, y: start.y - top - frame.height)
+            }
+            moved = true
+            let wanted = NSRect(x: origin.x + mouse.x - start.x, y: origin.y + mouse.y - start.y, width: frame.width, height: frame.height)
+            let spot = mode.clamped(mode.flipped(wanted).origin)
+            setFrameOrigin(mode.flipped(CGRect(origin: spot, size: frame.size)).origin)
+        }
+        guard moved, resizable(kind), let snap = mode.snap(at: TitleBars.mouse) else { return }
+        place(snap)
+        if snap == .full { frameBefore = before }
     }
 
     override func sendEvent(_ event: NSEvent) {
@@ -96,13 +142,7 @@ final class ShellWindow: NSPanel {
            event.locationInWindow.x < frame.width - (resizable(kind) ? 138 : 46), event.locationInWindow.y < frame.height - 4 {
             if !isKeyWindow { NSApp.activate(); makeKeyAndOrderFront(nil) }
             if event.clickCount == 2 { return toggleMaximize() }
-            if !isMaximizedInMode {
-                performDrag(with: event)
-                if let snap = mode?.snap(at: NSEvent.mouseLocation), resizable(kind) {
-                    if snap == .full { toggleMaximize() } else if let mode { setFrame(mode.flipped(snap.frame(in: mode.flipped(area))), display: true) }
-                }
-                return
-            }
+            return drag()
         }
         super.sendEvent(event)
     }
@@ -175,8 +215,10 @@ struct RunView: View {
         let value = text.trimmingCharacters(in: .whitespaces)
         guard !value.isEmpty else { return }
         window.close()
+        if ["http://", "https://", "www."].contains(where: value.lowercased().hasPrefix), let url = WebAddress.url(for: value) { return mode.openPage(url) }
         if let folder = mode.files?.folder(at: value) { return mode.openExplorer(folder) }
-        mode.run(BottleProgram(name: value, kind: .terminal, command: "start.exe", arguments: [value]))
+        let typed = BottleProgram.command(typed: value) { mode.files?.exists($0) == true }
+        mode.run(BottleProgram(name: typed.program, kind: .terminal, command: "start.exe", arguments: [typed.program] + typed.arguments))
     }
 }
 

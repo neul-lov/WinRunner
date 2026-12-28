@@ -65,6 +65,11 @@ final class WindowsMode {
     @ObservationIgnored private var lockSwipe: Swipe?
     @ObservationIgnored private var tabKeys: [HotKey] = []
     @ObservationIgnored private var covers: [ModePanel] = []
+    /// 주 화면이 아닌 모니터를 덮는 배경. 맥 창이 거기에 남아 보이지 않게 한다.
+    @ObservationIgnored private var sidePanels: [ModePanel] = []
+    @ObservationIgnored private var screens: [NSRect] = []
+    @ObservationIgnored private var helperStarted = Date.distantPast
+    @ObservationIgnored private var savedShell = Data()
     @ObservationIgnored private(set) lazy var titleBars = TitleBars(mode: self)
 
     var files: BottleFiles? { runner.map { BottleFiles(bottle: $0.bottle) } }
@@ -73,7 +78,9 @@ final class WindowsMode {
 
     func enter(_ runner: WineRunner) {
         guard !isOn, let screen = NSScreen.screens.first else { return }
-        if self.runner?.bottle.id != runner.bottle.id {
+        let isNew = self.runner?.bottle.id != runner.bottle.id
+        if isNew {
+            savedShell = Data()
             shellWindows.forEach { $0.close() }
             shellWindows = []
             icons = [:]
@@ -108,14 +115,8 @@ final class WindowsMode {
         ModeSignal.publish(windowsMode: true)
         raiseWine()
 
-        // 앱을 끄기 전에 보던 인터넷 창을 다시 연다. 윈도우 프로그램은 앱을 꺼도 계속 돌고 있다.
-        let pages = "pages." + runner.bottle.id
-        for address in UserDefaults.standard.stringArray(forKey: pages) ?? [] {
-            let model = BrowserModel(mode: self)
-            model.open(address)
-            openShell(.browser(model))
-        }
-        UserDefaults.standard.removeObject(forKey: pages)
+        // 윈도우 프로그램은 앱을 꺼도 계속 돌고 있다. 이 앱이 그리는 창도 끄기 전에 있던 대로 다시 연다.
+        if isNew { restoreShell() }
 
         observe()
         setInput(on: true)
@@ -171,12 +172,54 @@ final class WindowsMode {
     /// 앱을 끝낼 때 부른다. 윈도우 프로그램은 숨은 채 계속 돌고, 다음에 윈도우 모드로 들어가면 다시 보인다.
     func shutDown() {
         ModeSignal.publish(windowsMode: false)
-        if let runner {
-            let pages = shellWindows.compactMap { if case .browser(let model) = $0.kind, !model.address.isEmpty { model.address } else { nil } }
-            UserDefaults.standard.set(pages, forKey: "pages." + runner.bottle.id)
-        }
+        saveShell()
+        // 받다 만 파일이 다 받은 것처럼 남지 않게 지운다.
+        for window in shellWindows { if case .browser(let model) = window.kind { model.stop() } }
         if !tabKeys.isEmpty { CommandTab.setMac(enabled: true) }
         helper?.stop()
+    }
+
+    /// 이 앱이 그리는 창 하나를 다시 열 때 필요한 것
+    private struct SavedWindow: Codable { var kind, value: String; var frame: NSRect; var isMinimized, isMaximized: Bool }
+    private var shellKey: String { "shell.windows." + (runner?.bottle.id ?? "") }
+
+    /// 앱이 갑자기 꺼져도 남도록 켜져 있는 동안에도 달라질 때마다 적는다.
+    private func saveShell() {
+        let list = shellWindows.compactMap { window -> SavedWindow? in
+            let value: String
+            switch window.kind {
+            case .explorer(let model): value = model.folder.path
+            case .browser(let model): value = model.address
+            case .settings: value = ""
+            case .run: return nil
+            }
+            return SavedWindow(kind: window.kind.name, value: value, frame: window.normalFrame, isMinimized: window.isMinimizedInMode, isMaximized: window.isMaximizedInMode)
+        }
+        guard runner != nil, let data = try? JSONEncoder().encode(list), data != savedShell else { return }
+        savedShell = data
+        UserDefaults.standard.set(data, forKey: shellKey)
+    }
+
+    private func restoreShell() {
+        guard let files, let data = UserDefaults.standard.data(forKey: shellKey),
+              let list = try? JSONDecoder().decode([SavedWindow].self, from: data) else { return }
+        for saved in list {
+            let count = shellWindows.count
+            switch saved.kind {
+            case "explorer":
+                let folder = URL(filePath: saved.value, directoryHint: .isDirectory)
+                openExplorer(files.contains(folder) && FileManager.default.fileExists(atPath: folder.path) ? folder : nil)
+            case "browser":
+                let model = BrowserModel(mode: self)
+                if !saved.value.isEmpty { model.open(saved.value) }
+                openShell(.browser(model))
+            case "settings": openShell(.settings)
+            default: continue
+            }
+            guard shellWindows.count > count, let window = shellWindows.last else { continue }
+            window.restore(frame: saved.frame, maximized: saved.isMaximized)
+            if saved.isMinimized { minimize(.shell(window)) }
+        }
     }
 
     func unlock() {
@@ -228,7 +271,7 @@ final class WindowsMode {
     }
 
     private func setBackdrop(visible: Bool) {
-        let panels: [NSWindow?] = [desktop, taskbar] + covers + shellWindows + titleBars.bars.values.map(\.panel)
+        let panels: [NSWindow?] = [desktop, taskbar] + covers + sidePanels + shellWindows + titleBars.bars.values.map(\.panel)
         panels.forEach { $0?.alphaValue = visible ? 1 : 0 }
     }
 
@@ -273,7 +316,9 @@ final class WindowsMode {
             case "explorer": openExplorer()
             case "browser": openShell(.browser(BrowserModel(mode: self)))
             case "steam": installSteam()
-            case "settings": openShell(.settings)
+            case "settings":
+                if let bottle = runner?.bottle { catalog = ProgramCatalog(bottle: bottle) }
+                openShell(.settings)
             default: break
             }
             return
@@ -358,6 +403,26 @@ final class WindowsMode {
         }
     }
 
+    /// 닫히지 않는 프로그램을 바로 끝낸다.
+    func kill(_ executable: String) {
+        guard let runner, let name = executable.split(separator: "\\").last.map(String.init) else { return }
+        // 스팀의 화면 프로그램만 끄면 스팀이 다시 켠다.
+        let names = (name.lowercased().hasPrefix("steamwebhelper") ? ["steam.exe"] : []) + [name]
+        Task.detached { for name in names { try? runner.requestClose(name, force: true) } }
+    }
+
+    /// 윈도우 프로그램이 연 인터넷 주소를 인터넷 창으로 보여 준다.
+    private func openLinks() {
+        guard let runner, !isLocked, !isGaming else { return }
+        for url in WebLinks.take(from: runner.bottle) { openPage(url) }
+    }
+
+    func openPage(_ url: URL) {
+        let model = BrowserModel(mode: self)
+        model.load(url)
+        openShell(.browser(model))
+    }
+
     func filesChanged() { filesVersion += 1 }
 
     func attempt(_ work: () throws -> Void) {
@@ -404,13 +469,16 @@ final class WindowsMode {
                               "%programfiles(x86)%": "C:\\Program Files (x86)", "%programdata%": "C:\\ProgramData"] {
             full = full.replacingOccurrences(of: name, with: value, options: .caseInsensitive)
         }
-        let request = iconRequests.count + 1
+        lastRequest += 1
+        let request = lastRequest
         iconRequests[request] = key
         helper.send(.icon(request: request, index: index, path: full))
     }
 
+    @ObservationIgnored private var lastRequest = 0
+
     private func received(_ icon: BottleIcon, request: Int) {
-        guard let key = iconRequests[request], let provider = CGDataProvider(data: icon.pixels as CFData) else { return }
+        guard let key = iconRequests.removeValue(forKey: request), let provider = CGDataProvider(data: icon.pixels as CFData) else { return }
         let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.first.rawValue).union(.byteOrder32Little)
         guard let image = CGImage(width: icon.side, height: icon.side, bitsPerComponent: 8, bitsPerPixel: 32,
                                   bytesPerRow: icon.side * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info,
@@ -494,7 +562,7 @@ final class WindowsMode {
     func snapFocused(_ snap: Snap) {
         switch taskWindows.first(where: { $0.id == focused }) {
         case .wine(let w): place(w, snap)
-        case .shell(let w): if let desktop { w.setFrame(flipped(snap.frame(in: flipped(workArea(in: desktop.frame)))), display: true) }
+        case .shell(let w): w.place(snap)
         case nil: break
         }
     }
@@ -528,6 +596,9 @@ final class WindowsMode {
         NSApp.activate()
         helper?.send(.activate(window.id))
         wake()
+        findWine()
+        // Command+H로 숨긴 프로그램의 창은 화면 목록에 없어 아래에서 찾지 못하므로 먼저 보이게 한다.
+        wine.values.filter(\.isHidden).forEach { $0.unhide() }
         let current = session
         Task {
             for _ in 0..<12 {
@@ -613,6 +684,7 @@ final class WindowsMode {
                 }.value
                 guard session == current, isOn else { return helper.stop() }
                 self.helper = helper
+                helperStarted = Date()
                 askedIcons = Set(icons.keys)
                 helper.send(.taskbar(height))
                 filesChanged() // 아이콘을 다시 요청하게 한다.
@@ -626,7 +698,10 @@ final class WindowsMode {
     private func handle(_ message: HelperMessage, session: Int) {
         guard session == self.session, isOn else { return }
         switch message {
-        case .icon(let request, let icon): if let icon { received(icon, request: request) }
+        case .icon(let request, let icon):
+            if let icon { received(icon, request: request) }
+            // 아직 설치 중이라 파일이 없었을 수 있으니 다음에 다시 묻는다.
+            else if let key = iconRequests.removeValue(forKey: request) { askedIcons.remove(key) }
         case .windows(let new): update(new)
         }
     }
@@ -642,7 +717,9 @@ final class WindowsMode {
         if windows != next { windows = next }
         if !opened.isEmpty { findWine() }
         wake()
-        if !first, !isLocked, let window = opened.first(where: { !$0.isMinimized }) {
+        // 알림이나, 전체 화면 게임을 하는 동안 뒤에서 뜬 창은 하던 것에서 키보드를 빼앗지 않는다.
+        let screen = desktop.map { flipped($0.frame) } ?? .null
+        if !first, !isLocked, let window = opened.first(where: { !$0.isMinimized && !$0.isQuiet && (!isGaming || $0.frame.contains(screen)) }) {
             toast = nil
             bring(window)
         }
@@ -653,7 +730,8 @@ final class WindowsMode {
         helper = nil
         windows = []
         links = [:]
-        helperFailures += 1
+        // 한참 잘 돌다가 끝난 것은 실패로 세지 않는다.
+        helperFailures = Date().timeIntervalSince(helperStarted) > 60 ? 1 : helperFailures + 1
         guard helperFailures <= 3 else { return show("창 목록을 읽지 못합니다. 윈도우 모드를 껐다 켜 주세요.") }
         Task {
             try? await Task.sleep(for: .seconds(2))
@@ -677,6 +755,8 @@ final class WindowsMode {
         if date.timeIntervalSince(lastSlowWork) >= 1 {
             lastSlowWork = date
             findWine()
+            saveShell()
+            openLinks()
             if !isGaming {
                 if Calendar.current.component(.minute, from: date) != Calendar.current.component(.minute, from: now) { now = date }
                 status.refresh()
@@ -772,6 +852,7 @@ final class WindowsMode {
     private func buildPanels(on screen: NSScreen) {
         receivedWindows = false
         let full = screen.frame, usable = screen.visibleFrame
+        screens = NSScreen.screens.map(\.frame)
         let height = max(Self.taskbarHeight, usable.minY - full.minY)
         let top = max(full.maxY - usable.maxY, screen.safeAreaInsets.top, 24)
 
@@ -783,6 +864,13 @@ final class WindowsMode {
         }
         desktop.orderFrontRegardless()
         self.desktop = desktop
+
+        sidePanels = NSScreen.screens.dropFirst().map { screen in
+            let panel = ModePanel(frame: screen.frame, level: .modeDesktop, content: Wallpaper().environment(self))
+            panel.onMouseDown = { [weak self] _ in self?.closeFlyout() }
+            panel.orderFrontRegardless()
+            return panel
+        }
 
         var edges = [NSRect(x: full.minX, y: full.maxY - top, width: full.width, height: top)]
         if usable.minX > full.minX { // Dock이 왼쪽
@@ -840,7 +928,7 @@ final class WindowsMode {
     }
 
     private func closePanels() {
-        ([desktop, taskbar, lock, switcherPanel] + covers + Array(flyouts.values)).forEach { $0?.close() }
+        ([desktop, taskbar, lock, switcherPanel] + covers + sidePanels + Array(flyouts.values)).forEach { $0?.close() }
         titleBars.removeAll()
         desktop = nil
         taskbar = nil
@@ -848,6 +936,7 @@ final class WindowsMode {
         switcherPanel = nil
         flyouts = [:]
         covers = []
+        sidePanels = []
     }
 
     // MARK: 입력
@@ -889,7 +978,11 @@ final class WindowsMode {
             (kVK_UpArrow, snapKeys, { [weak self] in self?.snapFocused(.full) }),
             (kVK_DownArrow, snapKeys, { [weak self] in
                 guard let self, let window = taskWindows.first(where: { $0.id == self.focused }) else { return }
-                if case .wine(let w) = window, w.isMaximized { helper?.send(.restore(w.id)) } else { minimize(window) }
+                switch window {
+                case .wine(let w) where w.isMaximized: helper?.send(.restore(w.id))
+                case .shell(let w) where w.isMaximizedInMode: w.toggleMaximize()
+                default: minimize(window)
+                }
             }),
         ]
         hotKeys = keys.compactMap { key, modifiers, action in
@@ -1019,12 +1112,22 @@ final class WindowsMode {
 
     /// 화면 크기나 작업 표시줄 위치가 바뀌면 조각을 다시 만든다.
     func rebuild(force: Bool = true) {
-        guard isOn, let screen = NSScreen.screens.first, force || screen.frame != desktop?.frame else { return }
+        guard isOn, let screen = NSScreen.screens.first, force || NSScreen.screens.map(\.frame) != screens else { return }
         let received = receivedWindows
         flyout = nil
         closePanels()
         buildPanels(on: screen)
         receivedWindows = received
+        if let taskbar { helper?.send(.taskbar(Int(taskbar.frame.height))) }
+        // 모니터를 뽑거나 해상도를 바꾸면 화면 밖에 남는 창이 생기므로 안으로 옮긴다.
+        let area = workArea(in: screen.frame), inside = flipped(area)
+        shellWindows.forEach { $0.refit(to: area) }
+        for window in windows where !window.isMinimized && !window.isMaximized {
+            let title = CGPoint(x: window.frame.midX, y: window.frame.minY + 10)
+            guard !screens.contains(where: { flipped($0).contains(title) }) else { continue }
+            helper?.send(.move(window.id, CGPoint(x: max(inside.minX, min(window.frame.minX, inside.maxX - window.frame.width)),
+                                                  y: max(inside.minY, min(window.frame.minY, inside.maxY - window.frame.height)))))
+        }
         if isLocked { lock?.makeKeyAndOrderFront(nil) } else if !force { raiseWine() }
         sync()
     }

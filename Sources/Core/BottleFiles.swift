@@ -49,6 +49,13 @@ public struct BottleFiles: Sendable {
         return drive.appending(path: String(path.dropFirst(root.count + 1)), directoryHint: .isDirectory)
     }
 
+    /// C:\로 시작하는 경로에 파일이나 폴더가 있는지
+    public func exists(_ windowsPath: String) -> Bool {
+        guard windowsPath.lowercased().hasPrefix("c:") else { return false }
+        let url = drive.appending(path: windowsPath.dropFirst(2).replacingOccurrences(of: "\\", with: "/")).standardizedFileURL
+        return contains(url) && FileManager.default.fileExists(atPath: url.path)
+    }
+
     public func contains(_ url: URL) -> Bool {
         let path = url.resolvingSymlinksInPath().path
         return path == drive.path || path.hasPrefix(drive.path + "/")
@@ -99,7 +106,7 @@ public struct BottleFiles: Sendable {
     /// 보틀 안에서 복사하거나 옮긴다. 이름이 겹치면 뒤에 숫자를 붙인다.
     public func paste(_ urls: [URL], into folder: URL, moving: Bool) throws {
         for url in urls {
-            try check(changing: url)
+            if moving { try check(changing: url) } else if !contains(url) { throw RunnerError.outsideDrive }
             if moving, url.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path { continue }
             guard !(folder.resolvingSymlinksInPath().path + "/").hasPrefix(url.resolvingSymlinksInPath().path + "/") else {
                 throw CocoaError(.fileWriteInvalidFileName, userInfo: [NSLocalizedDescriptionKey: "폴더를 자기 자신 안에 넣을 수 없습니다."])
@@ -131,7 +138,11 @@ public struct BottleFiles: Sendable {
         guard contains(parent), url.lastPathComponent != "..", url.lastPathComponent != "." else { throw RunnerError.outsideDrive }
         let path = parent.appending(path: url.lastPathComponent).path.dropFirst(drive.path.count + 1).lowercased()
         let locked = ["windows", "users", "programdata", "program files", "program files (x86)", "winrunner"]
-        if parent.path == drive.deletingLastPathComponent().path || locked.contains(path) || path.hasPrefix("windows/") {
+        // 사용자 폴더와 그 안의 바탕 화면, 문서 같은 폴더도 없어지면 프로그램이 파일을 저장하지 못한다.
+        let parts = path.split(separator: "/")
+        let isUserFolder = parts.first == "users" && (parts.count == 2 || parts.count == 3 &&
+            ["desktop", "documents", "downloads", "pictures", "music", "videos", "appdata"].contains(parts[2]))
+        if parent.path == drive.deletingLastPathComponent().path || locked.contains(path) || path.hasPrefix("windows/") || isUserFolder {
             throw CocoaError(.fileWriteNoPermission, userInfo: [NSLocalizedDescriptionKey: "윈도우가 쓰는 폴더라서 바꿀 수 없습니다."])
         }
     }

@@ -1,0 +1,72 @@
+--- a/programs/notepad/dialog.c	2026-12-28 22:09:35
++++ b/programs/notepad/dialog.c	2026-12-28 22:09:46
+@@ -203,6 +203,9 @@
+     SAVE_FAILED,
+     SHOW_SAVEAS_DIALOG
+ } SAVE_STATUS;
++
++/* WinRunner: the open file is UTF-8 without a byte order mark, so save it without one. */
++static BOOL keep_plain_utf8;
+ 
+ /* szFileName is the filename to save under; enc is the encoding to use.
+  *
+@@ -244,7 +247,7 @@
+         break;
+ 
+     case ENCODING_UTF8:
+-        size = WideCharToMultiByte(CP_UTF8, 0, textW, lenW, NULL, 0, NULL, NULL);
++        size = WideCharToMultiByte(CP_UTF8, 0, textW + keep_plain_utf8, lenW - keep_plain_utf8, NULL, 0, NULL, NULL);
+         pBytes = malloc(size);
+         if (!pBytes)
+         {
+@@ -252,7 +255,7 @@
+             free(textW);
+             return SAVE_FAILED;
+         }
+-        WideCharToMultiByte(CP_UTF8, 0, textW, lenW, pBytes, size, NULL, NULL);
++        WideCharToMultiByte(CP_UTF8, 0, textW + keep_plain_utf8, lenW - keep_plain_utf8, pBytes, size, NULL, NULL);
+         free(textW);
+         break;
+ 
+@@ -326,10 +329,24 @@
+         } /* switch */
+     } /* if */
+ 
++    keep_plain_utf8 = FALSE;
+     SetFileNameAndEncoding(L"", ENCODING_ANSI);
+ 
+     UpdateWindowCaption();
+     return(TRUE);
++}
++
++/* WinRunner: files without a byte order mark that hold valid UTF-8 are UTF-8, as in current Notepad.
++ * The buffer may end in the middle of a character. */
++static BOOL is_plain_utf8(const char *text, int size)
++{
++    int i, cut;
++
++    for (i = 0; i < size && !(text[i] & 0x80); i++) ;
++    if (i == size) return FALSE;
++    for (cut = 0; cut < 4 && cut < size; cut++)
++        if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, size - cut, NULL, 0)) return TRUE;
++    return FALSE;
+ }
+ 
+ static inline ENCODING detect_encoding_of_buffer(const void* buffer, int size)
+@@ -347,6 +364,8 @@
+             return ENCODING_UTF16LE;
+         else if (flags & IS_TEXT_UNICODE_REVERSE_SIGNATURE)
+             return ENCODING_UTF16BE;
++        else if (is_plain_utf8(buffer, size))
++            return ENCODING_UTF8;
+         else
+             return ENCODING_ANSI;
+     }
+@@ -403,6 +422,7 @@
+     CloseHandle(hFile);
+ 
+     size = dwNumRead;
++    keep_plain_utf8 = is_plain_utf8(pTemp, size) && memcmp(pTemp, "\xef\xbb\xbf", 3);
+ 
+     if (enc == ENCODING_AUTO)
+         enc = detect_encoding_of_buffer(pTemp, size);

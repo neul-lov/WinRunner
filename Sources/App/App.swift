@@ -21,12 +21,16 @@ struct WinRunnerApp: App {
                     Button("윈도우로 가기") { delegate.model.enterWindowsMode() }
                     Button("윈도우 관리…") { delegate.showManager() }.keyboardShortcut(",")
                 }
+                // 윈도우 화면에서 Command+Q를 누르면 앱 전체가 아니라 쓰던 창만 닫는다.
+                CommandGroup(replacing: .appTermination) {
+                    Button("WinRunner 종료") { delegate.quitOrClose() }.keyboardShortcut("q")
+                }
             }
     }
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let model = AppModel()
     private var manager: NSWindow?
     private var statusItem: NSStatusItem?
@@ -74,6 +78,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 맥으로 돌아가면 이 앱을 숨겨 두므로, Command+Tab으로 고르면 여기로 온다.
     func applicationDidUnhide(_ notification: Notification) {
         if manager?.isVisible != true { model.enterWindowsMode() }
+    }
+
+    /// Command+H나 다른 앱의 '나머지 숨기기'로 바탕화면이 사라지면 윈도우 창만 맥 위에 남는다. 그럴 때는 맥으로 돌아간다.
+    func applicationDidHide(_ notification: Notification) {
+        if NSApp.isHidden, model.windowsMode.isOn { model.windowsMode.leave() }
+    }
+
+    /// 관리 창을 닫으면 앱을 숨긴다. 그래야 Command+Tab으로 다시 고른 것을 알 수 있다.
+    func windowWillClose(_ notification: Notification) {
+        if !model.windowsMode.isOn { DispatchQueue.main.async { NSApp.hide(nil) } }
+    }
+
+    func quitOrClose() {
+        guard model.windowsMode.isOn else { return NSApp.terminate(nil) }
+        model.windowsMode.shellWindows.first(where: \.isKeyWindow)?.close()
     }
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? { menu(quit: false) }
@@ -125,6 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.title = "윈도우 관리"
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             window.isReleasedWhenClosed = false
+            window.delegate = self
             window.setContentSize(NSSize(width: 640, height: 380))
             window.center()
             window.setFrameAutosaveName("manager")

@@ -63,6 +63,16 @@ enum SelfTest {
         case "hotkey":
             if let hotKey = model.hotKey { HotKey.fire(hotKey.id) }
         case "snap": Snap(rawValue: words[1]).map(mode.snapFocused)
+        case "exec": mode.run(BottleProgram(name: words[1], kind: .terminal, command: words[1], arguments: Array(words.dropFirst(2))))
+        case "hide": NSApp.hide(nil)
+        case "maximize": if case .shell(let w)? = mode.taskWindows.last { w.toggleMaximize() }
+        case "kill": mode.taskWindows.forEach { if case .wine(let w) = $0, w.title.contains(words[1]) { mode.kill(w.executable) } }
+        case "go": if let folder = mode.files?.folder(at: words[1]) { mode.openExplorer(folder) }
+        case "file": if let files = mode.files { mode.open(files.drive.appending(path: words[1])) }
+        case "refit": mode.rebuild()
+        case "closeshell": mode.shellWindows.last?.close()
+        case "shells": for w in mode.shellWindows { print("shell", w.kind.name, w.kind.title, w.isMinimizedInMode, w.isMaximizedInMode, w.frame) }
+        case "wins": for w in mode.windows { print("win", w.title, w.isDialog, w.isQuiet, w.isMinimized, w.frame, w.executable) }
         case "showdesktop": mode.showDesktop()
         case "runbox": mode.openShell(.run)
         case "tab": mode.fireCommandTab()
@@ -102,6 +112,21 @@ enum SelfTest {
             if case .browser(let model)? = mode.shellWindows.last?.kind {
                 print("page", model.title, model.address, model.problem ?? "-", model.items.map { "\($0.file.path) \($0.state)" })
             }
+        case "shelldrag": // 마지막 창의 제목 줄을 잡고 옮긴다.
+            guard let w = mode.shellWindows.last, let dx = Double(words[1]), let dy = Double(words[2]) else { return }
+            let start = NSPoint(x: w.frame.minX + 100, y: w.frame.maxY - 16)
+            func event(_ type: NSEvent.EventType) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: NSPoint(x: 100, y: w.frame.height - 16), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                   windowNumber: w.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            }
+            TitleBars.testMouse = start
+            let down = event(.leftMouseDown), moved = event(.leftMouseDragged), up = event(.leftMouseUp)
+            NSApp.postEvent(moved, atStart: false)
+            NSApp.postEvent(up, atStart: false)
+            TitleBars.mouseAfterFirst = NSPoint(x: start.x + dx, y: start.y - dy)
+            w.sendEvent(down)
+            TitleBars.testMouse = nil
+            print("shelldrag", w.frame, w.isMaximizedInMode)
         case "drag": // drag <판> <x> <y>: 제목 줄을 1초 동안 끌면서 제목 줄과 창이 벌어진 거리를 잰다.
             guard let panel = panel as? ModePanel, let dx = Double(words[2]), let dy = Double(words[3]) else { return print("no panel") }
             let start = NSPoint(x: panel.frame.minX + 100, y: panel.frame.midY)

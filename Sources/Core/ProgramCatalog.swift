@@ -13,6 +13,8 @@ public struct BottleProgram: Equatable, Sendable, Identifiable {
     /// 아이콘이 들어 있는 윈도우 파일 경로와 순서
     public var iconPath: String?
     public var iconIndex = 0
+    /// 바로가기가 가리키는 실행 파일
+    public var target: String?
     public var id: String { ([command] + arguments).joined(separator: "\u{1}") }
 
     public init(name: String, kind: Kind, command: String, arguments: [String], iconPath: String? = nil, iconIndex: Int = 0) {
@@ -33,11 +35,34 @@ public struct BottleProgram: Equatable, Sendable, Identifiable {
         switch type {
         case "exe", "ico": iconPath = path
         case "lnk", "url":
-            let icon = (try? Data(contentsOf: file)).flatMap { type == "lnk" ? Shortcut(lnk: $0) : Shortcut(url: $0) }?.icon
+            let shortcut = (try? Data(contentsOf: file)).flatMap { type == "lnk" ? Shortcut(lnk: $0) : Shortcut(url: $0) }, icon = shortcut?.icon
+            target = shortcut?.target
             iconPath = icon?.path
             iconIndex = icon?.index ?? 0
         default: break
         }
+    }
+
+    /// 이 실행 파일의 창이 이 프로그램의 것인지. 작업 표시줄에서 고정한 단추와 열린 창을 하나로 묶는다.
+    public func owns(executable: String) -> Bool {
+        let app = executable.lowercased(), own = (target ?? command).lowercased()
+        // 스팀의 창은 화면을 그리는 다른 프로그램이 띄운다.
+        if own.hasSuffix("\\steam.exe") { return app == own || app.split(separator: "\\").last?.hasPrefix("steamwebhelper") == true }
+        guard own != "start.exe", own != Self.shell else { return false }
+        return app == own || app.hasSuffix("\\" + own)
+    }
+
+    /// 실행 창에 적은 글을 프로그램과 인자로 나눈다. 빈칸이 든 경로는 따옴표가 없어도 파일이 있으면 통째로 본다.
+    public static func command(typed text: String, exists: (String) -> Bool) -> (program: String, arguments: [String]) {
+        if exists(text) { return (text, []) }
+        var words: [String] = [], word = "", quoted = false, started = false
+        for c in text {
+            if c == "\"" { quoted.toggle(); started = true }
+            else if c == " ", !quoted { if started { words.append(word) }; word = ""; started = false }
+            else { word.append(c); started = true }
+        }
+        if started { words.append(word) }
+        return (words.first ?? text, Array(words.dropFirst()))
     }
 
     /// Wine에 들어 있는 프로그램
@@ -90,6 +115,7 @@ public struct ProgramCatalog: Equatable, Sendable {
 /// 바로가기 파일에서 아이콘 위치만 읽는다. 실행은 Wine에 맡긴다.
 struct Shortcut: Equatable {
     var icon: Icon?
+    var target: String?
     struct Icon: Equatable { var path: String; var index: Int }
 
     /// 인터넷 바로가기. 스팀 게임의 바탕화면 아이콘이 이 형식이다.
@@ -137,6 +163,7 @@ struct Shortcut: Equatable {
                 : String(decoding: stride(from: 0, to: raw.count, by: 2).map { UInt16(raw[$0]) | UInt16(raw[$0 + 1]) << 8 }, as: UTF16.self)
             at = end
         }
+        self.target = target.flatMap { $0.isEmpty ? nil : $0 }
         if let path = strings[6] ?? target, !path.isEmpty {
             icon = Icon(path: path, index: strings[6] == nil ? 0 : Int(Int32(truncatingIfNeeded: rawIndex)))
         }

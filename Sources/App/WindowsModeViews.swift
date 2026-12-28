@@ -228,8 +228,7 @@ struct TaskbarView: View {
         let all = BottleProgram.builtIn + mode.catalog.installed
         let fixed = all.filter { $0.staysOnTaskbar || mode.settings.pinned.contains($0.id) }
         var result = fixed.map { program in
-            let app = program.arguments.first.flatMap { program.command == BottleProgram.shell ? $0 : nil }
-                ?? open.keys.first { $0.hasSuffix("\\" + program.command.lowercased()) || $0 == program.command.lowercased() }
+            let app = program.command == BottleProgram.shell ? program.arguments.first : open.keys.first(where: program.owns)
             return Entry(id: program.id, program: program, windows: app.flatMap { open.removeValue(forKey: $0) } ?? [])
         }
         var seen = Set<String>()
@@ -305,6 +304,9 @@ struct TaskbarView: View {
             if !entry.windows.isEmpty {
                 Divider()
                 Button(entry.windows.count == 1 ? "창 닫기" : "모든 창 닫기") { entry.windows.forEach(mode.close) }
+                if case .wine(let window)? = entry.windows.first {
+                    Button("강제로 끝내기(저장 안 한 내용은 사라짐)") { mode.kill(window.executable) }
+                }
             }
         }
     }

@@ -6,7 +6,7 @@
 //   ...
 //   END
 //   목록은 앞에 있는 창부터 나온다. 상태 글자는 f=앞, m=최소화, x=최대화, c=제목 줄 있음, n=최소화 버튼,
-//   z=최대화 버튼, s=크기 조절 가능, o=다른 창에 딸린 창(대화 상자), 아무것도 아니면 -
+//   z=최대화 버튼, s=크기 조절 가능, o=다른 창에 딸린 창(대화 상자), q=알림처럼 조용히 뜨는 창, 아무것도 아니면 -
 // 아이콘 답: I \t 요청 번호 \t 크기 \t BGRA 픽셀(16진수). 아이콘이 없으면 크기가 0
 // 입력: "activate 창번호" "minimize 창번호" "maximize 창번호" "restore 창번호" "close 창번호"
 //       "move 창번호 x y" "place 창번호 x y 너비 높이" "taskbar 높이" "icon 요청번호 순서 파일 경로"
@@ -97,12 +97,19 @@ static BOOL each(HANDLE window, LPARAM unused) {
     DWORD pid = 0, length = 1024;
     int style = GetWindowLongW(window, -16 /* GWL_STYLE */);
     int caption = (style & 0xC00000) == 0xC00000 /* WS_CAPTION */;
+    int extra = GetWindowLongW(window, -20 /* GWL_EXSTYLE */);
     HANDLE owner = GetWindow(window, 4 /* GW_OWNER */);
+    // 설치 프로그램은 보이지 않거나 크기가 없는 창에 딸린 창을 쓰는 일이 많다. 사용자에게는 그것이 본 창이다.
+    if (owner && (!IsWindowVisible(owner) || !GetWindowRect(owner, &r) || r.right <= r.left || r.bottom <= r.top)) owner = 0;
     // 보이고, 도구 창이 아니고, 제목이 있는 창만. 딸린 창은 제목 줄이 있는 것(대화 상자)만
     if (!IsWindowVisible(window) || (owner && !caption)) return 1;
-    if (GetWindowLongW(window, -20 /* GWL_EXSTYLE */) & 0x80 /* WS_EX_TOOLWINDOW */) return 1;
+    if (extra & 0x80 /* WS_EX_TOOLWINDOW */) return 1;
     int title_length = InternalGetWindowText(window, title, 512);
     if ((!title_length && !owner) || !GetWindowRect(window, &r)) return 1;
+    if (!IsIconic(window) && (r.right <= r.left || r.bottom <= r.top)) return 1;
+    // 초점을 받지 않는 창, 또는 제목 줄 없이 항상 위에 있으면서 화면을 채우지 않는 창
+    int quiet = (extra & 0x8000000 /* WS_EX_NOACTIVATE */) || ((extra & 8 /* WS_EX_TOPMOST */) && !caption &&
+        (r.right - r.left < GetSystemMetrics(0) || r.bottom - r.top < GetSystemMetrics(1)));
     if (used > (int)sizeof now - 8192) return 0;
 
     // 최대화한 창이 작업 표시줄 밑으로 들어가지 않게 줄인다. 제목 표시줄이 없는 전체 화면 게임은 건드리지 않는다.
@@ -123,6 +130,7 @@ static BOOL each(HANDLE window, LPARAM unused) {
     if (style & 0x10000 /* WS_MAXIMIZEBOX */) put('z');
     if (style & 0x40000 /* WS_THICKFRAME */) put('s');
     if (owner) put('o');
+    if (quiet) put('q');
     if (flags == used) put('-');
     int box[4] = { r.left, r.top, r.right - r.left, r.bottom - r.top };
     for (int i = 0; i < 4; i++) { put('\t'); put_number(box[i]); }

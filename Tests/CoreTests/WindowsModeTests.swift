@@ -167,3 +167,59 @@ func 도우미가_창을_찾고_닫는다() async throws {
     #expect(!swipe([(-80, 0), (70, 0), (-90, 0)]).passed(150)) // 되돌아온 만큼은 뺀다.
     #expect(!swipe([(100, 60), (100, -60)]).passed(150)) // 위아래로 흔든 것
 }
+
+@Test func 사용자_폴더는_지우거나_옮기지_못한다() throws {
+    let bottle = try makeBottle(), files = BottleFiles(bottle: bottle)
+    defer { try? fm.removeItem(at: bottle.directory) }
+    let user = files.drive.appending(path: "users/\(NSUserName())")
+    #expect(throws: (any Error).self) { try files.rename(user, to: "x") }
+    #expect(throws: (any Error).self) { try files.trash(files.userFolder("Desktop")) }
+    let note = try files.create(folder: false, named: "메모.txt", in: files.userFolder("Desktop"))
+    try files.rename(note, to: "글.txt")
+    #expect(files.exists("C:\\users\\\(NSUserName())\\Desktop\\글.txt") && !files.exists("C:\\없음") && !files.exists("C:\\..\\..\\x"))
+    // 시스템 폴더의 파일은 옮길 수 없지만 복사해 올 수는 있다.
+    let system = files.drive.appending(path: "windows/a.ini")
+    try Data("a".utf8).write(to: system)
+    #expect(throws: (any Error).self) { try files.paste([system], into: files.userFolder("Desktop"), moving: true) }
+    try files.paste([system], into: files.userFolder("Desktop"), moving: false)
+    #expect(files.exists("C:\\users\\\(NSUserName())\\Desktop\\a.ini") && fm.fileExists(atPath: system.path))
+}
+
+@Test func 실행_창의_글을_나눈다() {
+    func split(_ text: String, _ files: [String] = []) -> [String] {
+        let r = BottleProgram.command(typed: text) { files.contains($0) }
+        return [r.program] + r.arguments
+    }
+    #expect(split("notepad") == ["notepad"])
+    #expect(split("cmd  /c dir") == ["cmd", "/c", "dir"])
+    #expect(split("\"C:\\Program Files\\a.exe\" -x \"\"") == ["C:\\Program Files\\a.exe", "-x", ""])
+    #expect(split("C:\\Program Files\\a.exe", ["C:\\Program Files\\a.exe"]) == ["C:\\Program Files\\a.exe"])
+}
+
+@Test func 열린_창이_어느_프로그램의_것인지_안다() {
+    var steam = BottleProgram(name: "Steam", kind: .installed, command: "start.exe", arguments: ["C:\\a\\Steam.lnk"])
+    #expect(!steam.owns(executable: "C:\\windows\\system32\\start.exe"))
+    steam.target = "C:\\Program Files (x86)\\Steam\\Steam.exe"
+    #expect(steam.owns(executable: "C:\\Program Files (x86)\\Steam\\bin\\cef\\cef.win64\\steamwebhelper_real.exe"))
+    #expect(!steam.owns(executable: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\g\\g.exe"))
+    let notepad = BottleProgram.builtIn.first { $0.kind == .notepad }!
+    #expect(notepad.owns(executable: "C:\\windows\\system32\\notepad.exe") && !notepad.owns(executable: "C:\\mynotepad.exe"))
+}
+
+@Test func 윈도우_프로그램이_연_주소만_받는다() throws {
+    let bottle = try makeBottle()
+    defer { try? fm.removeItem(at: bottle.directory) }
+    let folder = bottle.prefix.appending(path: "drive_c/winrunner")
+    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    #expect(WebLinks.take(from: bottle).isEmpty)
+    let process = Process()
+    process.executableURL = URL(filePath: "/bin/sh")
+    // winebrowser가 명령을 나누는 방법을 그대로 따른 모양
+    process.arguments = ["-c", #"printf '%s\n' "$0" >> "$WINEPREFIX/drive_c/winrunner/links""#, "https://example.com/a?b=1&c='$(id)'"]
+    process.environment = ["WINEPREFIX": bottle.prefix.path]
+    try process.run(); process.waitUntilExit()
+    let handle = try FileHandle(forWritingTo: folder.appending(path: "links"))
+    try handle.seekToEnd(); try handle.write(contentsOf: Data("file:///etc/passwd\nsteam://run/1\n".utf8)); try handle.close()
+    #expect(WebLinks.take(from: bottle).map(\.scheme) == ["https"])
+    #expect(WebLinks.take(from: bottle).isEmpty && !WebLinks.receiver.contains(","))
+}

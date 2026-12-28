@@ -17,6 +17,8 @@ public struct BottleWindow: Equatable, Sendable, Identifiable {
     public let canResize: Bool
     /// 다른 창에 딸린 대화 상자. 작업 표시줄에는 나오지 않는다.
     public let isDialog: Bool
+    /// 알림처럼 떠도 초점을 옮기지 않는 창
+    public let isQuiet: Bool
 
     /// 도우미가 보낸 한 줄을 읽는다. 형식은 Helper/helper.c에 있다.
     init?(line: String) {
@@ -32,6 +34,7 @@ public struct BottleWindow: Equatable, Sendable, Identifiable {
         canMaximize = f[2].contains("z")
         canResize = f[2].contains("s")
         isDialog = f[2].contains("o")
+        isQuiet = f[2].contains("q")
         frame = CGRect(x: x, y: y, width: w, height: h)
         executable = f[7]
         title = f[8]
