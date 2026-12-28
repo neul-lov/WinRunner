@@ -29,6 +29,34 @@ enum CommandTab {
         return keys.allSatisfy(unsafeBitCast(symbol, to: Function.self))
     }
 
+    /// Option+Esc(말하기, 자동 완성)와 Command+Esc(게임 오버레이). 켜져 있으면 창 전환 화면의 Esc를 맥이 먼저 가져간다.
+    private nonisolated static let escapes: [Int32] = [58, 177, 260]
+    private static var takenEscapes: [Int32] = []
+
+    private nonisolated static var enabledEscapes: [Int32] {
+        typealias Function = @convention(c) (Int32) -> Bool
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSIsSymbolicHotKeyEnabled") else { return [] }
+        return escapes.filter(unsafeBitCast(symbol, to: Function.self))
+    }
+
+    private nonisolated static func set(_ keys: [Int32], enabled: Bool) {
+        typealias Function = @convention(c) (Int32, Bool) -> Int32
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSSetSymbolicHotKeyEnabled") else { return }
+        keys.forEach { _ = unsafeBitCast(symbol, to: Function.self)($0, enabled) }
+    }
+
+    /// 창 전환 화면이 떠 있는 동안만 끈다. 되돌려 줄 프로세스가 없으면 끄지 않는다.
+    static func takeEscape() {
+        guard lifeline != nil, takenEscapes.isEmpty else { return }
+        takenEscapes = enabledEscapes
+        set(takenEscapes, enabled: false)
+    }
+
+    static func returnEscape() {
+        set(takenEscapes, enabled: true)
+        takenEscapes = []
+    }
+
     /// 되돌려 줄 프로세스를 띄우지 못하면 끄지 않는다.
     static func takeOver() -> Bool {
         if lifeline == nil {
@@ -45,7 +73,9 @@ enum CommandTab {
     /// 앱이 끝나 파이프가 끊길 때까지 기다렸다가 되돌린다.
     nonisolated static func runGuard() {
         signal(SIGINT, SIG_IGN)
+        let escapes = enabledEscapes // 사용자가 원래 꺼 둔 것은 켜지 않는다.
         _ = try? FileHandle.standardInput.readToEnd()
         setMac(enabled: true)
+        set(escapes, enabled: true)
     }
 }

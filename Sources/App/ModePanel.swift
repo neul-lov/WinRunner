@@ -9,6 +9,7 @@ extension NSWindow.Level {
     static let modeBar = NSWindow.Level(34)
     static let modeFlyout = NSWindow.Level(35)
     static let modeLock = NSWindow.Level(39) // 전체 화면 게임(38)보다 위
+    static let modeSwitcher = NSWindow.Level(40) // '항상 위'인 전체 화면 게임(39)보다 위
 }
 
 /// 윈도우 모드의 화면 조각. 눌러도 앱을 앞으로 가져오지 않아 쓰던 윈도우 창이 초점을 잃지 않는다.

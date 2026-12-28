@@ -5,7 +5,7 @@ import Core
 
 /// 개발용. WINRUNNER_SELFTEST가 가리키는 파일에 줄을 덧붙이면 그대로 실행한다. 배포 빌드에는 들어가지 않는다.
 /// 맥 전체에 마우스나 키보드 입력을 보내지 않고 이 앱의 창에만 이벤트를 넣는다.
-///   enter | leave | hotkey | snap | showdesktop | switch | hold | runbox | dark | open | click <판> <x> <y> [횟수] | key <판> <코드> <글자>    (x, y는 판의 왼쪽 위 기준)
+///   enter | leave | hotkey | snap | showdesktop | switch | cancel | hold | runbox | dark | open | click <판> <x> <y> [횟수] | key <판> <코드> <글자>    (x, y는 판의 왼쪽 위 기준)
 @MainActor
 enum SelfTest {
     static var holdSwitcher = false
@@ -48,7 +48,8 @@ enum SelfTest {
 
     private static func perform(_ words: [String], _ model: AppModel) {
         let mode = model.windowsMode
-        var panels: [String: NSWindow?] = ["desktop": mode.desktop, "taskbar": mode.taskbar, "lock": mode.lock]
+        var panels: [String: NSWindow?] = ["desktop": mode.desktop, "taskbar": mode.taskbar, "lock": mode.lock,
+                                           "switcher": mode.switcherPanels.last, "blank": mode.switcherPanels.first]
         for kind in WindowsMode.Flyout.allCases { panels["\(kind)"] = mode.flyouts[kind] }
         for window in mode.shellWindows { panels[window.kind.name] = window }
         for bar in mode.titleBars.bars.values { panels["bar:" + (bar.window.executable.split(separator: "\\").last?.lowercased() ?? "")] = bar.panel }
@@ -90,6 +91,7 @@ enum SelfTest {
             }
         case "hold": holdSwitcher = words[1] == "1"
         case "switch": mode.switchWindow(by: 1)
+        case "cancel": mode.closeSwitcher() // 전환 화면에서 Esc를 누른 것과 같다.
         case "dark": mode.settings.dark = words[1] == "1"
         case "open": (BottleProgram.builtIn + mode.catalog.installed).first { $0.name == words.dropFirst().joined(separator: " ") }.map(mode.run)
         case "click":
@@ -172,7 +174,7 @@ enum SelfTest {
         default: break
         }
         print(words.joined(separator: " "), "| on", mode.isOn, "locked", mode.isLocked, "flyout", mode.flyout.map { "\($0)" } ?? "-",
-              "game", mode.isGaming, "macTab", CommandTab.isMacEnabled, "overDesktop", AppModel.isPointerOverDesktop, "active", NSApp.isActive, "key", NSApp.keyWindow?.title ?? "-", "front", NSWorkspace.shared.frontmostApplication?.localizedName ?? "-", "focused", mode.taskWindows.first { $0.id == mode.focused }?.title ?? "-",
+              "game", mode.isGaming, "switcher", mode.switcher.map { "\($0.index)/\($0.items.count)" } ?? "-", "macTab", CommandTab.isMacEnabled, "overDesktop", AppModel.isPointerOverDesktop, "active", NSApp.isActive, "key", NSApp.keyWindow?.title ?? "-", "front", NSWorkspace.shared.frontmostApplication?.localizedName ?? "-", "focused", mode.taskWindows.first { $0.id == mode.focused }?.title ?? "-",
               "windows", mode.taskWindows.map(\.title), "panels", panels.keys.sorted())
         fflush(stdout)
     }

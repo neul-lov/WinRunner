@@ -61,7 +61,10 @@ final class WindowsMode {
     @ObservationIgnored private(set) var taskbar: ModePanel?
     @ObservationIgnored private(set) var flyouts: [Flyout: ModePanel] = [:]
     @ObservationIgnored private(set) var lock: ModePanel?
-    @ObservationIgnored private var switcherPanel: ModePanel?
+    /// 창 전환 화면. 앞은 화면마다 하나씩 덮어 빈 곳을 누른 것을 받는 투명한 판이고, 마지막이 창 목록이다.
+    @ObservationIgnored private(set) var switcherPanels: [ModePanel] = []
+    @ObservationIgnored private var switcherTurn = 0
+    @ObservationIgnored private var escapeKeys: [HotKey] = []
     @ObservationIgnored private var lockSwipe: Swipe?
     @ObservationIgnored private var tabKeys: [HotKey] = []
     @ObservationIgnored private var covers: [ModePanel] = []
@@ -150,7 +153,7 @@ final class WindowsMode {
         tabKeys = []
         flyout = nil
         toast = nil
-        switcher = nil
+        closeSwitcher()
         loop?.cancel()
         setInput(on: false)
         observers.forEach { $0.0.removeObserver($0.1) }
@@ -979,12 +982,12 @@ final class WindowsMode {
     }
 
     private func closePanels() {
-        ([desktop, taskbar, lock, switcherPanel] + covers + sidePanels + Array(flyouts.values)).forEach { $0?.close() }
+        closeSwitcher()
+        ([desktop, taskbar, lock] + covers + sidePanels + Array(flyouts.values)).forEach { $0?.close() }
         titleBars.removeAll()
         desktop = nil
         taskbar = nil
         lock = nil
-        switcherPanel = nil
         flyouts = [:]
         covers = []
         sidePanels = []
@@ -1095,26 +1098,66 @@ final class WindowsMode {
         let columns = CGFloat(min(items.count, 5)), rows = CGFloat((items.count + 4) / 5)
         let size = NSSize(width: columns * 170 + 32, height: rows * 130 + 32)
         let frame = NSRect(x: desktop.frame.midX - size.width / 2, y: desktop.frame.midY - size.height / 2, width: size.width, height: size.height)
-        let panel = ModePanel(frame: frame, level: .modeFlyout, content: SwitcherView().environment(self))
+        let panel = ModePanel(frame: frame, level: .modeSwitcher, content: SwitcherView().environment(self))
         panel.hasShadow = true
-        panel.orderFrontRegardless()
-        switcherPanel = panel
-        let current = session
+        // 완전히 투명하면 누른 것이 아래 창으로 새므로 거의 보이지 않는 색을 칠한다.
+        switcherPanels = NSScreen.screens.map { screen in
+            let blank = ModePanel(frame: screen.frame, level: .modeSwitcher, content: Color.black.opacity(0.01))
+            blank.onMouseDown = { [weak self] _ in self?.closeSwitcher() }
+            return blank
+        } + [panel]
+        switcherPanels.forEach { $0.orderFrontRegardless() }
+        takeEscape()
+        switcherTurn += 1
+        let current = session, turn = switcherTurn
         Task {
             while isSwitcherHeld, session == current, isOn {
                 try? await Task.sleep(for: .milliseconds(30))
             }
-            let chosen = switcher.map { $0.items[$0.index] }
-            switcher = nil
-            panel.close()
-            if switcherPanel === panel { switcherPanel = nil }
-            if session == current, isOn, let chosen, taskWindows.contains(where: { $0.id == chosen.id }) {
-                // 게임 창은 항상 맨 위에 떠 있으므로, 다른 창으로 가려면 윈도우처럼 게임을 최소화한다.
-                let games = fullScreenWindows
-                if case .wine(let w) = chosen, games.contains(w.id) {} else { games.forEach { helper?.send(.minimize($0)) } }
-                bring(chosen)
-            }
+            // 취소한 뒤 키를 떼지 않고 다시 Tab을 눌렀으면 새로 연 화면이 이어받는다.
+            guard switcherTurn == turn else { return }
+            returnEscape()
+            if session == current, isOn { finishSwitcher() }
         }
+    }
+
+    /// 창을 바꾸지 않고 전환 화면만 닫는다. 전환 화면은 초점을 가져간 적이 없어 쓰던 창이 그대로 앞에 있다.
+    func closeSwitcher() {
+        switcher = nil
+        let panels = switcherPanels
+        switcherPanels = []
+        panels.forEach { $0.orderOut(nil) }
+        Task { panels.forEach { $0.close() } } // 누른 것을 처리하는 중인 판이 바로 사라지지 않게 한다.
+    }
+
+    /// 고른 창으로 간다. 취소했으면 아무것도 하지 않는다.
+    func finishSwitcher(at index: Int? = nil) {
+        guard let switcher, switcher.items.indices.contains(index ?? switcher.index) else { return }
+        let chosen = switcher.items[index ?? switcher.index]
+        closeSwitcher()
+        guard taskWindows.contains(where: { $0.id == chosen.id }) else { return }
+        // 게임 창은 항상 맨 위에 떠 있으므로, 다른 창으로 가려면 윈도우처럼 게임을 최소화한다.
+        let games = fullScreenWindows
+        if case .wine(let w) = chosen, games.contains(w.id) {} else { games.forEach { helper?.send(.minimize($0)) } }
+        bring(chosen)
+    }
+
+    /// 전환 화면은 키보드를 받지 않으므로 Esc를 단축키로 받는다. 취소한 Esc가 게임이나 맥에 가지 않게 Option이나 Command를 뗄 때까지 쥐고 있는다.
+    private func takeEscape() {
+        #if DEBUG
+        if SelfTest.isInvisible { return }
+        #endif
+        guard escapeKeys.isEmpty else { return }
+        CommandTab.takeEscape()
+        escapeKeys = [optionKey, optionKey | shiftKey, cmdKey, cmdKey | shiftKey].compactMap { modifiers in
+            HotKey(kVK_Escape, modifiers) { [weak self] in self?.closeSwitcher() }
+        }
+    }
+
+    private func returnEscape() {
+        escapeKeys.forEach { $0.remove() }
+        escapeKeys = []
+        CommandTab.returnEscape()
     }
 
     private func observe() {

@@ -640,9 +640,13 @@ struct SwitcherView: View {
                 .padding(10)
                 .frame(width: 162, height: 122)
                 .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(mode.switcher?.index == index ? theme.accent : .clear, lineWidth: 3) }
+                .contentShape(.rect)
+                .onTapGesture { mode.finishSwitcher(at: index) }
             }
         }
         .modifier(FlyoutBackground(theme: theme))
+        .contentShape(.rect)
+        .onTapGesture { mode.closeSwitcher() }
     }
 }
 
