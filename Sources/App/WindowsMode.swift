@@ -68,6 +68,10 @@ final class WindowsMode {
     /// 주 화면이 아닌 모니터를 덮는 배경. 맥 창이 거기에 남아 보이지 않게 한다.
     @ObservationIgnored private var sidePanels: [ModePanel] = []
     @ObservationIgnored private var screens: [NSRect] = []
+    /// 세 손가락으로 다른 데스크탑에 가 있는 동안 원래 데스크탑에 남겨 둔 윈도우 바탕화면. 첫째가 주 화면이다.
+    @ObservationIgnored private var parked: [ModePanel] = []
+    @ObservationIgnored private var parkedObserver: NSObjectProtocol?
+    @ObservationIgnored var reenter: () -> Void = {}
     @ObservationIgnored private var helperStarted = Date.distantPast
     @ObservationIgnored private var savedShell = Data()
     @ObservationIgnored private(set) lazy var titleBars = TitleBars(mode: self)
@@ -111,6 +115,7 @@ final class WindowsMode {
         NSApp.activate()
         hiddenMainWindows.forEach { $0.orderOut(nil) }
         shellWindows.filter { !$0.isMinimizedInMode }.forEach { $0.orderFront(nil) }
+        unpark()
         // 바탕화면이 맥을 덮은 뒤에 알린다. 먼저 알리면 윈도우 창이 잠깐 맥 위에 뜬다.
         ModeSignal.publish(windowsMode: true)
         raiseWine()
@@ -134,7 +139,8 @@ final class WindowsMode {
 
     /// 맥으로 돌아간다. 윈도우 프로그램은 끄지 않고 숨기기만 한다.
     /// 보여 줄 맥 창이 없으면 이 앱도 숨긴다. 그래야 Command+Tab으로 다시 고른 것을 알 수 있다.
-    func leave(activating next: NSRunningApplication? = nil, hiding: Bool = true) {
+    /// parking이면 이 데스크탑에는 윈도우 바탕화면을 그대로 둔다. 세 손가락으로 다시 넘어오면 이어진다.
+    func leave(activating next: NSRunningApplication? = nil, hiding: Bool = true, parking: Bool = false) {
         guard isOn else { return }
         isOn = false
         ModeSignal.publish(windowsMode: false)
@@ -154,9 +160,10 @@ final class WindowsMode {
         findWine()
         wine.values.forEach { $0.hide() }
         shellWindows.forEach { $0.orderOut(nil) }
+        if parking { park() }
         closePanels()
-        hiddenMainWindows.forEach { $0.orderFront(nil) }
-        if next == nil {
+        if !parking { hiddenMainWindows.forEach { $0.orderFront(nil) } }
+        if next == nil, !parking {
             if let previousApp, !previousApp.isTerminated {
                 NSApp.yieldActivation(to: previousApp)
                 previousApp.activate(from: .current)
@@ -164,9 +171,41 @@ final class WindowsMode {
                 hiddenMainWindows.first?.makeKeyAndOrderFront(nil)
             }
         }
-        if hiding, hiddenMainWindows.isEmpty { NSApp.hide(nil) }
+        if hiding, !parking, hiddenMainWindows.isEmpty { NSApp.hide(nil) }
         hiddenMainWindows = []
         previousApp = nil
+    }
+
+    // MARK: 세 손가락으로 데스크탑 넘기기
+
+    /// 윈도우 바탕화면이 다른 데스크탑에 남아 있는지
+    var isParkedElsewhere: Bool { parked.first?.isOnActiveSpace == false }
+
+    private func park() {
+        guard let desktop, let taskbar else { return }
+        parked = [desktop, taskbar] + covers + sidePanels
+        self.desktop = nil
+        self.taskbar = nil
+        covers = []
+        sidePanels = []
+        parkedObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.returnToParked() }
+            }
+    }
+
+    /// 남겨 둔 바탕화면이 있는 데스크탑으로 넘어왔으면 윈도우로 돌아간다.
+    func returnToParked() {
+        guard !isOn, parked.first?.isOnActiveSpace == true else { return }
+        reenter()
+        if !isOn { unpark() } // 들어가지 못했으면 눌러도 반응 없는 바탕화면이 남지 않게 한다.
+    }
+
+    private func unpark() {
+        parked.forEach { $0.close() }
+        parked = []
+        if let parkedObserver { NSWorkspace.shared.notificationCenter.removeObserver(parkedObserver) }
+        parkedObserver = nil
     }
 
     /// 앱을 끝낼 때 부른다. 윈도우 프로그램은 숨은 채 계속 돌고, 다음에 윈도우 모드로 들어가면 다시 보인다.
@@ -417,6 +456,11 @@ final class WindowsMode {
         for url in WebLinks.take(from: runner.bottle) { openPage(url) }
     }
 
+    /// 인터넷 창이 파일을 받는 중인지. 앱을 다시 열면 받던 것이 끊긴다.
+    var isDownloading: Bool {
+        shellWindows.contains { if case .browser(let model) = $0.kind { model.items.contains { $0.state == .running } } else { false } }
+    }
+
     func openPage(_ url: URL) {
         let model = BrowserModel(mode: self)
         model.load(url)
@@ -591,6 +635,8 @@ final class WindowsMode {
     }
 
     func bring(_ window: BottleWindow) {
+        // 다른 데스크탑에 있을 때 앞으로 부르면 창이 그 데스크탑으로 따라간다.
+        guard desktop?.isOnActiveSpace != false else { return sync() }
         raiseTurn += 1
         // macOS는 지금 활성인 앱이 양보해야만 다른 앱을 앞으로 보내 준다.
         NSApp.activate()
@@ -688,6 +734,9 @@ final class WindowsMode {
                 askedIcons = Set(icons.keys)
                 helper.send(.taskbar(height))
                 filesChanged() // 아이콘을 다시 요청하게 한다.
+                if await Task.detached(operation: { runner.isEngineOutdated }).value {
+                    show("엔진이 새 버전으로 바뀌었습니다. 쓰던 것을 저장하고 시작 단추의 오른쪽 버튼 메뉴에서 프로그램을 모두 끈 뒤 다시 켜면 적용됩니다.", seconds: 12)
+                }
                 try await Task.detached { try runner.applyWindowsLook() }.value
             } catch {
                 show(error.localizedDescription)
@@ -751,6 +800,8 @@ final class WindowsMode {
 
     private func sync() {
         guard isOn, let desktop, let taskbar else { return }
+        // 윈도우 창은 우리 바탕화면이 맥을 덮고 있을 때만 보여야 한다. 데스크탑이 바뀐 것을 알림보다 먼저 알 수도 있다.
+        guard desktop.isOnActiveSpace else { return leave(activating: NSWorkspace.shared.frontmostApplication, parking: true) }
         let date = Date()
         if date.timeIntervalSince(lastSlowWork) >= 1 {
             lastSlowWork = date
@@ -1076,7 +1127,7 @@ final class WindowsMode {
                           app.activationPolicy == .regular else { return }
                     // 다른 데스크탑으로 넘어가 맥 앱을 고르면 맥으로 돌아간다.
                     // 그 밖에는 맥 앱이 저절로 앞에 나온 것이다. 창은 가려져 있지만 키보드를 가져가므로 되찾는다.
-                    if self.desktop?.isOnActiveSpace == false { self.leave(activating: app) } else { self.takeBack() }
+                    if self.desktop?.isOnActiveSpace == false { self.leave(activating: app, parking: true) } else { self.takeBack() }
                 }
             }))
         // 맥의 다른 데스크탑이나 전체 화면 앱으로 넘어가면 우리 바탕화면은 따라가지 않는다. 윈도우 창이 거기에 뜨지 않게 바로 맥으로 돌아간다.
@@ -1084,7 +1135,7 @@ final class WindowsMode {
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self, self.isOn, self.desktop?.isOnActiveSpace == false else { return }
-                    self.leave(activating: NSWorkspace.shared.frontmostApplication)
+                    self.leave(activating: NSWorkspace.shared.frontmostApplication, parking: true)
                 }
             }))
         let center = NotificationCenter.default

@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // 주소로 열리면 didFinish보다 먼저 윈도우 모드에 들어가므로 되돌리기는 여기서 한다.
     func applicationWillFinishLaunching(_ notification: Notification) {
+        AppUpdate.remember()
         #if DEBUG
         SelfTest.hideIfAsked()
         if !SelfTest.isInvisible { CommandTab.setMac(enabled: true) }
@@ -46,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         ModeSignal.publish(windowsMode: false)
         model.openManager = { [weak self] in self?.showManager() }
         model.windowsMode.openManager = { [weak self] in self?.showManager() }
+        model.windowsMode.reenter = { [weak self] in self?.model.enterWindowsMode() }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -148,6 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.setContentSize(NSSize(width: 640, height: 380))
             window.center()
             window.setFrameAutosaveName("manager")
+            window.collectionBehavior.insert(.moveToActiveSpace)
             manager = window
         }
         if model.windowsMode.isOn { model.windowsMode.leave(hiding: false) }

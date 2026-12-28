@@ -56,6 +56,9 @@ enum SelfTest {
         switch words[0] {
         case "enter": model.enterWindowsMode()
         case "leave": mode.leave()
+        case "park": mode.leave(parking: true) // 세 손가락으로 다른 데스크탑에 간 것과 같다.
+        case "return": mode.returnToParked()
+        case "parkedelsewhere": print("elsewhere", mode.isParkedElsewhere)
         case "reopen": _ = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: false)
         case "unhide": NSApp.unhide(nil) // Command+Tab으로 고른 것과 같다.
         case "manager": mode.openManager()

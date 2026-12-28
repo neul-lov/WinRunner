@@ -11,6 +11,7 @@ app=dist/WinRunner.app
 id=local.winrunner.app
 # 시험용 앱이 진짜 앱의 설정을 바꾸지 않게 따로 이름을 준다.
 if [ "$config" = debug ]; then app=.build/debug-app/WinRunner.app; id=local.winrunner.debug; fi
+final=$app; app=$(dirname "$final")/new/WinRunner.app # 켜져 있는 앱이 만들다 만 파일을 열지 않게, 다 만든 뒤 한 번에 바꾼다.
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp "$bin/WinRunnerApp" "$app/Contents/MacOS/WinRunner"
@@ -34,6 +35,7 @@ plist="$app/Contents/Info.plist"
   -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string winrunner" \
   -c "Add :WinRunnerHome string $home" "$plist" >/dev/null
 codesign --force --sign - "$app"
+rm -rf "$final"; mv "$app" "$final"; rmdir "$(dirname "$app")"; app=$final
 
 launcher=$(dirname "$app")/윈도우.app
 rm -rf "$launcher"

@@ -58,7 +58,8 @@ final class ShellWindow: NSPanel {
         hasShadow = true
         animationBehavior = .none
         minSize = NSSize(width: 480, height: 320)
-        collectionBehavior = [.fullScreenNone]
+        // 다른 데스크탑에서 다시 들어와도 지금 바탕화면 위에 나온다. 없으면 처음 만든 데스크탑에만 나온다.
+        collectionBehavior = [.fullScreenNone, .moveToActiveSpace]
         contentView = FirstClickView(rootView: AnyView(ShellWindowView(window: self).environment(mode)))
         setFrame(frame, display: true)
         #if DEBUG

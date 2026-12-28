@@ -17,6 +17,12 @@ enum Leftovers {
         }
     }
 
+    static func startDate(of pid: pid_t) -> Date? {
+        var info = proc_bsdinfo()
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout.size(ofValue: info))) > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(info.pbi_start_tvsec))
+    }
+
     private static func text(_ chars: [CChar]) -> String {
         String(decoding: chars.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
     }

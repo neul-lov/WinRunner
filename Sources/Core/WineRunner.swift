@@ -104,6 +104,14 @@ public struct WineRunner: Sendable {
         return process.terminationStatus == 0
     }
 
+    /// 엔진을 새로 만들기 전에 켠 프로그램이 남아 있는지. 다시 켜야 새 엔진을 쓴다.
+    public var isEngineOutdated: Bool {
+        let driver = engine.library.appending(path: "x86_64-unix/winemac.so").path
+        guard let built = try? FileManager.default.attributesOfItem(atPath: driver)[.modificationDate] as? Date else { return false }
+        return Leftovers.find(engine: engine.directory, bottle: bottle.directory)
+            .contains { Leftovers.startDate(of: $0).map { $0 < built } ?? false }
+    }
+
     func initializePrefix() throws {
         let log = try workspace.newLogFile(for: bottle, program: "wineboot")
         FileManager.default.createFile(atPath: log.path, contents: nil)

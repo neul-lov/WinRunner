@@ -18,6 +18,7 @@ final class AppModel {
     private(set) var hotKey: HotKey?
     @ObservationIgnored private var swipeMonitor: Any?
     @ObservationIgnored private var desktopSwipe: Swipe?
+    @ObservationIgnored private var isWaiting = false
     private(set) var busy: String?
     private(set) var active = false
     private(set) var isolated = false
@@ -101,6 +102,18 @@ final class AppModel {
 
     func enterWindowsMode() {
         guard !windowsMode.isOn else { return }
+        // Dock이나 Command+Tab으로 부르면 macOS가 윈도우 바탕화면이 있는 데스크탑으로 넘겨 준다. 먼저 기다려 보고, 아니면 여기에 연다.
+        if windowsMode.isParkedElsewhere, !isWaiting {
+            isWaiting = true
+            Task {
+                try? await Task.sleep(for: .milliseconds(600))
+                enterWindowsMode()
+                isWaiting = false
+            }
+            return
+        }
+        // 새로 연 앱은 바로 윈도우 화면으로 간다. 윈도우 프로그램은 앱과 따로 돌아 그대로 남는다.
+        if busy == nil, !windowsMode.isDownloading, AppUpdate.restartIfNeeded() { return }
         guard busy == nil, let bottle = selected else {
             openManager()
             if busy == nil, bottles.isEmpty { createWindows() }

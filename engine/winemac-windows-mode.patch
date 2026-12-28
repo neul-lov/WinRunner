@@ -21,11 +21,12 @@
  @class WineEventQueue;
  @class WineWindow;
  @protocol WineClipCursorHandler;
-@@ -106,6 +120,7 @@
+@@ -106,6 +120,8 @@
      + (WineApplicationController*) sharedController;
  
      - (void) transformProcessToForeground:(BOOL)activateIfTransformed;
 +    - (void) applyWinRunnerMode;
++    - (void) gatherWindowsForWinRunner;
      - (void) tryToActivateIgnoringOtherApps:(BOOL)ignore;
  
      - (BOOL) registerEventQueue:(WineEventQueue*)queue;
@@ -71,7 +72,7 @@
  
              keyboardType = LMGetKbdType();
  
-@@ -222,6 +244,92 @@
+@@ -222,6 +244,104 @@
          [super dealloc];
      }
  
@@ -93,6 +94,18 @@
 +        else if ([NSApp isHidden])
 +            [NSApp unhideWithoutActivation];
 +        [self adjustWindowLevels];
++        [self gatherWindowsForWinRunner];
++    }
++
++    /* Bring windows left on another Mac desktop (Space) to the one WinRunner covers. */
++    - (void) gatherWindowsForWinRunner
++    {
++        if (winrunner_mode() != WINRUNNER_WINDOWS || [NSApp isHidden]) return;
++        for (WineWindow* window in [[NSApp orderedWindows] reverseObjectEnumerator])
++        {
++            if ([window isKindOfClass:[WineWindow class]] && [window isVisible] && ![window isOnActiveSpace])
++                [window orderFront:nil];
++        }
 +    }
 +
 +    /* If WinRunner goes away without telling us, hide. The windows come back the next time Windows mode is on. */
@@ -164,7 +177,7 @@
      - (void) transformProcessToForeground:(BOOL)activateIfTransformed
      {
          /* WinRunner draws its own taskbar and switcher, so it asks for programs
-@@ -564,8 +672,9 @@
+@@ -564,8 +684,9 @@
          NSUInteger nextFloatingIndex = 0;
          __block NSInteger maxLevel = NSIntegerMin;
          __block NSInteger maxNonfloatingLevel = NSNormalWindowLevel;
@@ -175,7 +188,7 @@
          __block WineWindow* prev = nil;
          WineWindow* window;
  
-@@ -606,7 +715,7 @@
+@@ -606,7 +727,7 @@
              {
                  if (minFloatingLevel <= maxNonfloatingLevel)
                      minFloatingLevel = maxNonfloatingLevel + 1;
@@ -184,7 +197,7 @@
                      newLevel = minFloatingLevel;
              }
  
-@@ -1982,6 +2091,7 @@
+@@ -1982,6 +2103,7 @@
          NSDictionary *userInfo;
  
          if ([NSApp isActive]) return;  /* Nothing to do. */
@@ -192,7 +205,7 @@
  
          if (!ignore ||
              ![NSApplication instancesRespondToSelector:@selector(yieldActivationToApplication:)])
-@@ -2104,6 +2214,9 @@
+@@ -2104,6 +2226,9 @@
      {
          WineWindow *bestOption = nil;
  
@@ -202,7 +215,7 @@
          if ([self isAnyWineWindowVisible])
              return;
  
-@@ -2193,6 +2306,7 @@
+@@ -2193,6 +2318,7 @@
              [self setMode:mode forDisplay:[displayID unsignedIntValue]];
          }
  
@@ -210,16 +223,17 @@
          [self updateFullscreenWindows];
          [self adjustWindowLevels:YES];
  
-@@ -2242,6 +2356,7 @@
+@@ -2242,6 +2368,8 @@
      - (void) applicationDidUnhide:(NSNotification*)aNotification
      {
          [self adjustWindowLevels];
 +        if (winrunner_mode() == WINRUNNER_MAC) [self applyWinRunnerMode];
++        [self gatherWindowsForWinRunner];
      }
  
      - (BOOL) applicationShouldHandleReopen:(NSApplication*)theApplication hasVisibleWindows:(BOOL)flag
---- a/dlls/winemac.drv/cocoa_status_item.m
-+++ b/dlls/winemac.drv/cocoa_status_item.m
+--- a/dlls/winemac.drv/cocoa_status_item.m	2026-12-28 22:40:23
++++ b/dlls/winemac.drv/cocoa_status_item.m	2026-12-28 22:40:23
 @@ -55,7 +55,9 @@
          self = [super initWithFrame:NSMakeRect(0, 0, thickness, thickness)];
          if (self)
@@ -251,7 +265,23 @@
      /* There is no documented way to determine if Stage Manager is enabled,
       * but this seems like the best option.
       */
-@@ -1134,6 +1135,12 @@
+@@ -1053,6 +1054,15 @@
+                 [super toggleFullScreen:nil];
+         }
+ 
++        if (winrunner_mode() != WINRUNNER_NONE)
++        {
++            /* A window belongs to the Mac desktop (Space) that was in front when it was created, which is
++               not WinRunner's if the user was looking at the Mac. Let it follow to where WinRunner is, and
++               never give it a full-screen Space of its own. */
++            behavior &= ~(NSWindowCollectionBehaviorFullScreenPrimary | NSWindowCollectionBehaviorFullScreenAuxiliary);
++            behavior |= NSWindowCollectionBehaviorFullScreenNone | NSWindowCollectionBehaviorMoveToActiveSpace;
++        }
++
+         if (behavior != [self collectionBehavior])
+         {
+             [self setCollectionBehavior:behavior];
+@@ -1134,6 +1144,12 @@
          else
              level = NSNormalWindowLevel;
  
@@ -264,7 +294,7 @@
          if (active)
          {
              BOOL captured;
-@@ -1145,7 +1152,7 @@
+@@ -1145,7 +1161,7 @@
                  if (captured)
                      level = CGShieldingWindowLevel() + 1; /* Need +1 or we don't get mouse moves */
                  else
@@ -273,7 +303,7 @@
  
                  if (self.floating)
                      level++;
-@@ -1243,7 +1250,7 @@
+@@ -1243,7 +1259,7 @@
                      else
                      {
                          [self setStyleMask:([self styleMask] | NSWindowStyleMaskMiniaturizable)];
@@ -282,7 +312,7 @@
                          discard |= event_mask_for_type(WINDOW_BROUGHT_FORWARD);
                      }
                  }
-@@ -1618,7 +1625,13 @@
+@@ -1618,7 +1634,13 @@
              WineWindow* child;
  
              [controller transformProcessToForeground:!self.preventsAppActivation];
@@ -297,7 +327,7 @@
                  [NSApp unhide:nil];
              wasVisible = [self isVisible];
  
-@@ -1688,7 +1701,7 @@
+@@ -1688,7 +1710,7 @@
                  // Again, temporarily set level to make sure we can order to
                  // the right place.
                  next = [controller frontWineWindow];
@@ -306,7 +336,7 @@
                      [self setLevel:[next level]];
                  [self orderFront:nil];
                  needAdjustWindowLevels = TRUE;
-@@ -1708,7 +1721,7 @@
+@@ -1708,7 +1730,7 @@
              if (pendingMinimize)
              {
                  [self setStyleMask:([self styleMask] | NSWindowStyleMaskMiniaturizable)];
@@ -315,7 +345,7 @@
                  pendingMinimize = FALSE;
              }
  
-@@ -1766,6 +1779,7 @@
+@@ -1766,6 +1788,7 @@
          [self setOpaque:NO];
          drawnSinceShown = NO;
          savedVisibleState = FALSE;
@@ -323,7 +353,7 @@
          if (wasVisible && wasOnActiveSpace && fullscreen)
              [controller updateFullscreenWindows];
          [controller adjustWindowLevels];
-@@ -2424,6 +2438,41 @@
+@@ -2424,6 +2447,41 @@
  
              [super sendEvent:event];
          }
