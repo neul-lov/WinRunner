@@ -15,14 +15,14 @@ public struct RunningGame: Equatable, Sendable {
 }
 
 extension WineRunner {
-    /// 이 윈도우에서 켜진 스팀 게임. 여러 개면 나중에 켠 것이다. 스팀 게임이 아닌 프로그램과 shown에 없는 게임은 알리지 않으려고 보지 않는다.
-    public func runningGame(shown: Set<SteamGame.ID>) -> RunningGame? {
+    /// 이 윈도우에서 켜진 스팀 게임. 여러 개면 나중에 켠 것이다. 스팀 게임이 아닌 프로그램과 hidden에 있는 게임은 알리지 않으려고 보지 않는다.
+    public func runningGame(hidden: Set<SteamGame.ID>) -> RunningGame? {
         var found: RunningGame?
         for pid in Leftovers.find(engine: engine.directory, bottle: bottle.directory) {
             guard let path = Leftovers.program(of: pid), let place = SteamLibrary.place(of: path),
                   let start = Leftovers.startDate(of: pid), start > found?.start ?? .distantPast,
                   let game = SteamLibrary.games(steamapps: place.steamapps, files: BottleFiles(bottle: bottle))
-                      .first(where: { $0.folder.caseInsensitiveCompare(place.game) == .orderedSame }), shown.contains(game.id) else { continue }
+                      .first(where: { $0.folder.caseInsensitiveCompare(place.game) == .orderedSame }), !hidden.contains(game.id) else { continue }
             found = RunningGame(name: game.name, pid: pid, start: start)
         }
         return found

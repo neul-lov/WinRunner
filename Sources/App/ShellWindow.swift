@@ -295,7 +295,7 @@ struct SettingsView: View {
                 Toggle("", isOn: $settings.titleBars).toggleStyle(.switch).labelsHidden()
             }
         case .apps:
-            SettingRow(title: "디스코드에 게임 표시", detail: "맥의 디스코드가 켜져 있으면 아래에서 켠 스팀 게임의 이름과 시간이 프로필에 뜹니다. 새로 설치한 게임은 켜기 전까지 뜨지 않습니다.") {
+            SettingRow(title: "디스코드에 게임 표시", detail: "맥의 디스코드가 켜져 있으면 하는 스팀 게임의 이름과 시간이 프로필에 뜹니다. 숨길 게임은 아래에서 끄세요.") {
                 Toggle("", isOn: $settings.discord).toggleStyle(.switch).labelsHidden()
             }
             if settings.discord {
@@ -304,8 +304,8 @@ struct SettingsView: View {
                 }
                 ForEach(mode.runner?.steamGames() ?? []) { game in
                     SettingRow(title: "프로필에 표시: \(game.name)") {
-                        Toggle("", isOn: Binding { settings.discordGames.contains(game.id) } set: { on in
-                            if on { settings.discordGames.insert(game.id) } else { settings.discordGames.remove(game.id) }
+                        Toggle("", isOn: Binding { !settings.discordHidden.contains(game.id) } set: { on in
+                            if on { settings.discordHidden.remove(game.id) } else { settings.discordHidden.insert(game.id) }
                         }).toggleStyle(.switch).labelsHidden()
                     }
                 }
