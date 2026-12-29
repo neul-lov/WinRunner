@@ -137,6 +137,22 @@ private func addBottle(_ ws: Workspace, id: String = "bottle-1") throws -> Bottl
     }
 }
 
+@Test func 유니티_게임이_찾는_글꼴을_연결하고_있던_파일은_두고_격리해도_남는다() throws {
+    try withWorkspace { ws in
+        let prefix = ws.root.appending(path: "prefix"), fonts = prefix.appending(path: "drive_c/windows/Fonts")
+        KoreanFonts.linkFiles(prefix: prefix)
+        #expect(!fm.fileExists(atPath: prefix.path))
+        try fm.createDirectory(at: fonts, withIntermediateDirectories: true)
+        try Data("mine".utf8).write(to: fonts.appending(path: "Arial.TTF"))
+        KoreanFonts.linkFiles(prefix: prefix)
+        KoreanFonts.linkFiles(prefix: prefix)
+        try Isolation.disconnect(prefix: prefix)
+        #expect(try fm.contentsOfDirectory(atPath: fonts.path).sorted() == ["ARIALUNI.TTF", "Arial.TTF"])
+        #expect(try String(contentsOf: fonts.appending(path: "Arial.TTF"), encoding: .utf8) == "mine")
+        #expect(fm.fileExists(atPath: fonts.path + "/ARIALUNI.TTF"))
+    }
+}
+
 @Test func 윈도우_프로그램에_맥_환경_변수를_넘기지_않는다() throws {
     try withWorkspace { ws in
         try installFakeEngine(ws)

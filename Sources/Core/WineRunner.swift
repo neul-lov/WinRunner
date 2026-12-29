@@ -56,6 +56,7 @@ public struct WineRunner: Sendable {
             try Isolation.disconnect(prefix: bottle.prefix)
         }
         SteamScreen.keepFixed(self)
+        KoreanFonts.linkFiles(prefix: bottle.prefix)
         try addGraphicsFiles()
         guard !isActive() else { return }
         // Wine은 켜질 때마다 맥 이름(예: macbook.local)에서 도메인 'local'을 가져와 'wpad.local'이라는 프록시 서버를 찾는다.

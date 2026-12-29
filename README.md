@@ -129,6 +129,8 @@ Command+Tab(`CommandTab.swift`): 윈도우 모드 동안 맥 것을 비공개 �
   `engine/wow64cpu-rosetta.patch`를 넣으면 설치가 11~14초에 정상으로 끝난다. 보안 프로그램과 게임 파일은 고치지 않았다.
 - 유니티 게임의 영상(블루 아카이브의 로고와 첫 화면): `engine/mfreadwrite-shared.patch`가 없으면 DXMT에서 까맣다. `engine/msvproc-chroma.patch`가 없으면
   너비가 8의 배수가 아닌 영상(2340x1080)의 색이 비스듬히 번진다. 원본과의 차이(PSNR)가 18 → 37dB로 줄었다. 64비트 게임에만 넣었다.
+- 유니티 게임의 글자(블루 아카이브의 약관 창): 유니티는 `C:\Windows\Fonts`의 파일을 직접 찾는데 Wine은 그 폴더를 비워 두어 글자가 아예 나오지 않는다.
+  실행하기 전에 맥에 있는 Arial과 Arial Unicode MS를 그 폴더에 연결한다(`KoreanFonts.linkFiles`). 글꼴 파일은 복사하지 않는다.
 - DXMT의 셰이더 캐시는 맥의 사용자 캐시 폴더(`getconf DARWIN_USER_CACHE_DIR`)의 `dxmt/<exe>`에 저장된다. 격리(sandbox) 안에서도 된다.
 
 ## 라이선스 규칙

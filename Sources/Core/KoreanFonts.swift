@@ -16,4 +16,17 @@ enum KoreanFonts {
 
         """.replacingOccurrences(of: "\n", with: "\r\n")
     }
+
+    /// 유니티 게임은 Wine이 아는 글꼴을 쓰지 않고 C:\\Windows\\Fonts의 파일을 직접 찾는다. 비어 있으면 글자가 아예 나오지 않는다(블루 아카이브 약관 창).
+    /// 유니티가 기본으로 찾는 Arial과, 한글이 든 Arial Unicode MS를 맥에 있는 파일로 연결한다. 같은 이름이 이미 있으면 건드리지 않는다.
+    static func linkFiles(prefix: URL, from source: String = "/System/Library/Fonts/Supplemental/") {
+        let fm = FileManager.default
+        let folder = prefix.appending(path: "drive_c/windows/Fonts")
+        guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else { return }
+        let existing = Set(names.map { $0.lowercased() })
+        for (name, file) in [("arial.ttf", "Arial.ttf"), ("ARIALUNI.TTF", "Arial Unicode.ttf")]
+        where !existing.contains(name.lowercased()) && fm.fileExists(atPath: source + file) {
+            try? fm.createSymbolicLink(atPath: folder.appending(path: name).path, withDestinationPath: source + file)
+        }
+    }
 }
