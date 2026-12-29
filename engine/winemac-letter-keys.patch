@@ -1,0 +1,20 @@
+한글 입력 상태에서 A~Z 키를 글자로 물으면(MapVirtualKey, MAPVK_VK_TO_CHAR) 'ㅈ' 같은 자모를 돌려주던 것을 윈도우처럼 영문 대문자로 돌려준다.
+언리얼 게임은 이 값으로 어느 키인지 찾아서, 한글 상태면 WASD가 먹지 않았다. 글자를 입력하는 길(ToUnicodeEx, 한글 조합)은 그대로다.
+
+--- a/dlls/winemac.drv/keyboard.c
++++ b/dlls/winemac.drv/keyboard.c
+@@ -1369,6 +1369,14 @@
+             UInt32 deadKeyState;
+             UniCharCount len;
+             BOOL deadKey = FALSE;
++
++            /* Windows gives the Latin letter for these on every layout.  A Hangul
++               layout would give a jamo, which games cannot match to a key. */
++            if ('A' <= wCode && wCode <= 'Z')
++            {
++                ret = wCode;
++                break;
++            }
+ 
+             if ((VK_PRIOR <= wCode && wCode <= VK_HELP) ||
+                 (VK_F1 <= wCode && wCode <= VK_F24))
