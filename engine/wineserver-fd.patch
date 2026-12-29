@@ -1,0 +1,56 @@
+Subject: server: Get a file name with F_GETPATH instead of realpath, and end waits on time.
+Licence: LGPL-2.1-or-later, same as Wine. Written for WinRunner (2026-12-30).
+
+diff --git a/server/fd.c b/server/fd.c
+index 7384cf0..5786f4a 100644
+--- a/server/fd.c
++++ b/server/fd.c
+@@ -906,8 +906,15 @@ static int get_next_timeout( struct timespec *ts )
+ 
+     if (ts)
+     {
+-        ts->tv_sec = ret / TICKS_PER_SEC;
+-        ts->tv_nsec = (ret % TICKS_PER_SEC) * 100;
++        timeout_t wait = ret;
++
++#ifdef __APPLE__
++        /* the system ends a wait late by a quarter of its duration, up to 2 ms, so ask for less;
++         * when it ends too early the main loop simply waits again */
++        if (wait >= 500 && wait < TICKS_PER_SEC / 10) wait -= min( wait / 5, 20000 );
++#endif
++        ts->tv_sec = wait / TICKS_PER_SEC;
++        ts->tv_nsec = (wait % TICKS_PER_SEC) * 100;
+     }
+ 
+     /* convert to milliseconds, ceil to avoid spinning with 0 timeout */
+@@ -1891,6 +1898,21 @@ static int open_file_or_dir( const char *name, unsigned int access, int flags, m
+     return fd;
+ }
+ 
++
++/* get the canonical path of a file that has just been opened under the given name */
++static char *get_opened_file_path( int unix_fd, const struct stat *st, const char *name )
++{
++#ifdef F_GETPATH
++    char buffer[MAXPATHLEN];
++
++    /* The kernel knows the path of the open file, which is much faster than resolving every component again.
++     * A file with several hard links could be reported under another name, though. */
++    if ((S_ISDIR( st->st_mode ) || st->st_nlink == 1) && fcntl( unix_fd, F_GETPATH, buffer ) != -1)
++        return strdup( buffer );
++#endif
++    return realpath( name, NULL );
++}
++
+ /* open() wrapper that returns a struct fd with no fd user set */
+ struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_name,
+                     mode_t *mode, unsigned int access, unsigned int sharing,
+@@ -2002,7 +2024,7 @@ struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_nam
+ 
+         if ((path = dup_fd_name( root, name )))
+         {
+-            fd->unix_name = realpath( path, NULL );
++            fd->unix_name = get_opened_file_path( fd->unix_fd, &st, path );
+             free( path );
+         }
+ 

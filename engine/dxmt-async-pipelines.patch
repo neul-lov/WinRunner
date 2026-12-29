@@ -1,0 +1,161 @@
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index d2ef5d4..57d4dd9 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -1,3 +1,4 @@
++#include "config/config.hpp"
+ /*
+  * This file is included by d3d11_context_{imm|def}.cpp
+  * and should be not used as a compilation unit
+@@ -623,6 +624,37 @@ class MTLD3D11ContextExt;
+ 
+ enum class DrawCallStatus { Invalid, Ordinary, Tessellation, Geometry };
+ 
++/* d3d11.asyncPipelines: leave an ordinary draw out while its pipeline is still compiling instead of stopping the
++ * frame until it is ready. The object appears a few frames later the first time it is ever seen. */
++inline bool AsyncPipelines() {
++  static const bool on = Config::getInstance().getOption<bool>("d3d11.asyncPipelines", false);
++  return on;
++}
++
++inline void SetGraphicsPipeline(ArgumentEncodingContext &enc, MTLCompiledGraphicsPipeline *pso) {
++  auto encoder = enc.currentRenderEncoder();
++  encoder->pending_pso = nullptr;
++  MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
++  pso->GetPipeline(&GraphicsPipeline); // may block
++  if (!GraphicsPipeline.PipelineState)
++    return;
++  auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
++  cmd.type = WMTRenderCommandSetPSO;
++  cmd.pso = GraphicsPipeline.PipelineState;
++  encoder->last_pso = GraphicsPipeline.PipelineState;
++}
++
++/* False if the draw has to be left out. An occlusion query counts pixels, so inside one the draw waits. */
++inline bool PipelineReadyForDraw(ArgumentEncodingContext &enc) {
++  auto pso = static_cast<MTLCompiledGraphicsPipeline *>(enc.currentRenderEncoder()->pending_pso);
++  if (likely(!pso))
++    return true;
++  if (!pso->GetIsDone() && !enc.hasActiveVisibilityQuery())
++    return false;
++  SetGraphicsPipeline(enc, pso);
++  return true;
++}
++
+ template <typename ContextInternalState> class MTLD3D11DeviceContextImplBase : public MTLD3D11DeviceContextBase {
+   template<typename ContextInternalState_>
+   friend class MTLD3D11ContextExt;
+@@ -1311,6 +1343,8 @@ public:
+       return TessellationDraw(ControlPointCount, VertexCount, 1, StartVertexLocation, 0);
+     }
+     EmitOP([Primitive, StartVertexLocation, VertexCount](ArgumentEncodingContext& enc) {
++      if (!PipelineReadyForDraw(enc))
++        return;
+       enc.bumpVisibilityResultOffset();
+       enc.resolveRenderPassBarrier();
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_draw>();
+@@ -1349,6 +1383,8 @@ public:
+         state_.InputAssembler.IndexBufferOffset +
+         StartIndexLocation * (state_.InputAssembler.IndexBufferFormat == DXGI_FORMAT_R32_UINT ? 4 : 2);
+     EmitOP([IndexType, IndexBufferOffset, Primitive, IndexCount, BaseVertexLocation](ArgumentEncodingContext &enc) {
++      if (!PipelineReadyForDraw(enc))
++        return;
+       enc.bumpVisibilityResultOffset();
+       auto [index_buffer, index_sub_offset] = enc.currentIndexBuffer();
+       enc.resolveRenderPassBarrier();
+@@ -1390,6 +1426,8 @@ public:
+     }
+     EmitOP([Primitive, StartVertexLocation, VertexCountPerInstance, InstanceCount,
+           StartInstanceLocation](ArgumentEncodingContext &enc) {
++      if (!PipelineReadyForDraw(enc))
++        return;
+       enc.bumpVisibilityResultOffset();
+       enc.resolveRenderPassBarrier();
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_draw>();
+@@ -1437,6 +1475,8 @@ public:
+         StartIndexLocation * (state_.InputAssembler.IndexBufferFormat == DXGI_FORMAT_R32_UINT ? 4 : 2);
+     EmitOP([IndexType, IndexBufferOffset, Primitive, InstanceCount, BaseVertexLocation, StartInstanceLocation,
+           IndexCountPerInstance](ArgumentEncodingContext &enc) {
++      if (!PipelineReadyForDraw(enc))
++        return;
+       enc.bumpVisibilityResultOffset();
+       auto [index_buffer, index_sub_offset] = enc.currentIndexBuffer();
+       enc.resolveRenderPassBarrier();
+@@ -1634,6 +1674,8 @@ public:
+         auto [buffer, buffer_offset] = enc.access<PipelineStage::Vertex>(
+             ArgBuffer, AlignedByteOffsetForArgs, sizeof(DXMT_DRAW_INDEXED_ARGUMENTS), ResourceAccess::Read
+         );
++        if (!PipelineReadyForDraw(enc))
++          return;
+         enc.bumpVisibilityResultOffset();
+         auto [index_buffer, index_sub_offset] = enc.currentIndexBuffer();
+         enc.resolveRenderPassBarrier();
+@@ -1672,6 +1714,8 @@ public:
+         auto [buffer, buffer_offset] = enc.access<PipelineStage::Vertex>(
+             ArgBuffer, AlignedByteOffsetForArgs, sizeof(DXMT_DRAW_ARGUMENTS), ResourceAccess::Read
+         );
++        if (!PipelineReadyForDraw(enc))
++          return;
+         enc.bumpVisibilityResultOffset();
+         enc.resolveRenderPassBarrier();
+         auto &cmd = enc.encodeRenderCommand<wmtcmd_render_draw_indirect>();
+@@ -4488,7 +4532,7 @@ public:
+         dsv_info.PixelFormat = state_.OutputMerger.DSV->pixelFormat();
+         dsv_info.ReadOnlyFlags =  state_.OutputMerger.DSV->readonlyFlags();
+       } else if (effective_render_target == 0) {
+-        if (!state_.OutputMerger.UAVs.any_bound()) {
++        if (state_.OutputMerger.MinUAVBinding >= D3D11_1_UAV_SLOT_COUNT) {
+           DEBUG("No rendering attachment or uav is bounded");
+           return false;
+         }
+@@ -4830,15 +4874,20 @@ public:
+     InitializeGraphicsPipelineDesc<IndexedDraw>(pipelineDesc);
+ 
+     device->CreateGraphicsPipeline(&pipelineDesc, &pipeline);
+-    EmitST([pso = std::move(pipeline)](ArgumentEncodingContext& enc) {
+-      MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
+-      pso->GetPipeline(&GraphicsPipeline); // may block
+-      if (!GraphicsPipeline.PipelineState)
++    /* Only draws whose absence for a few frames is harmless: they shade a colour target with depth testing and write
++     * nowhere else. Depth-only passes wait, since games keep shadow maps and would keep the hole too. */
++    bool has_color = false;
++    for (unsigned i = 0; i < pipelineDesc.NumColorAttachments; i++)
++      has_color |= pipelineDesc.ColorAttachmentFormats[i] != WMTPixelFormatInvalid;
++    bool may_skip = AsyncPipelines() && has_color && pipelineDesc.PixelShader && !pipelineDesc.SOLayout &&
++                    pipelineDesc.DepthStencilFormat != WMTPixelFormatInvalid &&
++                    state_.OutputMerger.MinUAVBinding >= D3D11_1_UAV_SLOT_COUNT;
++    EmitST([pso = std::move(pipeline), may_skip](ArgumentEncodingContext& enc) {
++      if (may_skip && !pso->GetIsDone()) {
++        enc.currentRenderEncoder()->pending_pso = pso;
+         return;
+-      auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+-      cmd.type = WMTRenderCommandSetPSO;
+-      cmd.pso = GraphicsPipeline.PipelineState;
+-      enc.currentRenderEncoder()->last_pso = GraphicsPipeline.PipelineState;
++      }
++      SetGraphicsPipeline(enc, pso);
+     });
+ 
+     cmdbuf_state = CommandBufferState::RenderPipelineReady;
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index eabe872..d48fed7 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -210,6 +210,8 @@ struct RenderEncoderData : EncoderData {
+   bool use_emulated_so = 0;
+   TileBarrierPSOKey tile_barrier_pso_key = {};
+   WMT::RenderPipelineState last_pso = {};
++  /* pipeline of the current draws that is still compiling (MTLCompiledGraphicsPipeline), or null */
++  void *pending_pso = nullptr;
+ };
+ 
+ struct ComputeEncoderData : EncoderData {
+@@ -781,6 +783,8 @@ public:
+   $$setEncodingContext(uint64_t seq_id, uint64_t frame_id);
+ 
+   void bumpVisibilityResultOffset();
++
++  bool hasActiveVisibilityQuery() const { return active_visibility_query_count_ != 0; }
+   void beginVisibilityResultQuery(Rc<VisibilityResultQuery> &&query);
+   void endVisibilityResultQuery(Rc<VisibilityResultQuery> &&query);
+   void

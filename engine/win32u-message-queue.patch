@@ -1,0 +1,40 @@
+Subject: win32u: Keep the queue masks in loops that peek without waiting.
+Licence: LGPL-2.1-or-later, same as Wine. Written for WinRunner (2026-12-30).
+
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index b6abebb..32ae8b7 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2934,9 +2934,9 @@ static BOOL check_queue_bits( UINT wake_mask, UINT changed_mask, UINT signal_bit
+     while ((status = get_shared_queue( &lock, &queue_shm )) == STATUS_PENDING)
+     {
+         if (internal) skip = !(queue_shm->internal_bits & QS_HARDWARE);
+-        /* if the masks need an update */
+-        else if (queue_shm->wake_mask != wake_mask) skip = FALSE;
+-        else if (queue_shm->changed_mask != changed_mask) skip = FALSE;
++        /* if the masks need an update, leftover ones don't matter to a thread that isn't waiting */
++        else if ((wake_mask || changed_mask) && queue_shm->wake_mask != wake_mask) skip = FALSE;
++        else if ((wake_mask || changed_mask) && queue_shm->changed_mask != changed_mask) skip = FALSE;
+         /* or if some bits need to be cleared, or queue is signaled */
+         else if (queue_shm->wake_bits & signal_bits) skip = FALSE;
+         else if (queue_shm->changed_bits & clear_bits) skip = FALSE;
+@@ -3325,7 +3325,10 @@ static BOOL check_queue_masks( UINT wake_mask, UINT changed_mask )
+ 
+     while ((status = get_shared_queue( &lock, &queue_shm )) == STATUS_PENDING)
+     {
+-        if (queue_shm->wake_mask != wake_mask || queue_shm->changed_mask != changed_mask) skip = FALSE;
++        /* Without masks the thread isn't going to wait, so the ones of its last wait can stay. A loop of PeekMessage
++         * and MsgWaitForMultipleObjects would otherwise change them back and forth with two requests every time. */
++        if ((wake_mask || changed_mask) &&
++            (queue_shm->wake_mask != wake_mask || queue_shm->changed_mask != changed_mask)) skip = FALSE;
+         else skip = get_tick_count() - (UINT64)queue_shm->access_time / 10000 < 3000; /* avoid hung queue */
+     }
+ 
+@@ -3373,6 +3376,7 @@ static BOOL process_driver_events( UINT events_mask, UINT wake_mask, UINT change
+         peek_message( &msg, &filter );
+     }
+ 
++    if (!wake_mask && !changed_mask) return FALSE;
+     return is_queue_signaled();
+ }
+ 

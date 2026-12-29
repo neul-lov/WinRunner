@@ -1,0 +1,52 @@
+리듬게임처럼 소리 지연이 중요한 게임만, 윈도우 소리의 기본 주기를 짧게 할 수 있게 한다. 값이 없는 게임은 전과 같다.
+레지스트리: HKCU\Software\Wine\AppDefaults\<게임.exe>\Audio 의 SharedPeriod(DWORD, 100ns 단위). 53333이면 5.33ms.
+
+--- a/dlls/mmdevapi/client.c
++++ b/dlls/mmdevapi/client.c
+@@ -89,6 +89,33 @@
+     return CONTAINING_RECORD(iface, struct audio_client, IAudioStreamVolume_iface);
+ }
+ 
++/* Rhythm games play a sound for each key, so every buffered millisecond is heard as lag.  One program can ask
++ * for a shorter shared period with HKCU\\Software\\Wine\\AppDefaults\\<exe>\\Audio, REG_DWORD "SharedPeriod",
++ * in units of 100 ns.  Without the value nothing changes. */
++static BOOL WINAPI read_app_period(INIT_ONCE *once, void *param, void **context)
++{
++    WCHAR path[MAX_PATH], key[MAX_PATH + 64], *name;
++    DWORD value, size = sizeof(value), len = GetModuleFileNameW(NULL, path, ARRAY_SIZE(path));
++
++    if (!len || len == ARRAY_SIZE(path)) return TRUE;
++    name = wcsrchr(path, '\\');
++    name = name ? name + 1 : path;
++    swprintf(key, ARRAY_SIZE(key), L"Software\\Wine\\AppDefaults\\%s\\Audio", name);
++    if (!RegGetValueW(HKEY_CURRENT_USER, key, L"SharedPeriod", RRF_RT_REG_DWORD, NULL, &value, &size) &&
++        value >= 20000 && value <= 100000)
++        *(REFERENCE_TIME *)param = value;
++    return TRUE;
++}
++
++static REFERENCE_TIME get_app_period(void)
++{
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++    static REFERENCE_TIME period;
++
++    InitOnceExecuteOnce(&once, read_app_period, &period, NULL);
++    return period;
++}
++
+ static HRESULT get_periods(struct audio_client *client,
+                            REFERENCE_TIME *def_period, REFERENCE_TIME *min_period)
+ {
+@@ -102,7 +129,11 @@
+ 
+     wine_unix_call(get_device_period, &params);
+ 
+-    if (def_period) *def_period = max(*def_period, min_def_period);
++    if (def_period)
++    {
++        REFERENCE_TIME app_period = client->dataflow == eRender ? get_app_period() : 0;
++        *def_period = app_period ? app_period : max(*def_period, min_def_period);
++    }
+ 
+     return params.result;
+ }

@@ -62,6 +62,12 @@ patch -d "$work/wine-11.23" -p1 < "$app/engine/winhttp-local-wpad.patch"
 for fix in winemac-remote-layer kernelbase-korean-era wineserver-empty-relocs ntdll-writecopy ntdll-font-paths; do
   patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
 done
+# 레지스트리 저장 때 멈추지 않게, 소리 지연을 게임별로 줄일 수 있게, 파일과 기다림과 시작을 빠르게,
+# 화면 크기를 바꾸는 게임이 비율대로 가운데에 나오게 한다. 순서를 지켜야 한다.
+for fix in wineserver-background-save mmdevapi-app-period ntdll-fast-clock ntdll-files wineserver-fd ntdll-waits \
+  win32u-message-queue win32u-start-time win32u-emulate-modes winemac-scaled-raw-mouse; do
+  patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
+done
 mkdir -p "$work/inotify/sys"
 cp "$downloads/libinotify-20240724.h" "$work/inotify/sys/inotify.h"
 ln -s "$base/Wine Devel.app/Contents/Resources/wine/lib/libinotify.0.dylib" "$work/inotify/libinotify.dylib"
@@ -75,13 +81,21 @@ arch -x86_64 ../wine-11.23/configure --build=x86_64-apple-darwin --enable-archs=
   --without-freetype --without-x --without-gstreamer --enable-winegstreamer --without-gnutls --without-sdl \
   CC="/usr/bin/clang -arch x86_64" OBJC="/usr/bin/clang -arch x86_64" \
   INOTIFY_CFLAGS="-I$work/inotify" INOTIFY_LIBS="-L$work/inotify -linotify" ac_cv_func_pipe2=no > configure.log 2>&1
+# win32u.so는 글꼴(FreeType)과 Vulkan 설정이 있어야 한다. 빠지면 글자가 하나도 안 나온다. Homebrew의 freetype 머리 파일이 필요하다.
+sed -i '' -e 's|/\* #undef HAVE_FT2BUILD_H \*/|#define HAVE_FT2BUILD_H 1|' \
+  -e 's|/\* #undef SONAME_LIBFREETYPE \*/|#define SONAME_LIBFREETYPE "libfreetype.6.dylib"|' \
+  -e 's|/\* #undef SONAME_LIBVULKAN \*/|#define SONAME_LIBVULKAN "libvulkan.1.dylib"|' include/config.h
+export C_INCLUDE_PATH="$brew/opt/freetype/include/freetype2"
 arch -x86_64 /usr/bin/make -j8 dlls/winemac.drv/winemac.so dlls/winecoreaudio.drv/winecoreaudio.so programs/notepad/x86_64-windows/notepad.exe \
+  dlls/win32u/win32u.so dlls/ntdll/x86_64-windows/ntdll.dll dlls/ntdll/i386-windows/ntdll.dll \
+  dlls/mmdevapi/x86_64-windows/mmdevapi.dll \
   dlls/ntdll/ntdll.so server/wineserver dlls/wow64cpu/x86_64-windows/wow64cpu.dll \
   dlls/mfreadwrite/x86_64-windows/mfreadwrite.dll dlls/msvproc/x86_64-windows/msvproc.dll \
   dlls/winegstreamer/x86_64-windows/winegstreamer.dll \
   dlls/rtworkq/x86_64-windows/rtworkq.dll dlls/rtworkq/i386-windows/rtworkq.dll \
   dlls/kernelbase/x86_64-windows/kernelbase.dll dlls/kernelbase/i386-windows/kernelbase.dll \
   dlls/winhttp/x86_64-windows/winhttp.dll dlls/winhttp/i386-windows/winhttp.dll > make.log 2>&1
+strings - dlls/win32u/win32u.so | grep -q libfreetype.6 || { echo "win32u.so에 글꼴 설정이 빠졌습니다." >&2; exit 1; }
 
 stop_if_running # 만드는 몇 분 사이에 켰을 수도 있다.
 
@@ -105,7 +119,8 @@ cp "$work"/dxmt/x86_64-windows/*.dll "$lib/x86_64-windows/"
 cp "$work"/dxmt/i386-windows/*.dll "$lib/i386-windows/"
 wine="$new/Wine Devel.app/Contents/Resources/wine"
 # Rosetta에서 다른 스레드가 멈춰 세운 순간 스레드가 끝없이 도는 오류도 고쳤다(스팀이 코어 하나를 계속 쓰던 것). 시험은 engine/tests/suspend-spin.c.
-cp dlls/ntdll/ntdll.so "$lib/x86_64-unix/"
+cp dlls/ntdll/ntdll.so dlls/win32u/win32u.so "$lib/x86_64-unix/"
+cp dlls/mmdevapi/x86_64-windows/mmdevapi.dll "$lib/x86_64-windows/"
 # Rosetta에서 32비트 프로그램이 64비트 코드로 넘어갈 때 잘못된 모드로 이어져 무한 반복하는 오류를 막는다.
 cp dlls/wow64cpu/x86_64-windows/wow64cpu.dll "$lib/x86_64-windows/"
 # Unity 게임의 영상이 까맣게 나오거나 색이 번지지 않게 한다. 64비트 게임에만 적용된다.
@@ -116,13 +131,14 @@ cp dlls/winegstreamer/x86_64-windows/winegstreamer.dll "$lib/x86_64-windows/"
 for arch in x86_64 i386; do
   cp dlls/rtworkq/$arch-windows/rtworkq.dll dlls/winhttp/$arch-windows/winhttp.dll "$lib/$arch-windows/"
   # 한국어 윈도우에서 Inno Setup 7으로 만든 설치 프로그램이 켜지자마자 죽지 않게 한다.
-  cp dlls/kernelbase/$arch-windows/kernelbase.dll "$lib/$arch-windows/"
+  cp dlls/kernelbase/$arch-windows/kernelbase.dll dlls/ntdll/$arch-windows/ntdll.dll "$lib/$arch-windows/"
 done
 cp server/wineserver "$wine/bin/"
 # 공식 빌드처럼 엔진에 든 라이브러리를 찾게 한다.
 install_name_tool -add_rpath @loader_path/../../ "$lib/x86_64-unix/ntdll.so"
+install_name_tool -add_rpath @loader_path/../../ "$lib/x86_64-unix/win32u.so"
 install_name_tool -change libinotify.dylib @rpath/libinotify.0.dylib -add_rpath @loader_path/../lib "$wine/bin/wineserver"
-codesign -f -s - "$lib/x86_64-unix/ntdll.so" "$wine/bin/wineserver"
+codesign -f -s - "$lib/x86_64-unix/ntdll.so" "$lib/x86_64-unix/win32u.so" "$wine/bin/wineserver"
 "$wine/bin/wineserver" --version
 
 # DXMT_*: 레티나 화면에서 게임이 반쪽 해상도를 거칠게 늘린 모래알처럼 보이지 않게 MetalFX로 2배 키운다. 스팀 창은 빼 둔다.

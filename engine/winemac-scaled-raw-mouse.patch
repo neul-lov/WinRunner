@@ -1,0 +1,270 @@
+winemac: 키운 화면을 고르게 그리고(정수 배가 아니면 선형), GDI 그림을 검은 띠만큼 옮긴다. RawMouse=Y면 원시 입력에 맥의 가속 전 값을 준다(기본은 꺼짐).
+win32u-emulate-modes.patch와 함께 쓴다. letter-keys와 previews 패치 다음에 적용한다.
+
+--- a/dlls/winemac.drv/cocoa_app.h
++++ b/dlls/winemac.drv/cocoa_app.h
+@@ -82,6 +82,7 @@
+     WineWindow* mouseCaptureWindow;
+     BOOL forceNextMouseMoveAbsolute;
+     double mouseMoveDeltaX, mouseMoveDeltaY;
++    double rawDeltaX, rawDeltaY;
+     NSUInteger unmatchedMouseDowns;
+ 
+     NSTimeInterval lastScrollTime;
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -1480,14 +1480,52 @@
+             CGPoint point = CGEventGetLocation([anEvent CGEvent]);
+             macdrv_event* event;
+             BOOL absolute;
++            int rawX = 0, rawY = 0;
++
++            if (raw_mouse_input)
++            {
++                double x = 0, y = 0;
+ 
++                if (@available(macOS 10.15.1, *))
++                {
++                    x = CGEventGetDoubleValueField([anEvent CGEvent], kCGEventUnacceleratedPointerMovementX);
++                    y = CGEventGetDoubleValueField([anEvent CGEvent], kCGEventUnacceleratedPointerMovementY);
++                }
++                /* events made by programs have no such values */
++                if (!x && !y)
++                {
++                    x = [anEvent deltaX];
++                    y = [anEvent deltaY];
++                }
++                rawDeltaX += x;
++                rawDeltaY += y;
++                rawX = rawDeltaX;
++                rawY = rawDeltaY;
++                rawDeltaX -= rawX;
++                rawDeltaY -= rawY;
++            }
++
+             // If we recently warped the cursor (other than in our cursor-clipping
+             // event tap), discard mouse move events until we see an event which is
+             // later than that time.
+             if (lastSetCursorPositionTime)
+             {
+                 if ([anEvent timestamp] <= lastSetCursorPositionTime)
++                {
++                    /* the position is out of date, but the mouse did move: games that center the cursor all the time need this */
++                    if (rawX || rawY)
++                    {
++                        event = macdrv_create_event(MOUSE_MOVED_RELATIVE, targetWindow);
++                        event->mouse_moved.x = event->mouse_moved.y = 0;
++                        event->mouse_moved.raw_x = rawX;
++                        event->mouse_moved.raw_y = rawY;
++                        event->mouse_moved.time_ms = [self ticksForEventTime:[anEvent timestamp]];
++                        event->mouse_moved.drag = drag;
++                        [targetWindow.queue postEvent:event];
++                        macdrv_release_event(event);
++                    }
+                     return;
++                }
+ 
+                 lastSetCursorPositionTime = 0;
+                 forceNextMouseMoveAbsolute = TRUE;
+@@ -1576,7 +1614,10 @@
+                 mouseMoveDeltaY -= event->mouse_moved.y / scale;
+             }
+ 
+-            if (event->type == MOUSE_MOVED_ABSOLUTE || event->mouse_moved.x || event->mouse_moved.y)
++            event->mouse_moved.raw_x = rawX;
++            event->mouse_moved.raw_y = rawY;
++
++            if (event->type == MOUSE_MOVED_ABSOLUTE || event->mouse_moved.x || event->mouse_moved.y || rawX || rawY)
+             {
+                 event->mouse_moved.time_ms = [self ticksForEventTime:[anEvent timestamp]];
+                 event->mouse_moved.drag = drag;
+--- a/dlls/winemac.drv/cocoa_event.m
++++ b/dlls/winemac.drv/cocoa_event.m
+@@ -230,6 +230,8 @@
+                 lastEvent->event->mouse_moved.y = event->event->mouse_moved.y;
+             }
+ 
++            lastEvent->event->mouse_moved.raw_x += event->event->mouse_moved.raw_x;
++            lastEvent->event->mouse_moved.raw_y += event->event->mouse_moved.raw_y;
+             lastEvent->event->mouse_moved.time_ms = event->event->mouse_moved.time_ms;
+         }
+         else
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -247,6 +247,7 @@
+ @interface WineContentView : WineBaseView <NSTextInput, NSViewLayerContentScaleDelegate>
+ {
+     CGRect surfaceRect;
++    CGPoint surfaceOffset;
+     IOSurface* _ioSurface;
+     BOOL _hasShape;
+ 
+@@ -415,6 +416,14 @@
+ 
+         layer.position = surfaceRect.origin;
+         layer.contents = _ioSurface;
++        /* The surface starts at the window, but a full screen window of another shape than the screen has bars before that.
++         * Moving the layer would move the views in it too, so only the picture is moved. */
++        if (_ioSurface && (surfaceOffset.x || surfaceOffset.y))
++        {
++            CGFloat scale = retina_on ? 2.0 : 1.0;
++            layer.contentsRect = CGRectMake(-surfaceOffset.x * scale / _ioSurface.width, -surfaceOffset.y * scale / _ioSurface.height, 1, 1);
++        }
++        else layer.contentsRect = CGRectMake(0, 0, 1, 1);
+         [window windowDidDrawContent];
+ 
+         // If the window may be transparent, then we have to invalidate the
+@@ -432,6 +441,13 @@
+         surfaceRect = rect;
+     }
+ 
++    - (void) setSurfaceOffset:(CGPoint)offset
++    {
++        if (CGPointEqualToPoint(surfaceOffset, offset)) return;
++        surfaceOffset = offset;
++        [self setNeedsDisplay:YES];
++    }
++
+     - (void) setIOSurface:(IOSurface*)surface
+     {
+         [surface retain];
+@@ -829,6 +845,35 @@
+ 
+ @implementation WineMetalLayer
+ 
++/* Frames that fill whole pixels of the screen stay sharp. Any other size, such as 1280x720 over the width of a MacBook, gets
++ * rows of uneven height with the nearest filter, which looks like torn edges when the picture moves. */
++- (void) updateFilter
++{
++    NSView *view = [self.delegate isKindOfClass:[NSView class]] ? (NSView *)self.delegate : nil;
++    CGFloat scale = view.window ? view.window.backingScaleFactor : self.contentsScale;
++    CGSize frame = self.drawableSize, size = self.bounds.size;
++    double x, y;
++    NSString *filter;
++
++    if (frame.width < 1 || frame.height < 1 || size.width < 1 || size.height < 1) return;
++    x = size.width * scale / frame.width;
++    y = size.height * scale / frame.height;
++    filter = fabs(x - round(x)) < 0.002 && fabs(y - round(y)) < 0.002 ? kCAFilterNearest : kCAFilterLinear;
++    if (![self.magnificationFilter isEqualToString:filter]) self.magnificationFilter = filter;
++}
++
++- (void) setDrawableSize:(CGSize)size
++{
++    [super setDrawableSize:size];
++    [self updateFilter];
++}
++
++- (void) setBounds:(CGRect)bounds
++{
++    [super setBounds:bounds];
++    [self updateFilter];
++}
++
+ - (id<CAMetalDrawable>) nextDrawable
+ {
+     if (present) present(client);
+@@ -2670,6 +2715,8 @@
+             self.contentViewMaskLayer = nil;
+         }
+ 
++        [self.contentView setSurfaceOffset:CGRectIsEmpty(rect) ? CGPointZero : rect.origin];
++
+         if (CGRectIsEmpty(rect))
+             return;
+ 
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -113,6 +113,7 @@
+ extern bool use_confinement_cursor_clipping;
+ extern bool cursor_clipping_locks_windows;
+ extern bool use_precise_scrolling;
++extern bool raw_mouse_input;
+ extern int gl_surface_mode;
+ extern CFDictionaryRef localized_strings;
+ extern bool retina_enabled;  /* Whether Retina mode is enabled via registry setting. */
+@@ -331,6 +332,8 @@
+             int             x;
+             int             y;
+             bool            drag;
++            int             raw_x;      /* what the mouse itself reported, before the acceleration of macOS */
++            int             raw_y;
+             unsigned long   time_ms;
+         }                                           mouse_moved;
+         struct {
+--- a/dlls/winemac.drv/macdrv_main.c
++++ b/dlls/winemac.drv/macdrv_main.c
+@@ -50,6 +50,7 @@
+ bool use_confinement_cursor_clipping = true;
+ bool cursor_clipping_locks_windows = true;
+ bool use_precise_scrolling = true;
++bool raw_mouse_input = false;
+ int gl_surface_mode = GL_SURFACE_IN_FRONT_OPAQUE;
+ bool retina_enabled = false;
+ bool enable_app_nap = false;
+@@ -346,6 +347,10 @@
+     if (!get_config_key(hkey, appkey, "UsePreciseScrolling", buffer, sizeof(buffer)))
+         use_precise_scrolling = IS_OPTION_TRUE(buffer[0]);
+ 
++    /* Windows gives raw input without pointer acceleration. This changes how fast games that use it turn. */
++    if (!get_config_key(hkey, appkey, "RawMouse", buffer, sizeof(buffer)))
++        raw_mouse_input = IS_OPTION_TRUE(buffer[0]);
++
+     if (!get_config_key(hkey, appkey, "OpenGLSurfaceMode", buffer, sizeof(buffer)))
+     {
+         static const WCHAR transparentW[] = {'t','r','a','n','s','p','a','r','e','n','t',0};
+--- a/dlls/winemac.drv/mouse.c
++++ b/dlls/winemac.drv/mouse.c
+@@ -124,8 +124,9 @@
+  * Update the various window states on a mouse event.
+  */
+ static void send_mouse_input(HWND hwnd, WineWindow *cocoa_window, UINT flags, int x, int y,
+-                             DWORD mouse_data, BOOL drag, unsigned long time)
++                             DWORD mouse_data, BOOL drag, unsigned long time, int raw_x, int raw_y)
+ {
++    struct raw_mouse raw = {.count = 1, .data = {{raw_x, raw_y}}};
+     INPUT input;
+ 
+     input.type              = INPUT_MOUSE;
+@@ -136,7 +137,8 @@
+     input.mi.time           = time;
+     input.mi.dwExtraInfo    = 0;
+ 
+-    NtUserSendHardwareInput(hwnd, 0, &input, 0);
++    if (raw_mouse_input) NtUserSendHardwareInput(hwnd, SEND_HWMSG_RAWINPUT, &input, (LPARAM)&raw);
++    else NtUserSendHardwareInput(hwnd, 0, &input, 0);
+ }
+ 
+ 
+@@ -867,7 +869,7 @@
+ 
+     send_mouse_input(hwnd, event->window, flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE,
+                      event->mouse_button.x, event->mouse_button.y,
+-                     data, FALSE, event->mouse_button.time_ms);
++                     data, FALSE, event->mouse_button.time_ms, 0, 0);
+ }
+ 
+ 
+@@ -889,7 +891,7 @@
+         flags |= MOUSEEVENTF_ABSOLUTE;
+ 
+     send_mouse_input(hwnd, event->window, flags, event->mouse_moved.x, event->mouse_moved.y,
+-                     0, event->mouse_moved.drag, event->mouse_moved.time_ms);
++                     0, event->mouse_moved.drag, event->mouse_moved.time_ms, event->mouse_moved.raw_x, event->mouse_moved.raw_y);
+ }
+ 
+ 
+@@ -908,11 +910,11 @@
+     if (event->mouse_scroll.y_scroll)
+         send_mouse_input(hwnd, event->window, MOUSEEVENTF_WHEEL | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE,
+                          event->mouse_scroll.x, event->mouse_scroll.y,
+-                         event->mouse_scroll.y_scroll, FALSE, event->mouse_scroll.time_ms);
++                         event->mouse_scroll.y_scroll, FALSE, event->mouse_scroll.time_ms, 0, 0);
+     if (event->mouse_scroll.x_scroll)
+         send_mouse_input(hwnd, event->window, MOUSEEVENTF_HWHEEL | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE,
+                          event->mouse_scroll.x, event->mouse_scroll.y,
+-                         event->mouse_scroll.x_scroll, FALSE, event->mouse_scroll.time_ms);
++                         event->mouse_scroll.x_scroll, FALSE, event->mouse_scroll.time_ms, 0, 0);
+ }
+ 
+ 

@@ -1,0 +1,128 @@
+Subject: ntdll: Ask macOS fewer questions when opening and finding files.
+Licence: LGPL-2.1-or-later, same as Wine. Written for WinRunner (2026-12-30).
+
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index d99a9a1..4a60dd9 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -443,6 +443,24 @@ static BOOL xattr_exists( const char **path, int *filedes, const char *name )
+ #endif
+ 
+ 
++/* Check once whether the file has any of the attributes that Wine uses, before looking for each of them.
++ * Most files have none, though macOS adds its own ones to almost every file. */
++static BOOL file_has_wine_xattrs( const char *path, int fd )
++{
++#ifdef __APPLE__
++    char names[1024];
++    ssize_t i, ret = path ? listxattr( path, names, sizeof(names), 0 ) : flistxattr( fd, names, sizeof(names), 0 );
++
++    if (ret == -1) return TRUE;  /* let the normal path deal with it */
++    for (i = 0; i < ret; i += strlen( names + i ) + 1)
++        if (!strcmp( names + i, XATTR_REPARSE ) || !strcmp( names + i, SAMBA_XATTR_DOS_ATTRIB )) return TRUE;
++    return FALSE;
++#else
++    return TRUE;
++#endif
++}
++
++
+ static int xattr_get( const char *path, const char *name, void *value, size_t size )
+ {
+ #ifdef __APPLE__
+@@ -1385,6 +1403,8 @@ static int fd_get_file_info( HANDLE handle, int fd, unsigned int options,
+         }
+     }
+ 
++    if (!file_has_wine_xattrs( NULL, fd )) return ret;
++
+     attr_len = xattr_fget( fd, XATTR_REPARSE, buffer, sizeof(buffer) );
+     if (attr_len >= 0 && attr_len >= sizeof(ULONG))
+     {
+@@ -1502,6 +1522,12 @@ static int get_file_info( const char *path, struct stat *st, ULONG *attr, ULONG
+     }
+     *attr |= get_file_attributes( st );
+ 
++    if (!file_has_wine_xattrs( path, -1 ))
++    {
++        if (is_hidden_file( path )) *attr |= FILE_ATTRIBUTE_HIDDEN;
++        return ret;
++    }
++
+     attr_len = xattr_get( path, XATTR_REPARSE, buffer, sizeof(buffer) );
+     if (attr_len >= 0 && attr_len >= sizeof(ULONG))
+     {
+@@ -1892,6 +1918,35 @@ done:
+     if (num) CFRelease( num );
+     return space;
+ }
++
++/* Asking for the space that the system could make available takes about 10 ms, and some programs do it all the time.
++ * Remember for a few seconds how much that adds to the free space, which itself is always up to date. */
++static LONGLONG get_cached_free_bytes( int fd, dev_t dev, LONGLONG free_bytes )
++{
++    static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
++    static struct { BOOL valid; dev_t dev; ULONGLONG time; LONGLONG extra; } cache;
++    ULONGLONG now = clock_gettime_nsec_np( CLOCK_MONOTONIC_RAW );
++    LONGLONG ret;
++
++    mutex_lock( &mutex );
++    if (cache.valid && cache.dev == dev && now - cache.time < 5 * 1000000000ull)
++    {
++        ret = cache.extra == -1 ? -1 : free_bytes + cache.extra;
++        mutex_unlock( &mutex );
++        return ret;
++    }
++    mutex_unlock( &mutex );
++
++    ret = get_free_bytes_for_important_data( fd );
++
++    mutex_lock( &mutex );
++    cache.valid = TRUE;
++    cache.dev   = dev;
++    cache.time  = now;
++    cache.extra = ret == -1 ? -1 : max( ret - free_bytes, 0 );
++    mutex_unlock( &mutex );
++    return ret;
++}
+ #endif
+ 
+ static NTSTATUS get_full_size_info(int fd, FILE_FS_FULL_SIZE_INFORMATION *info) {
+@@ -1921,7 +1976,7 @@ static NTSTATUS get_full_size_info(int fd, FILE_FS_FULL_SIZE_INFORMATION *info)
+ #endif
+ 
+ #ifdef __APPLE__
+-    important_free_bytes = get_free_bytes_for_important_data( fd );
++    important_free_bytes = get_cached_free_bytes( fd, st.st_dev, (LONGLONG)bsize * stfs.f_bavail );
+     if (important_free_bytes != -1) stfs.f_bavail = stfs.f_bfree = important_free_bytes / bsize;
+ #endif
+ 
+@@ -3290,6 +3345,28 @@ static NTSTATUS lookup_unix_name( int root_fd, OBJECT_ATTRIBUTES *attr, UNICODE_
+             if (disposition == FILE_CREATE) return STATUS_OBJECT_NAME_COLLISION;
+             return STATUS_SUCCESS;
+         }
++
++        /* The file doesn't exist under that exact name. If its directory does, the loop below would find
++         * every component of it at the first try, so go straight to the last component. */
++        if (!is_unix && name_len)
++        {
++            /* a trailing backslash belongs to the last component */
++            int trailing = name[name_len - 1] == '\\';
++
++            for (ptr = name + name_len - trailing; ptr > name && ptr[-1] != '\\'; ptr--) ;
++            for (p = unix_name + pos + ret - trailing; p > unix_name + pos && *p != '/'; p--) ;
++            if (ptr > name && p > unix_name + pos)
++            {
++                *p = 0;
++                if (!fstatat( root_fd, unix_name, &st, 0 ))
++                {
++                    pos = p - unix_name;
++                    nt_pos += ptr - name;
++                    name_len -= ptr - name;
++                    name = ptr;
++                }
++            }
++        }
+     }
+ 
+     if (!name_len)  /* empty name -> drive root doesn't exist */

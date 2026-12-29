@@ -1,0 +1,289 @@
+Subject: win32u: Share the font list between programs, skip an unneeded OpenGL check, and use portable Vulkan drivers (MoltenVK).
+Licence: LGPL-2.1-or-later, same as Wine. Written for WinRunner (2026-12-30).
+
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+index 97936e9..d7f3f0b 100644
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -30,6 +30,7 @@
+ #include <string.h>
+ #include <assert.h>
+ #include <pthread.h>
++#include <sys/stat.h>
+ 
+ #include "ntstatus.h"
+ #include "winerror.h"
+@@ -1206,6 +1207,87 @@ static struct gdi_font_face *create_face( struct gdi_font_family *family, const
+     return NULL;
+ }
+ 
++/* Startup font list
++ *
++ * Finding the fonts of the system and reading their names takes most of the time of the user32 initialization, and
++ * every process would find the same ones. The first process records the faces that it adds, and keeps the list in the
++ * volatile cache key; the following ones add the same faces from there. The list lives as long as the wineserver,
++ * and isn't used once one of the font directories has changed.
++ */
++
++struct startup_fonts
++{
++    UINT size;            /* size of the whole list */
++    UINT version;
++    UINT dirs[4][4];      /* time and inode of the font directories */
++    char locale[64];      /* the names depend on the language */
++};
++
++struct startup_face       /* followed by the family, second, style, full and file names */
++{
++    UINT size;
++    UINT index;
++    FONTSIGNATURE fs;
++    UINT ntmflags;
++    UINT weight;
++    UINT version;
++    UINT flags;
++    UINT scalable;
++    struct bitmap_font_size bitmap_size;
++    UINT len[5];          /* name lengths including the terminating null, 0 when there is none */
++};
++
++static struct startup_fonts *recorded_fonts;  /* only used while loading the fonts */
++static UINT recorded_max;
++
++static void record_startup_face( const WCHAR *names[5], UINT index, const FONTSIGNATURE *fs, UINT ntmflags,
++                                 UINT weight, UINT version, UINT flags, const struct bitmap_font_size *size )
++{
++    struct startup_face *face;
++    UINT i, len, total = sizeof(*face);
++    WCHAR *ptr;
++
++    for (i = 0; i < 5; i++) if (names[i]) total += (lstrlenW( names[i] ) + 1) * sizeof(WCHAR);
++    total = (total + 7) & ~7;
++
++    if (recorded_fonts->size + total > recorded_max)
++    {
++        UINT new_max = max( recorded_max * 2, recorded_fonts->size + total );
++        struct startup_fonts *new_fonts = realloc( recorded_fonts, new_max );
++
++        if (!new_fonts)
++        {
++            free( recorded_fonts );
++            recorded_fonts = NULL;
++            return;
++        }
++        recorded_fonts = new_fonts;
++        recorded_max = new_max;
++    }
++
++    face = (struct startup_face *)((char *)recorded_fonts + recorded_fonts->size);
++    memset( face, 0, total );
++    face->size     = total;
++    face->index    = index;
++    face->fs       = *fs;
++    face->ntmflags = ntmflags;
++    face->weight   = weight;
++    face->version  = version;
++    face->flags    = flags;
++    face->scalable = !size;
++    if (size) face->bitmap_size = *size;
++    ptr = (WCHAR *)(face + 1);
++    for (i = 0; i < 5; i++)
++    {
++        if (!names[i]) continue;
++        len = lstrlenW( names[i] ) + 1;
++        memcpy( ptr, names[i], len * sizeof(WCHAR) );
++        face->len[i] = len;
++        ptr += len;
++    }
++    recorded_fonts->size += total;
++}
++
+ int add_gdi_face( const WCHAR *family_name, const WCHAR *second_name,
+                   const WCHAR *style, const WCHAR *fullname, const WCHAR *file,
+                   void *data_ptr, SIZE_T data_size, UINT index, FONTSIGNATURE fs,
+@@ -1216,6 +1298,12 @@ int add_gdi_face( const WCHAR *family_name, const WCHAR *second_name,
+     struct gdi_font_family *family;
+     int ret = 0;
+ 
++    if (recorded_fonts && !data_ptr)
++    {
++        const WCHAR *names[5] = { family_name, second_name, style, fullname, file };
++        record_startup_face( names, index, &fs, ntmflags, weight, version, flags, size );
++    }
++
+     if ((family = find_family_from_name( family_name ))) family->refcount++;
+     else if (!(family = create_family( family_name, second_name ))) return ret;
+ 
+@@ -6726,8 +6814,103 @@ static HKEY open_hkcu(void)
+ /***********************************************************************
+  *              font_init
+  */
++static const WCHAR startup_fontsW[] = {'S','t','a','r','t','u','p',' ','F','o','n','t','s',0};
++
++static void init_startup_fonts_header( struct startup_fonts *fonts )
++{
++    char *path, *home = getenv( "HOME" ), user_fonts[1024];
++    const char *dirs[4] = { NULL, "/System/Library/Fonts", "/Library/Fonts", NULL };
++    const char *locale;
++    struct stat st;
++    WCHAR win_dir[MAX_PATH];
++    UINT i;
++
++    memset( fonts, 0, sizeof(*fonts) );
++    fonts->size = sizeof(*fonts);
++    fonts->version = 1;
++
++    get_fonts_win_dir_path( NULL, win_dir );
++    path = NULL;
++    ntdll_get_unix_file_name( win_dir, &path, FILE_OPEN );
++    dirs[0] = path;
++    if (home && snprintf( user_fonts, sizeof(user_fonts), "%s/Library/Fonts", home ) < sizeof(user_fonts))
++        dirs[3] = user_fonts;
++
++    for (i = 0; i < ARRAY_SIZE(dirs); i++)
++    {
++        if (!dirs[i] || stat( dirs[i], &st )) continue;
++        fonts->dirs[i][0] = st.st_mtime;
++#ifdef __APPLE__
++        fonts->dirs[i][1] = st.st_mtimespec.tv_nsec;
++#endif
++        fonts->dirs[i][2] = st.st_ino;
++        fonts->dirs[i][3] = (ULONGLONG)st.st_ino >> 32;
++    }
++    free( path );
++
++    if ((locale = getenv( "LC_ALL" )) || (locale = getenv( "LC_CTYPE" )) || (locale = getenv( "LANG" )))
++        snprintf( fonts->locale, sizeof(fonts->locale), "%s", locale );
++}
++
++/* add the faces that the first process has found */
++static BOOL load_startup_fonts( const struct startup_fonts *header )
++{
++    static const WCHAR cacheW[] = {'C','a','c','h','e'};
++    KEY_VALUE_PARTIAL_INFORMATION *info = NULL;
++    const struct startup_fonts *fonts;
++    const char *ptr, *end;
++    UNICODE_STRING name;
++    BOOL ret = FALSE;
++    DWORD size = 0;
++    HKEY key;
++
++    if (!(key = reg_open_key( wine_fonts_key, cacheW, sizeof(cacheW) ))) return FALSE;
++    name.Buffer = (WCHAR *)startup_fontsW;
++    name.Length = name.MaximumLength = sizeof(startup_fontsW) - sizeof(WCHAR);
++
++    NtQueryValueKey( key, &name, KeyValuePartialInformation, NULL, 0, &size );
++    if (size <= offsetof( KEY_VALUE_PARTIAL_INFORMATION, Data[sizeof(*header)] )) goto done;
++    if (!(info = malloc( size ))) goto done;
++    if (NtQueryValueKey( key, &name, KeyValuePartialInformation, info, size, &size )) goto done;
++    if (info->DataLength < sizeof(*header)) goto done;
++
++    /* the data isn't necessarily aligned */
++    memmove( info, info->Data, info->DataLength );
++    fonts = (const struct startup_fonts *)info;
++    if (fonts->size > size || fonts->version != header->version ||
++        memcmp( fonts->dirs, header->dirs, sizeof(fonts->dirs) ) ||
++        memcmp( fonts->locale, header->locale, sizeof(fonts->locale) )) goto done;
++
++    TRACE( "using the list of the first process, %u bytes\n", fonts->size );
++    ptr = (const char *)(fonts + 1);
++    end = (const char *)fonts + fonts->size;
++    while (ptr < end)
++    {
++        const struct startup_face *face = (const struct startup_face *)ptr;
++        const WCHAR *names[5], *str = (const WCHAR *)(face + 1);
++        UINT i;
++
++        for (i = 0; i < 5; i++)
++        {
++            names[i] = face->len[i] ? str : NULL;
++            str += face->len[i];
++        }
++        add_gdi_face( names[0], names[1], names[2], names[3], names[4], NULL, 0, face->index, face->fs,
++                      face->ntmflags, face->weight, face->version, face->flags,
++                      face->scalable ? NULL : &face->bitmap_size );
++        ptr += face->size;
++    }
++    ret = TRUE;
++
++done:
++    free( info );
++    NtClose( key );
++    return ret;
++}
++
+ UINT font_init(void)
+ {
++    struct startup_fonts header, *startup_fonts = NULL;
+     OBJECT_ATTRIBUTES attr = { sizeof(attr) };
+     UNICODE_STRING name;
+     HANDLE mutex;
+@@ -6750,9 +6933,18 @@ UINT font_init(void)
+     if (!(font_funcs = init_freetype_lib()))
+         return dpi;
+ 
+-    load_system_bitmap_fonts();
+-    load_file_system_fonts();
+-    font_funcs->load_fonts();
++    init_startup_fonts_header( &header );
++    if (!load_startup_fonts( &header ))
++    {
++        TRACE( "no usable list, locale %s\n", debugstr_a(header.locale) );
++        recorded_max = 0x40000;
++        if ((recorded_fonts = malloc( recorded_max ))) *recorded_fonts = header;
++        load_system_bitmap_fonts();
++        load_file_system_fonts();
++        font_funcs->load_fonts();
++        startup_fonts = recorded_fonts;
++        recorded_fonts = NULL;
++    }
+ 
+     attr.Attributes = OBJ_OPENIF;
+     attr.ObjectName = &name;
+@@ -6765,6 +6957,12 @@ UINT font_init(void)
+     wine_fonts_cache_key = reg_create_key( wine_fonts_key, cacheW, sizeof(cacheW),
+                                            REG_OPTION_VOLATILE, &disposition );
+ 
++    if (startup_fonts)
++    {
++        set_reg_value( wine_fonts_cache_key, startup_fontsW, REG_BINARY, startup_fonts, startup_fonts->size );
++        free( startup_fonts );
++    }
++
+     if (disposition == REG_CREATED_NEW_KEY)
+     {
+         load_registry_fonts();
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index a79d7ad..3364a63 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -2941,6 +2941,11 @@ static BOOL lock_display_devices( BOOL force )
+     if (force)
+     {
+         if (!get_vulkan_gpus( &ctx.vulkan_gpus )) WARN( "Failed to find any Vulkan GPU\n" );
++        /* OpenGL only adds GPUs that are found through EGL, which isn't used on macOS. Loading it there takes more
++         * than half a second, so leave that to the programs that need it. */
++#ifdef __APPLE__
++        if (list_empty( &ctx.vulkan_gpus ))
++#endif
+         if (!get_opengl_gpus( &ctx.opengl_gpus )) WARN( "Failed to find any OpenGL GPU\n" );
+         if (!(status = update_display_devices( &ctx ))) commit_display_devices( &ctx );
+         else WARN( "Failed to update display devices, status %#x\n", status );
+diff --git a/dlls/win32u/vulkan.c b/dlls/win32u/vulkan.c
+index 045a53a..2a2e21c 100644
+--- a/dlls/win32u/vulkan.c
++++ b/dlls/win32u/vulkan.c
+@@ -455,6 +455,13 @@ static VkResult convert_instance_create_info( struct mempool *pool, VkInstanceCr
+      * external semaphore fds to implement it, so we enable the instance extensions too */
+     instance->obj.extensions.has_VK_KHR_external_semaphore_capabilities = 1;
+ 
++    /* MoltenVK isn't fully conformant, the Vulkan loader hides it unless it is asked for such drivers */
++    if (vulkan_funcs.host_extensions.has_VK_KHR_portability_enumeration)
++    {
++        instance->obj.extensions.has_VK_KHR_portability_enumeration = 1;
++        info->flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
++    }
++
+     if (!(extensions = mem_alloc( pool, sizeof(instance->obj.extensions) * 8 * sizeof(*extensions) ))) return VK_ERROR_OUT_OF_HOST_MEMORY;
+ #define USE_VK_EXT(x) if (instance->obj.extensions.has_ ## x) extensions[count++] = #x;
+     ALL_VK_INSTANCE_EXTS

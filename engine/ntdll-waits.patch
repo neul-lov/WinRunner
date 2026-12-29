@@ -1,0 +1,109 @@
+Subject: ntdll: End waits on time (macOS ends them up to 2 ms late) and do alertable sleeps with msync.
+Licence: LGPL-2.1-or-later, same as Wine. Written for WinRunner (2026-12-30).
+
+diff --git a/dlls/ntdll/unix/msync.c b/dlls/ntdll/unix/msync.c
+index 20dca38..c0507cc 100644
+--- a/dlls/ntdll/unix/msync.c
++++ b/dlls/ntdll/unix/msync.c
+@@ -318,14 +318,11 @@ static inline NTSTATUS msync_wait_single( int obj, void *obj_shm,
+ 
+         if (end)
+         {
+-            ns_timeleft = update_timeout( *end ) * 100;
++            ns_timeleft = trim_wait_timeout( update_timeout( *end )) * 100;
+             if (!ns_timeleft) return STATUS_TIMEOUT;
+         }
+         ret = ulock_wait( UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, obj_shm, val, ns_timeleft );
+-    } while (ret == -EINTR || ret == -EFAULT);
+-
+-    if (ret == -ETIMEDOUT)
+-        return STATUS_TIMEOUT;
++    } while (ret == -EINTR || ret == -EFAULT || ret == -ETIMEDOUT);
+ 
+     return STATUS_SUCCESS;
+ }
+@@ -396,7 +393,7 @@ static NTSTATUS msync_wait_multiple( const int *objs, void **objs_shm, int alert
+     {
+         if (end)
+         {
+-            ns_timeleft = update_timeout( *end ) * 100;
++            ns_timeleft = trim_wait_timeout( update_timeout( *end )) * 100;
+             if (!ns_timeleft)
+             {
+                 server_remove_wait( msgh_id, objs, objs_shm, alert_obj, alert_obj_shm, count );
+@@ -407,12 +404,10 @@ static NTSTATUS msync_wait_multiple( const int *objs, void **objs_shm, int alert
+         val = __atomic_load_n( addr, __ATOMIC_ACQUIRE );
+         if (!val)
+             break;
+-    } while (ret == -EINTR || ret == -EFAULT);
++    } while (ret == -EINTR || ret == -EFAULT || ret == -ETIMEDOUT);
+ 
+     server_remove_wait( msgh_id, objs, objs_shm, alert_obj, alert_obj_shm, count );
+ 
+-    if (ret == -ETIMEDOUT) return STATUS_TIMEOUT;
+-
+     return STATUS_SUCCESS;
+ }
+ 
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+index f0dcfd3..f69716f 100644
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -2559,6 +2559,20 @@ NTSTATUS WINAPI NtDelayExecution( BOOLEAN alertable, const LARGE_INTEGER *timeou
+     {
+         /* Since server_wait will result in an unconditional implicit yield,
+            we never return STATUS_NO_YIELD_PERFORMED */
++#ifdef __APPLE__
++        /* With msync a queued user APC wakes the thread without a wait in the server. Thread.Sleep() in .NET and Mono
++         * is alertable, so this is much more common than programs that use APCs. */
++        if (do_msync() && inproc_device_fd >= 0)
++        {
++            status = inproc_wait( 0, NULL, WaitAny, TRUE, timeout );
++            if (status == STATUS_TIMEOUT)
++            {
++                NtYieldExecution();
++                status = STATUS_SUCCESS;
++            }
++            return status;
++        }
++#endif
+         if ((status = server_wait( NULL, 0, SELECT_INTERRUPTIBLE | SELECT_ALERTABLE, timeout )) == STATUS_TIMEOUT)
+             status = STATUS_SUCCESS;
+         return status;
+@@ -3790,7 +3804,7 @@ NTSTATUS WINAPI NtWaitForAlertByThreadId( const void *address, const LARGE_INTEG
+         {
+             if (timeout)
+             {
+-                LONGLONG timeleft = update_timeout( end );
++                LONGLONG timeleft = trim_wait_timeout( update_timeout( end ));
+ 
+                 timespec.tv_sec = timeleft / (ULONGLONG)TICKSPERSEC;
+                 timespec.tv_nsec = (timeleft % TICKSPERSEC) * 100;
+@@ -3798,7 +3812,7 @@ NTSTATUS WINAPI NtWaitForAlertByThreadId( const void *address, const LARGE_INTEG
+             }
+ 
+             ret = kevent( entry->kq, NULL, 0, &wait_event, 1, timeout ? &timespec : NULL );
+-        } while (ret == -1 && errno == EINTR);
++        } while ((ret == -1 && errno == EINTR) || (!ret && timeout && update_timeout( end )));
+ 
+         switch (ret)
+         {
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+index 81b5471..8c8e87a 100644
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -743,4 +743,14 @@ static inline int is_gdt_sel( WORD sel )
+ 
+ #endif  /* defined(__i386__) || defined(__x86_64__) */
+ 
++/* macOS lets a timed wait end late by a quarter of its duration, up to 2 ms, to group the wakeups. Ask for less, so
++ * that the latest moment is the requested one. The wait can then end too early and has to be continued if so. */
++static inline ULONGLONG trim_wait_timeout( ULONGLONG ticks )
++{
++#ifdef __APPLE__
++    if (ticks >= 500 && ticks < 1000000) return ticks - min( ticks / 5, 20000 );
++#endif
++    return ticks;
++}
++
+ #endif /* __NTDLL_UNIX_PRIVATE_H */

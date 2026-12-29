@@ -1,0 +1,109 @@
+게임이 화면 크기를 바꾸려 할 때 맥의 해상도는 그대로 두고, 고른 크기를 비율대로 키워 가운데에 놓는다. 맥에 없는 16:9 크기(1470x826, 1600x900, 1920x1080)도 고를 수 있다.
+끄기: HKCU\Software\Wine\X11 Driver 의 EmulateModeset=N (게임 하나만은 AppDefaults\<게임.exe>\X11 Driver).
+
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -165,7 +165,9 @@
+ static UINT64 monitor_update_serial;
+ static pthread_mutex_t display_lock = PTHREAD_MUTEX_INITIALIZER;
+ 
+-BOOL emulate_modeset = FALSE;
++/* The mode of the Mac itself is never changed: a game that asks for another size gets it scaled, with its shape kept.
++ * HKCU\\Software\\Wine\\X11 Driver "EmulateModeset"="N" goes back to changing the mode of the Mac. */
++BOOL emulate_modeset = TRUE;
+ BOOL decorated_mode = TRUE;
+ BOOL use_egl = TRUE;
+ UINT64 thunk_lock_callback = 0;
+@@ -2076,6 +2078,15 @@
+     return 1;
+ }
+ 
++/* Mac modes count points, and there are none in 16:9 on a MacBook. Many games only know 1600x900 and 1920x1080, and pick
++ * a mode of another shape without them. When modes are emulated these two can be larger than the screen in points. */
++static BOOL is_virtual_mode_size( UINT max_width, UINT max_height, UINT width, UINT height )
++{
++    if (width <= max_width && height <= max_height) return TRUE;
++    if (!emulate_modeset || width > 2 * max_width || height > 2 * max_height) return FALSE;
++    return (width == 1600 && height == 900) || (width == 1920 && height == 1080);
++}
++
+ static SIZE *get_screen_sizes( const DEVMODEW *maximum, const DEVMODEW *modes, UINT modes_count,
+                                UINT *sizes_count )
+ {
+@@ -2119,15 +2130,21 @@
+     const DEVMODEW *mode;
+     UINT i, count;
+ 
+-    count = 1 + ARRAY_SIZE(default_sizes) + modes_count;
++    count = 2 + ARRAY_SIZE(default_sizes) + modes_count;
+     if (!(sizes = malloc( count * sizeof(*sizes) ))) return NULL;
+ 
+     count = add_screen_size( sizes, 0, max_size );
+     for (i = 0; i < ARRAY_SIZE(default_sizes); i++)
+     {
+-        if (default_sizes[i].cx > max_size.cx || default_sizes[i].cy > max_size.cy) continue;
++        if (!is_virtual_mode_size( max_size.cx, max_size.cy, default_sizes[i].cx, default_sizes[i].cy )) continue;
+         count += add_screen_size( sizes, count, default_sizes[i] );
+     }
++    if (emulate_modeset && max_size.cx * 9 < max_size.cy * 16)
++    {
++        /* the largest 16:9 size that needs no scaling, for games that are made for that shape only */
++        SIZE wide = {.cx = max_size.cx, .cy = (max_size.cx * 9 / 16) & ~1};
++        count += add_screen_size( sizes, count, wide );
++    }
+ 
+     for (mode = modes; mode && modes_count; mode = NEXT_DEVMODEW(mode), modes_count--)
+     {
+@@ -2179,7 +2196,7 @@
+             mode.dmPelsWidth = vertical ? screen_sizes[j].cy : screen_sizes[j].cx;
+             mode.dmPelsHeight = vertical ? screen_sizes[j].cx : screen_sizes[j].cy;
+ 
+-            if (mode.dmPelsWidth > maximum->dmPelsWidth || mode.dmPelsHeight > maximum->dmPelsHeight) continue;
++            if (!is_virtual_mode_size( maximum->dmPelsWidth, maximum->dmPelsHeight, mode.dmPelsWidth, mode.dmPelsHeight )) continue;
+             if (mode.dmPelsWidth == maximum->dmPelsWidth && mode.dmPelsHeight == maximum->dmPelsHeight) continue;
+             if (mode.dmPelsWidth == initial->dmPelsWidth && mode.dmPelsHeight == initial->dmPelsHeight) continue;
+             count += add_virtual_mode( modes, count, &mode );
+--- a/dlls/win32u/dc.c
++++ b/dlls/win32u/dc.c
+@@ -1306,7 +1306,7 @@
+         if (get_gdi_object_type( hdc ) != NTGDI_OBJ_MEMDC)
+         {
+             PHYSDEV physdev = GET_DC_PHYSDEV( dc, pGetDeviceGammaRamp );
+-            ret = emulate_modeset ? -1 : physdev->funcs->pGetDeviceGammaRamp( physdev, ptr );
++            ret = physdev->funcs->pGetDeviceGammaRamp( physdev, ptr );
+             if (ret == -1) ret = get_global_gamma_ramp( ptr );
+         }
+         if (!ret) RtlSetLastWin32Error( ERROR_INVALID_PARAMETER );
+@@ -1407,7 +1407,7 @@
+         if (get_gdi_object_type( hdc ) != NTGDI_OBJ_MEMDC)
+         {
+             PHYSDEV physdev = GET_DC_PHYSDEV( dc, pSetDeviceGammaRamp );
+-            if (check_gamma_ramps(ptr)) ret = emulate_modeset ? -1 : physdev->funcs->pSetDeviceGammaRamp( physdev, ptr );
++            if (check_gamma_ramps(ptr)) ret = physdev->funcs->pSetDeviceGammaRamp( physdev, ptr );
+             if (ret == -1) ret = set_global_gamma_ramp( ptr );
+         }
+         if (!ret) RtlSetLastWin32Error( ERROR_INVALID_PARAMETER );
+--- a/dlls/win32u/opengl.c
++++ b/dlls/win32u/opengl.c
+@@ -2351,19 +2351,13 @@
+     {
+         struct client_surface *client;
+ 
+-        if (!(client = get_unused_client_surface( hwnd, format, raw || emulate_modeset )))
++        if (!(client = get_unused_client_surface( hwnd, format, raw )))
+             WARN( "Failed to create a surface for window %p, format %d\n", hwnd, format );
+         else
+         {
+             if (!(driver_funcs->p_surface_create( client, format, &drawable )))
+                 WARN( "Failed to create a drawable for window %p, format %d\n", hwnd, format );
+-            else if (!raw && emulate_modeset && drawable->funcs != &framebuffer_surface_funcs)
+-            {
+-                struct opengl_drawable *framebuffer = framebuffer_surface_create( format, client, NULL, drawable );
+-                opengl_drawable_release( drawable );
+-                drawable = framebuffer;
+-                ERR( "Using experimental framebuffer OpenGL surface\n" );
+-            }
++            /* the Mac driver scales the OpenGL surface itself, so emulated modes need no extra copy of each frame */
+ 
+             use_window_client_surface( client, !!drawable );
+             client_surface_release( client );
