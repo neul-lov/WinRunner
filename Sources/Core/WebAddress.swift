@@ -2,6 +2,11 @@ import Foundation
 
 /// 주소 표시줄에 적은 글을 주소나 검색으로 바꾼다.
 public enum WebAddress {
+    /// 이 컴퓨터에서 기다리는 프로그램의 주소인지
+    public static func isLoopback(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "http" && url.port != nil && ["127.0.0.1", "localhost", "::1", "[::1]"].contains(url.host()?.lowercased() ?? "")
+    }
+
     public static func url(for text: String) -> URL? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }

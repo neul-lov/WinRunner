@@ -122,6 +122,10 @@ enum SelfTest {
         case "catalog": print("catalog", mode.catalog.installed.map(\.name))
         case "visit": // 마지막 인터넷 창에서 연다.
             if case .browser(let model)? = mode.shellWindows.last?.kind { model.open(words[1]) }
+        case "frame": // 마지막 인터넷 창의 페이지에 숨은 틀을 넣는다.
+            if case .browser(let model)? = mode.shellWindows.last?.kind {
+                model.view.evaluateJavaScript("var f=document.createElement('iframe'); f.src='\(words[1])'; document.body.appendChild(f); 1")
+            }
         case "page":
             if case .browser(let model)? = mode.shellWindows.last?.kind {
                 print("page", model.title, model.address, model.problem ?? "-", model.items.map { "\($0.file.path) \($0.state)" })

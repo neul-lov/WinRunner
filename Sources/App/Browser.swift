@@ -85,6 +85,19 @@ final class BrowserModel: NSObject {
     func openItem(_ item: Item) { if item.state == .done { mode?.open(item.file) } }
     func clearItems() { items.removeAll { $0.state != .running } }
 
+    /// 게임의 계정 연결 페이지는 숨은 틀(iframe)로 127.0.0.1에서 기다리는 게임에 결과를 알린다. 윈도우 브라우저는 이것을 허용하지만
+    /// WebKit은 https 페이지 안의 http라서 막으므로, 같은 요청을 대신 보낸다. 받은 내용은 쓰지 않는다. 주소에 로그인 정보가 들 수 있어 기록하지 않는다.
+    private func answerProgram(_ request: URLRequest) {
+        guard request.httpMethod == "GET" else { return }
+        var request = request
+        request.timeoutInterval = 10
+        let settings = URLSessionConfiguration.ephemeral
+        settings.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: settings)
+        session.dataTask(with: request).resume()
+        session.finishTasksAndInvalidate()
+    }
+
     private func finish(_ download: WKDownload, _ state: Item.State) {
         guard let entry = downloads.removeValue(forKey: ObjectIdentifier(download)),
               let index = items.firstIndex(where: { $0.id == entry.item }) else { return }
@@ -118,6 +131,10 @@ extension BrowserModel: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
             if action.navigationType == .linkActivated, url.scheme?.lowercased() == "steam" {
                 mode?.run(BottleProgram(name: "Steam", kind: .installed, command: "start.exe", arguments: [url.absoluteString]))
             }
+            return .cancel
+        }
+        if let frame = action.targetFrame, !frame.isMainFrame, action.sourceFrame.securityOrigin.protocol == "https", WebAddress.isLoopback(url) {
+            answerProgram(action.request)
             return .cancel
         }
         return action.shouldPerformDownload ? .download : .allow

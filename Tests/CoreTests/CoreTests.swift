@@ -229,6 +229,13 @@ private func addBottle(_ ws: Workspace, id: String = "bottle-1") throws -> Bottl
     #expect(WebAddress.url(for: "  ") == nil)
 }
 
+@Test func 이_컴퓨터에서_기다리는_프로그램의_주소를_알아본다() {
+    for text in ["http://127.0.0.1:50000/a?b=1", "http://localhost:80/", "http://[::1]:9/"] { #expect(WebAddress.isLoopback(URL(string: text)!)) }
+    for text in ["https://127.0.0.1:50000/", "http://127.0.0.1/", "http://127.0.0.1.example.com:80/", "http://example.com:80/", "http://192.168.0.1:80/"] {
+        #expect(!WebAddress.isLoopback(URL(string: text)!))
+    }
+}
+
 @Test func 뒤에서_도는_Wine_프로그램은_엔진이_바뀌어도_알리지_않는다() {
     for background in ["C:\\windows\\system32\\services.exe", "C:\\windows\\system32\\explorer.exe /desktop", "wineserver",
                        "C:\\Program Files (x86)\\Common Files\\Steam\\steamservice.exe"] {
