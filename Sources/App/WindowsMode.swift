@@ -451,11 +451,13 @@ final class WindowsMode {
         Task {
             do {
                 _ = try await Task.detached {
-                    try runner.start(program.command, arguments: program.arguments) { code in
+                    try runner.start(program.command, arguments: program.arguments) { code, log in
                         guard code != 0, Date().timeIntervalSince(started) < 10 else { return }
+                        let reason = FailureReason.find(in: log)
                         Task { @MainActor in
                             guard self.session == current else { return }
-                            self.show("\(program.name)이(가) 오류로 끝났습니다(코드 \(code)).")
+                            self.show("\(program.name)이(가) 오류로 끝났습니다(코드 \(code))." + (reason.map { "\n" + $0 } ?? ""),
+                                      seconds: reason == nil ? 5 : 12)
                         }
                     }
                 }.value

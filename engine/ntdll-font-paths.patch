@@ -1,0 +1,75 @@
+Subject: ntdll: Give the Mac's fonts a Windows path.
+Licence: LGPL-2.1-or-later, same as Wine. Written for WinRunner (2026-12-30).
+
+WinRunner removes the z: drive, so the fonts only had a \\?\unix path, and WPF programs crashed on the first text. The app puts
+links to the Mac's font folders in C:\windows\Fonts (Sources/Core/KoreanFonts.swift). Without the links nothing changes.
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -3988,7 +3988,48 @@
+     return status;
+ }
+ 
++
++#ifdef __APPLE__
++/* Without a drive for the Mac's own files, the Mac's fonts only have a \\?\unix path. WPF makes a URI from
++ * the path of a font and fails for every text, and other programs cannot use such a path either. If the
++ * prefix has a link to a font folder in C:\windows\Fonts, return the path through that link. */
++static WCHAR *get_linked_font_path( const char *unix_name )
++{
++    static const struct { const char *from, *to; } links[] =
++    {
++        { "/System/Library/Fonts/",    "C:\\windows\\Fonts\\mac\\" },
++        { "/System/Library/AssetsV2/", "C:\\windows\\Fonts\\mac-assets\\" },
++        { "/Library/Fonts/",           "C:\\windows\\Fonts\\mac-shared\\" },
++    };
++    unsigned int i, len, pos;
++    const char *rest;
++    char *target;
++    WCHAR *ret;
+ 
++    for (i = 0; i < ARRAY_SIZE(links); i++)
++    {
++        if (strncmp( unix_name, links[i].from, strlen(links[i].from) )) continue;
++        rest = unix_name + strlen(links[i].from);
++        len = strlen(rest);
++        pos = strlen(links[i].to);
++        if (!(ret = malloc( (pos + len + 1) * sizeof(WCHAR) ))) return NULL;
++        ascii_to_unicode( ret, links[i].to, pos );
++        len = ntdll_umbstowcs( rest, len, ret + pos, len );
++        ret[pos + len] = 0;
++        for (len = pos; ret[len]; len++) if (ret[len] == '/') ret[len] = '\\';
++        if (!ntdll_get_unix_file_name( ret, &target, FILE_OPEN ))
++        {
++            free( target );
++            return ret;
++        }
++        free( ret );
++        break;
++    }
++    return NULL;
++}
++#endif
++
++
+ /******************************************************************
+  *           ntdll_get_dos_file_name
+  */
+@@ -3997,6 +4038,18 @@
+     WCHAR *buffer;
+     NTSTATUS status = unix_to_nt_file_name( unix_name, &buffer, disposition );
+ 
++#ifdef __APPLE__
++    if (!status && buffer && buffer[5] != ':')
++    {
++        WCHAR *linked = get_linked_font_path( unix_name );
++        if (linked)
++        {
++            free( buffer );
++            *dos = linked;
++            return status;
++        }
++    }
++#endif
+     if (buffer)
+     {
+         if (buffer[5] == ':') memmove( buffer, buffer + 4, (wcslen(buffer + 4) + 1) * sizeof(WCHAR) );

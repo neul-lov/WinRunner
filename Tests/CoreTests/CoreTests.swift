@@ -303,3 +303,65 @@ private func addBottle(_ ws: Workspace, id: String = "bottle-1") throws -> Bottl
     #expect(WindowOrder.keep([1, 2, 3], [3, 4, 1]) == [1, 3, 4])
     #expect(WindowOrder.keep([], [3, 1]) == [3, 1])
 }
+
+@Test func 엔진의_닷넷과_인터넷_화면_부품을_보틀에_넣고_사용자가_설치한_것은_둔다() throws {
+    try withWorkspace { ws in
+        let data = ws.root.appending(path: "share"), prefix = ws.root.appending(path: "prefix"), windows = prefix.appending(path: "drive_c/windows")
+        func put(_ path: String, _ text: String) throws {
+            let url = data.appending(path: path)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        func read(_ path: String) -> String? { try? String(contentsOf: windows.appending(path: path), encoding: .utf8) }
+        try put("mono/wine-mono-11.3.0/a", "1")
+        try put("gecko/wine-gecko-2.47.4-x86/a", "32")
+        try put("gecko/wine-gecko-2.47.4-x86_64/a", "64")
+        #expect(try !SharedRuntimes.install(engine: data, prefix: prefix))
+        #expect(!fm.fileExists(atPath: windows.path))
+        try fm.createDirectory(at: windows.appending(path: "system32"), withIntermediateDirectories: true)
+
+        #expect(try SharedRuntimes.install(engine: data, prefix: prefix))
+        #expect(read("mono/mono-2.0/a") == "1")
+        #expect(read("syswow64/gecko/2.47.4/wine_gecko/a") == "32")
+        #expect(read("system32/gecko/2.47.4/wine_gecko/a") == "64")
+        #expect(try !SharedRuntimes.install(engine: data, prefix: prefix))
+        let registry = SharedRuntimes.registry(engine: data, prefix: prefix)
+        #expect(registry.contains(#"Software\Wow6432Node\Wine\MSHTML\2.47.4]"#))
+        #expect(registry.contains(#""GeckoPath"="C:\\windows\\system32\\gecko\\2.47.4\\wine_gecko\\""#))
+
+        // 엔진을 새 판으로 바꾼 경우
+        try fm.removeItem(at: data.appending(path: "mono"))
+        try put("mono/wine-mono-12.0.0/a", "2")
+        #expect(try SharedRuntimes.install(engine: data, prefix: prefix))
+        #expect(read("mono/mono-2.0/a") == "2")
+
+        // 사용자가 직접 설치한 경우
+        try fm.removeItem(at: windows.appending(path: "mono/winrunner-mono-2.0"))
+        try Data("mine".utf8).write(to: windows.appending(path: "mono/mono-2.0/a"))
+        #expect(try !SharedRuntimes.install(engine: data, prefix: prefix))
+        #expect(read("mono/mono-2.0/a") == "mine")
+    }
+}
+
+@Test func 바로_꺼진_이유를_로그에서_찾는다() {
+    #expect(FailureReason.find(in: #"00f4:err:module:import_dll Library foo.dll (which is needed by L"C:\\a.exe") not found"#)?.contains("foo.dll") == true)
+    #expect(FailureReason.find(in: "err:eventlog:ReportEventW L\"Download the .NET runtime:\\n\"")?.contains(".NET 데스크톱 런타임") == true)
+    #expect(FailureReason.find(in: "wine: Unhandled page fault on read access to 00000000")?.contains("멈췄습니다") == true)
+    #expect(FailureReason.find(in: "msync: up and running.") == nil)
+}
+
+@Test func 맥_글꼴_폴더를_보틀에_잇고_엔진이_바뀌면_고친다() throws {
+    try withWorkspace { ws in
+        let prefix = ws.root.appending(path: "p"), fonts = prefix.appending(path: "drive_c/windows/Fonts")
+        KoreanFonts.linkSystemFonts(prefix: prefix, engine: ws.root)
+        #expect(!fm.fileExists(atPath: fonts.path))
+        try fm.createDirectory(at: fonts, withIntermediateDirectories: true)
+        for engine in ["a", "b"] {
+            KoreanFonts.linkSystemFonts(prefix: prefix, engine: ws.root.appending(path: engine))
+            #expect(try fm.destinationOfSymbolicLink(atPath: fonts.appending(path: "mac").path) == "/System/Library/Fonts")
+            #expect(try fm.destinationOfSymbolicLink(atPath: fonts.appending(path: "marlett.ttf").path).hasSuffix("/\(engine)/fonts/marlett.ttf"))
+        }
+    }
+    #expect(MoreFonts.registry.contains(#""Marlett (TrueType)"="C:\\windows\\Fonts\\marlett.ttf""#))
+    #expect(MoreFonts.registry.contains(#""Arial (TrueType)"="C:\\windows\\Fonts\\arial.ttf""#))
+}

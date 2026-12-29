@@ -41,7 +41,7 @@ do {
     case "run":
         let runner = try WineRunner(workspace: workspace, bottle: workspace.bottle(id: argument(1)))
         try runner.applyWindowsLook()
-        let log = try runner.start(argument(2), arguments: Array(args.dropFirst(3))) { exit($0) }
+        let log = try runner.start(argument(2), arguments: Array(args.dropFirst(3))) { code, _ in exit(code) }
         print("로그:", log.path)
         dispatchMain()
     case "close":

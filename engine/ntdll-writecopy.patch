@@ -1,0 +1,21 @@
+Subject: ntdll: Allow writable copies in read-only file views on macOS.
+Licence: LGPL-2.1-or-later, same as Wine. Written for WinRunner (2026-12-30).
+
+VirtualProtect(PAGE_WRITECOPY) in a view mapped with PAGE_READONLY failed, or wrote to the file itself when that was open for
+writing. 32-bit .NET programs in a single file did not start (0x80070005). Test: engine/tests/readonly-writecopy.c
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -1819,6 +1819,13 @@
+     {
+         BYTE access = vprot & (VPROT_READ | VPROT_WRITE | VPROT_EXEC);
+         if ((view->protect & access) != access) return STATUS_INVALID_PAGE_PROTECTION;
++#ifdef __APPLE__
++        /* map_file_into_view() uses a shared mapping without write access for read-only views,
++         * so the pages have to be made private before they can be written */
++        if ((vprot & VPROT_WRITECOPY) && !(view->protect & (SEC_IMAGE | VPROT_WRITE | VPROT_WRITECOPY)))
++            mach_vm_protect( mach_task_self(), (mach_vm_address_t)base, size, FALSE,
++                             VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY );
++#endif
+     }
+ 
+     if (!alloc_pages_vprot( base, size )) return STATUS_NO_MEMORY;

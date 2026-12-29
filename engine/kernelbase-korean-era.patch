@@ -1,0 +1,28 @@
+Subject: kernelbase: Return a name for the era of the Korean calendar.
+Licence: LGPL-2.1-or-later, same as Wine. Written for WinRunner (2026-12-30).
+
+The locale data has an empty name. Delphi programs skip it and then crash at start when the system language is Korean. All
+installers made with Inno Setup 7 are such programs. Test: engine/tests/calendar-eras.c
+--- a/dlls/kernelbase/locale.c
++++ b/dlls/kernelbase/locale.c
+@@ -1702,6 +1702,20 @@
+ 
+     case CAL_SERASTRING:
+         if (id == CAL_GREGORIAN) return locale_return_string( locale->serastring, type, buffer, len );
++        if (id == CAL_KOREA)
++        {
++            /* The locale data has an empty name. Delphi programs, among them all installers made with
++               Inno Setup 7, skip empty names and then crash because they have not found an era. */
++            static const WCHAR dangi[] = {0xb2e8,0xae30,0};
++            if (!len) return ARRAY_SIZE(dangi);
++            if (len < ARRAY_SIZE(dangi))
++            {
++                SetLastError( ERROR_INSUFFICIENT_BUFFER );
++                return 0;
++            }
++            memcpy( buffer, dangi, sizeof(dangi) );
++            return ARRAY_SIZE(dangi);
++        }
+         if (cal->iyearoffsetrange)
+         {
+             const DWORD *array = (const DWORD *)(locale_strings + cal->iyearoffsetrange + 1);

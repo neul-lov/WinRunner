@@ -1,0 +1,255 @@
+Subject: winemac.drv: Show pictures that another process draws into a window.
+Licence: LGPL-2.1-or-later, same as Wine. Written for WinRunner (2026-12-30).
+
+Programs made with Chromium (Electron, NW.js, CEF) draw in a separate process. Wine 11.23 can host such a layer, but it put it
+at the wrong place and did not follow size changes. Needs dxmt-cross-process.patch; without it these windows stay black.
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -276,6 +276,7 @@
+ 
+     - (WineMetalView*) newMetalViewWithDevice:(id<MTLDevice>)device;
+     - (void) addCALayerHostViewWithContextId:(CAContextID)contextId;
++    - (void) moveCALayerHostView:(CAContextID)contextId toFrame:(NSRect)frame;
+     - (void) removeCALayerHostView:(CAContextID)contextId;
+ 
+ @end
+@@ -592,7 +593,20 @@
+ 
+         [(WineWindow*)self.window windowDidDrawContent];
+     }
++
++    /* The hosted layer keeps the size it has in its own process, so only the position matters here. */
++    - (void) moveCALayerHostView:(CAContextID)contextId toFrame:(NSRect)frame
++    {
++        CALayerHost* host = [_caLayerHosts objectForKey:@(contextId)];
+ 
++        if (!host) return;
++        [CATransaction begin];
++        [CATransaction setDisableActions:YES];
++        host.autoresizingMask = kCALayerNotSizable;
++        host.frame = frame;
++        [CATransaction commit];
++    }
++
+     - (void) removeCALayerHostView:(CAContextID)contextId
+     {
+         NSNumber* key = @(contextId);
+@@ -3831,23 +3845,26 @@
+ {
+     void* hwnd;
+     id<MTLDevice> device;
++    CGRect frame;
+     CAMetalLayer* offscreen_layer;
+     CAContext* remote_context;
+     CAContextID context_id;
+ }
+ 
+-- (instancetype) initWithHwnd:(void*)hwnd bounds:(CGRect)bounds;
++- (instancetype) initWithHwnd:(void*)hwnd frame:(CGRect)frame;
++- (void) moveToHwnd:(void*)hwnd frame:(CGRect)frame;
+ 
+ @end
+ 
+ @implementation CAContextSwapChain
+ 
+-- (instancetype) initWithHwnd:(void*)newHwnd bounds:(CGRect)bounds
++- (instancetype) initWithHwnd:(void*)newHwnd frame:(CGRect)newFrame
+ {
+     self = [super init];
+     if (!self) return nil;
+ 
+     hwnd = newHwnd;
++    frame = newFrame;
+     if (!(device = macdrv_create_metal_device()))
+     {
+         [self release];
+@@ -3868,7 +3885,7 @@
+     offscreen_layer.magnificationFilter = kCAFilterNearest;
+     offscreen_layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+     offscreen_layer.contentsScale = retina_on ? 2.0 : 1.0;
+-    [offscreen_layer setBounds:cgrect_mac_from_win(bounds)];
++    [offscreen_layer setBounds:cgrect_mac_from_win(CGRectMake(0, 0, frame.size.width, frame.size.height))];
+     [offscreen_layer setAnchorPoint:CGPointMake(0, 0)];
+ 
+     /* Export the CAMetalLayer from the rendering process, then have the
+@@ -3887,7 +3904,27 @@
+     }
+ 
+     macdrv_create_remote_layer(hwnd, context_id);
++    macdrv_move_remote_layer(hwnd, context_id, frame);
+     return self;
++}
++
++/* Called for each frame. */
++- (void) moveToHwnd:(void*)newHwnd frame:(CGRect)newFrame
++{
++    if (newHwnd != hwnd)
++    {
++        macdrv_release_remote_layer(hwnd, context_id);
++        hwnd = newHwnd;
++        macdrv_create_remote_layer(hwnd, context_id);
++    }
++    else if (CGRectEqualToRect(newFrame, frame)) return;
++
++    frame = newFrame;
++    [CATransaction begin];
++    [CATransaction setDisableActions:YES];
++    [offscreen_layer setBounds:cgrect_mac_from_win(CGRectMake(0, 0, frame.size.width, frame.size.height))];
++    [CATransaction commit];
++    macdrv_move_remote_layer(hwnd, context_id, frame);
+ }
+ 
+ - (CAMetalLayer*) layer
+@@ -3922,14 +3959,22 @@
+ }
+ }
+ 
+-id<WineMetalSwapChain> macdrv_create_offscreen_swapchain(void* hwnd, CGRect bounds)
++id<WineMetalSwapChain> macdrv_create_offscreen_swapchain(void* toplevel, CGRect frame)
+ {
+ @autoreleasepool
+ {
+-    return [[CAContextSwapChain alloc] initWithHwnd:hwnd bounds:bounds];
++    return [[CAContextSwapChain alloc] initWithHwnd:toplevel frame:frame];
+ }
+ }
+ 
++void macdrv_move_offscreen_swapchain(id<WineMetalSwapChain> swapchain, void* toplevel, CGRect frame)
++{
++@autoreleasepool
++{
++    [(CAContextSwapChain*)swapchain moveToHwnd:toplevel frame:frame];
++}
++}
++
+ CAMetalLayer *macdrv_swapchain_get_layer(id<WineMetalSwapChain> swapchain)
+ {
+ @autoreleasepool
+@@ -3959,6 +4004,19 @@
+ }
+ }
+ 
++void macdrv_window_move_ca_layer_host_view(WineWindow *window, unsigned int context_id, CGRect frame)
++{
++@autoreleasepool
++{
++    OnMainThread(^{
++        NSView* content_view = [window contentView];
++
++        if ([content_view isKindOfClass:[WineContentView class]])
++            [(WineContentView*)content_view moveCALayerHostView:context_id toFrame:NSRectFromCGRect(cgrect_mac_from_win(frame))];
++    });
++}
++}
++
+ void macdrv_window_release_ca_layer_host_view(WineWindow *window, unsigned int context_id)
+ {
+ @autoreleasepool
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -135,6 +135,7 @@
+     WM_MACDRV_SET_WIN_REGION = WM_WINE_FIRST_DRIVER_MSG,
+     WM_MACDRV_ACTIVATE_ON_FOLLOWING_FOCUS,
+     WM_MACDRV_CREATE_REMOTE_LAYER,
++    WM_MACDRV_MOVE_REMOTE_LAYER,
+     WM_MACDRV_RELEASE_REMOTE_LAYER,
+     WM_MACDRV_INACTIVE_WINDOW_COMMAND,
+ };
+@@ -250,6 +251,7 @@
+     struct client_surface   client;
+     WineContentView        *cocoa_view;
+     WineMetalSwapChain_id   metal_swapchain;
++    bool                    remote; /* the window belongs to another process */
+ };
+ 
+ extern struct macdrv_client_surface *impl_from_client_surface(struct client_surface *client);
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -494,12 +494,15 @@
+ extern CAMetalLayer *macdrv_view_get_metal_layer(WineMetalView *view);
+ extern void macdrv_view_release_metal_view(WineMetalView *view);
+ extern WineMetalSwapChain_id macdrv_create_view_swapchain(WineContentView *view);
+-extern WineMetalSwapChain_id macdrv_create_offscreen_swapchain(void* hwnd, CGRect bounds);
++extern WineMetalSwapChain_id macdrv_create_offscreen_swapchain(void* toplevel, CGRect frame);
++extern void macdrv_move_offscreen_swapchain(WineMetalSwapChain_id swapchain, void* toplevel, CGRect frame);
+ extern CAMetalLayer *macdrv_swapchain_get_layer(WineMetalSwapChain_id swapchain);
+ extern void macdrv_destroy_swapchain(WineMetalSwapChain_id swapchain);
+ extern void macdrv_window_create_ca_layer_host_view(WineWindow *window, unsigned int context_id);
++extern void macdrv_window_move_ca_layer_host_view(WineWindow *window, unsigned int context_id, CGRect frame);
+ extern void macdrv_window_release_ca_layer_host_view(WineWindow *window, unsigned int context_id);
+ extern void macdrv_create_remote_layer(void* hwnd, unsigned int context_id);
++extern void macdrv_move_remote_layer(void* hwnd, unsigned int context_id, CGRect frame);
+ extern void macdrv_release_remote_layer(void* hwnd, unsigned int context_id);
+ extern bool macdrv_get_view_backing_size(WineContentView *view, int backing_size[2]);
+ extern void macdrv_set_view_backing_size(WineContentView *view, const int backing_size[2]);
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1118,6 +1118,11 @@
+ 
+     TRACE("%s\n", debugstr_client_surface(client));
+ 
++    if (surface->remote)
++    {
++        macdrv_move_offscreen_swapchain(surface->metal_swapchain, toplevel, cgrect_from_rect(client->monitor_rect));
++        return;
++    }
+     if (!(data = get_win_data(toplevel))) return;
+     macdrv_set_view_frame(surface->cocoa_view, cgrect_from_rect(client->monitor_rect));
+     macdrv_set_view_superview(surface->cocoa_view, toplevel == hwnd ? NULL : data->client_view, data->cocoa_window, NULL, NULL);
+@@ -1187,16 +1192,11 @@
+     }
+     else
+     {
+-        RECT rect;
+-
+-        if (NtUserGetAncestor(hwnd, GA_ROOT) != hwnd)
+-        {
+-            FIXME("Cross-process child window Metal swapchains are not implemented\n");
+-            return false;
+-        }
+-
+-        if (!NtUserGetClientRect(hwnd, &rect, NtUserGetWinMonitorDpi(hwnd, MDT_RAW_DPI))) return false;
+-        surface->metal_swapchain = macdrv_create_offscreen_swapchain(hwnd, cgrect_from_rect(rect));
++        /* The window belongs to another process, for example a browser's GPU process draws into the window
++           of the main process. The process that owns the top-level window hosts the layer. */
++        surface->metal_swapchain = macdrv_create_offscreen_swapchain(surface->client.toplevel,
++                                                                     cgrect_from_rect(surface->client.monitor_rect));
++        surface->remote = surface->metal_swapchain != NULL;
+     }
+ 
+     return surface->metal_swapchain != NULL;
+@@ -1576,6 +1576,17 @@
+             release_win_data(data);
+         }
+         return 0;
++    case WM_MACDRV_MOVE_REMOTE_LAYER:
++        if ((data = get_win_data(hwnd)))
++        {
++            RECT rect;
++
++            SetRect(&rect, (short)wp, (short)(wp >> 16), (short)(wp >> 32), (short)(wp >> 48));
++            TRACE("WM_MACDRV_MOVE_REMOTE_LAYER context_id %u rect %s\n", (unsigned int)lp, wine_dbgstr_rect(&rect));
++            if (data->cocoa_window) macdrv_window_move_ca_layer_host_view(data->cocoa_window, (unsigned int)lp, cgrect_from_rect(rect));
++            release_win_data(data);
++        }
++        return 0;
+     case WM_MACDRV_RELEASE_REMOTE_LAYER:
+         if ((data = get_win_data(hwnd)))
+         {
+@@ -1594,6 +1605,16 @@
+ void macdrv_create_remote_layer(void* hwnd_ptr, unsigned int context_id)
+ {
+     NtUserPostMessage((HWND)hwnd_ptr, WM_MACDRV_CREATE_REMOTE_LAYER, 0, context_id);
++}
++
++
++void macdrv_move_remote_layer(void* hwnd_ptr, unsigned int context_id, CGRect frame)
++{
++    RECT rect = rect_from_cgrect(frame);
++
++    NtUserPostMessage((HWND)hwnd_ptr, WM_MACDRV_MOVE_REMOTE_LAYER,
++                      (WPARAM)(WORD)rect.left | (WPARAM)(WORD)rect.top << 16 |
++                      (WPARAM)(WORD)rect.right << 32 | (WPARAM)(WORD)rect.bottom << 48, context_id);
+ }
+ 
+ 

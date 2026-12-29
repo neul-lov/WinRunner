@@ -21,7 +21,7 @@ public enum SteamInstall {
         let setup = try files.newDownload(named: "SteamSetup.exe")
         try FileManager.default.moveItem(at: file, to: setup)
         let code = try await withCheckedThrowingContinuation { (done: CheckedContinuation<Int32, Error>) in
-            do { try runner.start(files.windowsPath(setup), arguments: ["/S"]) { done.resume(returning: $0) } } catch { done.resume(throwing: error) }
+            do { try runner.start(files.windowsPath(setup), arguments: ["/S"]) { code, _ in done.resume(returning: code) } } catch { done.resume(throwing: error) }
         }
         guard code == 0, isInstalled(in: runner.bottle) else { throw RunnerError.commandFailed("스팀 설치", code) }
         try? FileManager.default.removeItem(at: setup)

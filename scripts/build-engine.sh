@@ -58,6 +58,10 @@ patch -d "$work/wine-11.23" -p1 < "$app/engine/winegstreamer-nv12.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/winecoreaudio-follow-default.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/rtworkq-io-threads.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/winhttp-local-wpad.patch"
+# 고치지 않은 윈도우 프로그램이 그대로 돌아가게 하는 것들. 이유는 각 파일의 앞부분에 있다.
+for fix in winemac-remote-layer kernelbase-korean-era wineserver-empty-relocs ntdll-writecopy ntdll-font-paths; do
+  patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
+done
 mkdir -p "$work/inotify/sys"
 cp "$downloads/libinotify-20240724.h" "$work/inotify/sys/inotify.h"
 ln -s "$base/Wine Devel.app/Contents/Resources/wine/lib/libinotify.0.dylib" "$work/inotify/libinotify.dylib"
@@ -76,6 +80,7 @@ arch -x86_64 /usr/bin/make -j8 dlls/winemac.drv/winemac.so dlls/winecoreaudio.dr
   dlls/mfreadwrite/x86_64-windows/mfreadwrite.dll dlls/msvproc/x86_64-windows/msvproc.dll \
   dlls/winegstreamer/x86_64-windows/winegstreamer.dll \
   dlls/rtworkq/x86_64-windows/rtworkq.dll dlls/rtworkq/i386-windows/rtworkq.dll \
+  dlls/kernelbase/x86_64-windows/kernelbase.dll dlls/kernelbase/i386-windows/kernelbase.dll \
   dlls/winhttp/x86_64-windows/winhttp.dll dlls/winhttp/i386-windows/winhttp.dll > make.log 2>&1
 
 stop_if_running # 만드는 몇 분 사이에 켰을 수도 있다.
@@ -110,6 +115,8 @@ cp dlls/winegstreamer/x86_64-windows/winegstreamer.dll "$lib/x86_64-windows/"
 # 영상 여러 개를 동시에 열 때와, 스팀이 켜지며 없는 주소를 찾을 때 멈추지 않게 한다.
 for arch in x86_64 i386; do
   cp dlls/rtworkq/$arch-windows/rtworkq.dll dlls/winhttp/$arch-windows/winhttp.dll "$lib/$arch-windows/"
+  # 한국어 윈도우에서 Inno Setup 7으로 만든 설치 프로그램이 켜지자마자 죽지 않게 한다.
+  cp dlls/kernelbase/$arch-windows/kernelbase.dll "$lib/$arch-windows/"
 done
 cp server/wineserver "$wine/bin/"
 # 공식 빌드처럼 엔진에 든 라이브러리를 찾게 한다.

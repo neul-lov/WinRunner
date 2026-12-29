@@ -32,7 +32,7 @@ func 진짜_보틀에서_맥_폴더가_닫혀_있다() async throws {
     func type(_ path: String, with runner: WineRunner) async throws -> String {
         await withCheckedContinuation { done in
             do {
-                try runner.start("cmd.exe", arguments: ["/c", "type", path]) { _ in done.resume() }
+                try runner.start("cmd.exe", arguments: ["/c", "type", path]) { _, _ in done.resume() }
             } catch {
                 Issue.record(error)
                 done.resume()

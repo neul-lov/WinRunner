@@ -134,7 +134,7 @@ func 도우미가_창을_찾고_닫는다() async throws {
     let helper = try runner.startHelper { message in
         if case .windows(let w) = message { Task { await seen.set(w) } }
     } onExit: { Task { await seen.end() } }
-    try runner.start("start.exe", arguments: ["C:\\a b.txt"]) { _ in }
+    try runner.start("start.exe", arguments: ["C:\\a b.txt"]) { _, _ in }
 
     func wait(_ what: String, until done: ([BottleWindow]) -> Bool) async throws -> BottleWindow? {
         for _ in 0..<150 {

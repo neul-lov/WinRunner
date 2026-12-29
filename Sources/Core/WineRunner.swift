@@ -16,10 +16,10 @@ public struct WineRunner: Sendable {
         self.init(workspace: workspace, bottle: bottle, engine: try workspace.engine(id: bottle.config.engineID))
     }
 
-    /// 프로그램을 시작하고 바로 돌아온다. 끝나면 onExit에 종료 코드를 넘긴다. 돌려주는 값은 로그 파일이다.
+    /// 프로그램을 시작하고 바로 돌아온다. 끝나면 onExit에 종료 코드와 로그 파일을 넘긴다. 돌려주는 값은 로그 파일이다.
     @discardableResult
     public func start(_ program: String, arguments: [String] = [],
-                      onExit: @escaping @Sendable (Int32) -> Void) throws -> URL {
+                      onExit: @escaping @Sendable (Int32, URL) -> Void) throws -> URL {
         try prepare()
         let arguments = SteamScreen.isReady(bottle.prefix) ? SteamScreen.arguments(for: program, arguments) : arguments
         let log = try workspace.newLogFile(for: bottle, program: program)
@@ -44,7 +44,7 @@ public struct WineRunner: Sendable {
             _ = try? output.seekToEnd()
             try? output.write(contentsOf: Data("----\n종료: \(Date().formatted(.iso8601)), 코드 \(code)\n".utf8))
             try? output.close()
-            onExit(code)
+            onExit(code, log)
         }
         try process.run()
         return log
@@ -57,7 +57,9 @@ public struct WineRunner: Sendable {
         }
         SteamScreen.keepFixed(self)
         KoreanFonts.linkFiles(prefix: bottle.prefix)
+        KoreanFonts.linkSystemFonts(prefix: bottle.prefix, engine: engine.sharedData)
         try addGraphicsFiles()
+        try SharedRuntimes.install(engine: engine.sharedData, prefix: bottle.prefix)
         guard !isActive() else { return }
         // Wine은 켜질 때마다 맥 이름(예: macbook.local)에서 도메인 'local'을 가져와 'wpad.local'이라는 프록시 서버를 찾는다.
         // 없는 이름에도 주소를 돌려주는 통신사에서는 스팀 업데이트가 그 주소를 기다리다 멈추므로 도메인을 비운다.

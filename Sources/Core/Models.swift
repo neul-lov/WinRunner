@@ -53,6 +53,8 @@ public struct Engine: Equatable, Sendable, Identifiable {
     }
     /// 윈도우용 DLL이 있는 폴더(x86_64-windows, i386-windows)의 위치
     var library: URL { wine.deletingLastPathComponent().deletingLastPathComponent().appending(path: "lib/wine") }
+    /// Wine Mono와 Gecko가 든 폴더
+    var sharedData: URL { wine.deletingLastPathComponent().deletingLastPathComponent().appending(path: "share/wine") }
 }
 
 /// 보틀 폴더의 bottle.json

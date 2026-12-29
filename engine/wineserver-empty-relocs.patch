@@ -1,0 +1,59 @@
+Subject: server: Load programs with an empty relocation directory at their own base.
+Licence: LGPL-2.1-or-later, same as Wine. Written for WinRunner (2026-12-30).
+
+Some installers made with NSIS have a relocation directory that points to zeros. Wine moved such a program, nothing was
+relocated, and it crashed at start (OpenRA 20250330).
+--- a/server/mapping.c
++++ b/server/mapping.c
+@@ -725,6 +725,31 @@
+         if (size > dir_size) size = dir_size;
+         if (size > file_size) size = file_size;
+         return pread( unix_fd, dir, size, file_start + va - sec[i].VirtualAddress );
++    }
++    return 0;
++}
++
++/* check whether the start of a data directory has no data in the file, or only zeros */
++static int is_zero_data( size_t va, size_t size, size_t align_mask, int unix_fd,
++                         IMAGE_SECTION_HEADER *sec, unsigned int nb_sec )
++{
++    size_t map_size, file_size, offset;
++    off_t file_start;
++    unsigned int i;
++    char buffer[16];
++
++    assert( size <= sizeof(buffer) );
++    for (i = 0; i < nb_sec; i++)
++    {
++        if (va < sec[i].VirtualAddress) continue;
++        offset = va - sec[i].VirtualAddress;
++        get_section_sizes( &sec[i], align_mask, &map_size, &file_start, &file_size );
++        if (offset >= map_size) continue;
++        if (offset >= file_size) return 1;
++        size = min( size, file_size - offset );
++        if (pread( unix_fd, buffer, size, file_start + offset ) != size) return 0;
++        while (size) if (buffer[--size]) return 0;
++        return 1;
+     }
+     return 0;
+ }
+@@ -1059,6 +1084,19 @@
+                 mapping->image.image_flags |= IMAGE_FLAGS_ComPlusNativeReady;
+             if (clr.Flags & COMIMAGE_FLAGS_32BITPREFERRED)
+                 mapping->image.image_flags |= IMAGE_FLAGS_ComPlusPrefer32bit;
++        }
++    }
++
++    /* Some installers made with NSIS have a relocation directory that points to empty data, because
++       makensis moves the sections without updating it. Such a program only works at its own base. */
++    if (rel_dir && (mapping->image.image_flags & IMAGE_FLAGS_ImageDynamicallyRelocated) &&
++        !(mapping->image.image_charact & IMAGE_FILE_DLL))
++    {
++        if (is_zero_data( rel_dir->VirtualAddress, sizeof(IMAGE_BASE_RELOCATION), align_mask,
++                          unix_fd, sec, nt.FileHeader.NumberOfSections ))
++        {
++            mapping->image.image_flags &= ~IMAGE_FLAGS_ImageDynamicallyRelocated;
++            mapping->image.image_charact |= IMAGE_FILE_RELOCS_STRIPPED;
+         }
+     }
+ 
