@@ -310,6 +310,16 @@ struct SettingsView: View {
                     }
                 }
             }
+            if let runner = mode.runner, runner.engine.upscales {
+                ForEach(runner.steamGames()) { game in
+                    SettingRow(title: "화면 선명하게 키우기: \(game.name)", detail: "끄면 맥이 덜 일합니다. 스팀을 껐다 켠 뒤부터 적용됩니다.") {
+                        Toggle("", isOn: Binding { settings.upscaleOff[game.id] == nil } set: { on in
+                            let programs = on ? [] : runner.programs(of: game)
+                            if on || !programs.isEmpty { settings.upscaleOff[game.id] = on ? nil : programs }
+                        }).toggleStyle(.switch).labelsHidden()
+                    }
+                }
+            }
             SettingRow(title: "설치된 앱", detail: "프로그램 제거 창을 엽니다.") {
                 Button("프로그램 제거") {
                     mode.run(BottleProgram(name: "프로그램 제거", kind: .control, command: "uninstaller.exe", arguments: []))

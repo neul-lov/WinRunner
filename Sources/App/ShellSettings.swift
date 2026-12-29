@@ -1,3 +1,4 @@
+import Core
 import SwiftUI
 
 /// 윈도우 모드의 개인 설정. 앱을 껐다 켜도 남는다.
@@ -22,6 +23,8 @@ final class ShellSettings {
     var discordApp: String { didSet { store.set(discordApp, forKey: "shell.discordApp") } }
     /// 프로필에 띄우지 않을 스팀 게임의 번호. 사용자가 고르지 않은 게임은 새로 설치한 것도 모두 띄운다.
     var discordHidden: Set<String> { didSet { store.set(discordHidden.sorted(), forKey: "shell.discordHidden") } }
+    /// 화면 선명하게 키우기를 끈 스팀 게임의 번호와 실행 파일 이름
+    var upscaleOff: [String: [String]] { didSet { GameGraphics.save(upscaleOff, in: store) } }
     var pinned: [String] { didSet { store.set(pinned, forKey: "shell.pinned") } }
     var recent: [String] { didSet { store.set(recent, forKey: "shell.recent") } }
 
@@ -35,6 +38,7 @@ final class ShellSettings {
         discord = store.object(forKey: "shell.discord") as? Bool ?? true
         discordApp = store.string(forKey: "shell.discordApp") ?? ""
         discordHidden = Set(store.stringArray(forKey: "shell.discordHidden") ?? [])
+        upscaleOff = GameGraphics.off(in: store)
         pinned = store.stringArray(forKey: "shell.pinned") ?? []
         recent = store.stringArray(forKey: "shell.recent") ?? []
     }

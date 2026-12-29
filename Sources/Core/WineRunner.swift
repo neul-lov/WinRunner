@@ -166,6 +166,7 @@ public struct WineRunner: Sendable {
         for (name, value) in engine.manifest.environment ?? [:] where name.hasPrefix("WINE") || name.hasPrefix("DXMT_") {
             env[name] = value
         }
+        if engine.upscales { env["DXMT_CONFIG"] = GameGraphics.config(env["DXMT_CONFIG"], off: GameGraphics.off()) }
         env["WINEPREFIX"] = bottle.prefix.path
         env["WINEDEBUG"] = "fixme-all"
         // 그래픽 변환 도구는 오류만 남긴다. 기본값은 실행할 때마다 기능 목록을 150줄 넘게 쓴다.
