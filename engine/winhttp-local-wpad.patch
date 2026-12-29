@@ -1,0 +1,21 @@
+없는 주소에도 자기 서버를 알려 주는 인터넷에서 스팀이 켜질 때마다 1분 넘게 멈춰 있던 것을 고친다. 맥 이름의 .local은 DNS 도메인이 아니므로 wpad.local을 찾지 않는다.
+
+--- a/dlls/winhttp/session.c
++++ b/dlls/winhttp/session.c
+@@ -1844,8 +1844,16 @@
+ 
+     if (!(fqdn = get_computer_name( ComputerNamePhysicalDnsFullyQualified ))) return NULL;
+     if (!(domain = get_computer_name( ComputerNamePhysicalDnsDomain )))
++    {
++        free( fqdn );
++        return NULL;
++    }
++    /* A Mac without a DNS domain is called "name.local", which belongs to mDNS. DNS has no such domain, but some
++     * providers answer every unknown name with their own server and then wpad.local hangs for a minute. */
++    if (!wcsicmp( domain, L"local" ))
+     {
+         free( fqdn );
++        free( domain );
+         return NULL;
+     }
+     p = fqdn;

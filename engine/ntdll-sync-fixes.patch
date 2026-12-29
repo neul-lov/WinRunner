@@ -1,0 +1,212 @@
+ntdll-sync.patch(msync)에서 프로그램이 영원히 멈출 수 있는 곳을 고친다. ntdll-sync.patch 다음에 넣고, ntdll.so와 wineserver를 함께 바꾼다.
+여럿을 한꺼번에 기다리다 실패해 되돌려 놓을 때 다른 스레드를 깨우지 않던 것, 이미 가지고 있던 뮤텍스를 되돌리며 잃던 것, 주인이 죽은 뮤텍스를 제한 시간도 없이 기다리던 것. 시험은 engine/tests/msync.c.
+코드를 읽고 함께 고친 것(재현은 못 함): 공유 메모리 목록을 늘릴 때 옮기던 것, 기다림 등록을 하나 덜 지우던 것, 알림 대상의 기다리는 수를 줄이지 않던 것, 물건을 새로 만들 때 쓰는 번호를 모두 훑어 찾던 것.
+
+--- a/dlls/ntdll/unix/msync.c
++++ b/dlls/ntdll/unix/msync.c
+@@ -386,6 +386,8 @@
+                 if (refs < 0)
+                     __atomic_store_n( &obj->multiple_waiters, 0, __ATOMIC_SEQ_CST);
+             }
++            if (alert_obj)
++                __atomic_sub_fetch( &((struct event *)alert_obj_shm)->multiple_waiters, 1, __ATOMIC_SEQ_CST );
+             return STATUS_PENDING;
+         }
+     }
+@@ -425,6 +427,9 @@
+ }
+ 
+ static const mach_vm_size_t shm_tid_size = 64 * 1024 * 1024; /* 64 MB to index 24 bit tids */
++/* Room for every 28-bit index from the start (untouched pages cost nothing): other threads read the array without a
++ * lock, so growing it with realloc() could pull it away from under them. */
++#define SHM_ADDRS_MAX (1 << 18)
+ static void **shm_addrs;
+ static int shm_addrs_size;  /* length of the allocated shm_addrs array */
+ static long pagesize;
+@@ -615,8 +620,8 @@
+ 
+     pagesize = (long)vm_kernel_page_size;
+ 
+-    shm_addrs = calloc( 128, sizeof(shm_addrs[0]) );
+-    shm_addrs_size = 128;
++    shm_addrs = calloc( SHM_ADDRS_MAX, sizeof(shm_addrs[0]) );
++    shm_addrs_size = SHM_ADDRS_MAX;
+ 
+     /* Bootstrap mach wineserver communication */
+ 
+@@ -969,10 +974,11 @@
+ 
+         while (1)
+         {
+-            BOOL abandoned;
++            ULONGLONG abandoned; /* one bit for each object */
+ 
+ tryagain:
+-            abandoned = FALSE;
++            abandoned = 0;
++            status = STATUS_SUCCESS;
+ 
+             /* First step: try to wait on each object in sequence. */
+ 
+@@ -981,11 +987,13 @@
+                 if (((struct mutex *)objs_shm[i])->msync_type == MSYNC_MUTEX)
+                 {
+                     struct mutex *mutex = (struct mutex *)objs_shm[i];
++                    int tid;
+ 
+                     if (mutex->tid == current_tid)
+                         continue;
+ 
+-                    while (__atomic_load_n( &mutex->tid, __ATOMIC_SEQ_CST ))
++                    /* An abandoned mutex (~0) can be taken, so there is nothing to wait for. */
++                    while ((tid = __atomic_load_n( &mutex->tid, __ATOMIC_SEQ_CST )) && tid != ~0)
+                     {
+                         status = do_single_wait( objs[i], objs_shm[i], alert_obj, alert_obj_shm, timeout ? &end : NULL, current_tid );
+                         if (status != STATUS_PENDING)
+@@ -1047,7 +1055,7 @@
+                     if (__sync_val_compare_and_swap( &mutex->tid, tid, current_tid ) != tid)
+                         goto tooslow;
+                     if (tid == ~0)
+-                        abandoned = TRUE;
++                        abandoned |= 1ull << i;
+                     break;
+                 }
+                 case MSYNC_SEMAPHORE:
+@@ -1103,23 +1111,26 @@
+                 case MSYNC_MUTEX:
+                 {
+                     struct mutex *mutex = (struct mutex *)objs_shm[i];
+-                    /* HACK: This won't do the right thing with abandoned
+-                     * mutexes, but fixing it is probably more trouble than
+-                     * it's worth. */
+-                    __atomic_store_n( &mutex->tid, 0, __ATOMIC_SEQ_CST );
++                    /* Its count is still 0 if we took it just now. Otherwise we owned it before this wait and keep it. */
++                    if (mutex->count) break;
++                    __atomic_store_n( &mutex->tid, (abandoned >> i) & 1 ? ~0 : 0, __ATOMIC_SEQ_CST );
++                    signal_all( mutex, objs[i] );
+                     break;
+                 }
+                 case MSYNC_SEMAPHORE:
+                 {
+                     struct semaphore *semaphore = (struct semaphore *)objs_shm[i];
+                     __sync_fetch_and_add( &semaphore->count, 1 );
++                    signal_all( semaphore, objs[i] );
+                     break;
+                 }
+                 case MSYNC_AUTO_EVENT:
+                 case MSYNC_AUTO_SERVER:
+                 {
+                     struct event *event = (struct event *)objs_shm[i];
++                    /* Another thread may have found the event taken and gone to sleep, so wake it. */
+                     __atomic_store_n( &event->signaled, 1, __ATOMIC_SEQ_CST );
++                    signal_all( event, objs[i] );
+                     break;
+                 }
+                 default:
+--- a/server/msync.c
++++ b/server/msync.c
+@@ -281,6 +281,9 @@
+     mach_msg_port_descriptor_t descriptor;
+ } mach_map_message_reply_t;
+ 
++/* Room for every 28-bit index from the start (untouched pages cost nothing): other threads read the array without a
++ * lock, so growing it with realloc() could pull it away from under them. */
++#define SHM_ADDRS_MAX (1 << 18)
+ static void **shm_addrs;
+ static int shm_addrs_size;  /* length of the allocated shm_addrs array */
+ 
+@@ -375,8 +378,42 @@
+ };
+ 
+ static unsigned int last_allocated_idx = 1;
+-static unsigned int last_destroyed_idx = UINT32_MAX;
+ 
++/* Freed indices, so that making an object does not search through all the ones in use. The message thread
++ * adds to the list and the main thread takes from it. */
++static pthread_mutex_t free_idx_mutex = PTHREAD_MUTEX_INITIALIZER;
++static unsigned int *free_idx;
++static unsigned int free_idx_count, free_idx_size;
++
++static void push_free_idx( unsigned int shm_idx )
++{
++    pthread_mutex_lock( &free_idx_mutex );
++    if (free_idx_count == free_idx_size)
++    {
++        unsigned int new_size = max( free_idx_size * 2, 1024 );
++        unsigned int *new_idx = realloc( free_idx, new_size * sizeof(*free_idx) );
++
++        if (new_idx)
++        {
++            free_idx = new_idx;
++            free_idx_size = new_size;
++        }
++    }
++    /* without memory the index is just never used again */
++    if (free_idx_count < free_idx_size) free_idx[free_idx_count++] = shm_idx;
++    pthread_mutex_unlock( &free_idx_mutex );
++}
++
++static unsigned int pop_free_idx(void)
++{
++    unsigned int shm_idx = 0;
++
++    pthread_mutex_lock( &free_idx_mutex );
++    if (free_idx_count) shm_idx = free_idx[--free_idx_count];
++    pthread_mutex_unlock( &free_idx_mutex );
++    return shm_idx;
++}
++
+ static inline void destroy_all_internal( unsigned int shm_idx )
+ {
+     struct msync_shm *obj = get_shm( shm_idx );
+@@ -390,7 +427,7 @@
+ 
+     refcount = __atomic_sub_fetch( &obj->refcount, 1, __ATOMIC_SEQ_CST );
+ 
+-    if (!refcount) last_destroyed_idx = shm_idx;
++    if (!refcount) push_free_idx( shm_idx );
+ }
+ 
+ /*
+@@ -508,7 +545,7 @@
+             val = __atomic_load_n( &obj->low, __ATOMIC_SEQ_CST );
+             if ((is_mutex && (val == 0 || val == ~0 || val == tid)) || (!is_mutex && val != 0))
+             {
+-                if (i > 1) unregister_wait( &receive_message, tid, i );
++                if (i > 0) unregister_wait( &receive_message, tid, i );
+                 wake_tid( tid );
+                 break;
+             }
+@@ -580,8 +617,8 @@
+ 
+     pagesize = (long)vm_kernel_page_size;
+ 
+-    shm_addrs = calloc( 128, sizeof(shm_addrs[0]) );
+-    shm_addrs_size = 128;
++    shm_addrs = calloc( SHM_ADDRS_MAX, sizeof(shm_addrs[0]) );
++    shm_addrs_size = SHM_ADDRS_MAX;
+ 
+     kr = mach_vm_map( mach_task_self(), (mach_vm_address_t *)&shm_tid_map, shm_tid_size, 0, VM_FLAGS_ANYWHERE,
+                       MACH_PORT_NULL, 0, FALSE, VM_PROT_DEFAULT, VM_PROT_DEFAULT, VM_INHERIT_SHARE );
+@@ -706,19 +743,9 @@
+     unsigned int shm_idx;
+     struct msync_shm *shm;
+ 
+-    shm_idx = min( last_destroyed_idx, last_allocated_idx + 1 );
++    if (!(shm_idx = pop_free_idx())) shm_idx = ++last_allocated_idx;
+ 
+-    for(;;)
+-    {
+-        shm = get_shm( shm_idx );
+-        if (!__atomic_load_n( &shm->refcount, __ATOMIC_SEQ_CST ))
+-            break;
+-
+-        shm_idx++;
+-    }
+-
+-    last_allocated_idx = shm_idx;
+-
++    shm = get_shm( shm_idx );
+     assert(shm);
+     shm->low = low;
+     shm->high = high;

@@ -1,0 +1,15 @@
+영상 4개를 동시에 열면 서로를 기다리며 영원히 멈추던 것을 고친다. 시험은 engine/tests/open-videos.c.
+
+--- a/dlls/rtworkq/queue.c
++++ b/dlls/rtworkq/queue.c
+@@ -355,6 +355,10 @@
+     InitializeCriticalSection(&queue->cs);
+ 
+     max_thread = (desc->queue_type == RTWQ_STANDARD_WORKQUEUE || desc->queue_type == RTWQ_WINDOW_WORKQUEUE) ? 1 : 4;
++
++    /* Items of the I/O queue wait for other items of it: resolving a URL synchronously takes a second one.
++     * With only 4 threads, 4 videos opened at the same time wait for each other forever. */
++    if (queue == &system_queues[SYS_QUEUE_IO]) max_thread = 64;
+ 
+     SetThreadpoolThreadMinimum(queue->pool, 1);
+     SetThreadpoolThreadMaximum(queue->pool, max_thread);
