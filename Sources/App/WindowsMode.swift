@@ -444,7 +444,17 @@ final class WindowsMode {
         bring(.shell(window))
     }
 
-    func shellClosed(_ window: ShellWindow) { shellWindows.removeAll { $0 === window } }
+    func shellClosed(_ window: ShellWindow) {
+        shellWindows.removeAll { $0 === window }
+        returnToGame()
+    }
+
+    /// 전체 화면 게임 위에 띄운 창을 모두 치웠으면 하던 게임으로 돌아간다.
+    private func returnToGame() {
+        guard isOn, !isLocked, !shellWindows.contains(where: \.isOverGame),
+              let game = windows.first(where: { fullScreenWindows.contains($0.id) }) else { return }
+        bring(game)
+    }
 
     /// 보틀 안의 모든 윈도우 프로그램을 바로 끝낸다. 도우미도 함께 끝나 곧 다시 시작된다.
     func stopAllPrograms() {
@@ -467,7 +477,8 @@ final class WindowsMode {
 
     /// 윈도우 프로그램이 연 인터넷 주소를 인터넷 창으로 보여 준다.
     private func openLinks() {
-        guard let runner, !isLocked, !isGaming else { return }
+        // 게임의 계정 연결은 로그인 페이지를 열고 기다린다. 전체 화면이라고 미루면 게임이 먼저 포기하므로 게임 위에 바로 띄운다.
+        guard let runner, !isLocked else { return }
         for url in WebLinks.take(from: runner.bottle) { openPage(url) }
     }
 
@@ -572,6 +583,7 @@ final class WindowsMode {
             w.isMinimizedInMode = true
             w.orderOut(nil)
             wake()
+            returnToGame()
         }
     }
 
@@ -582,6 +594,7 @@ final class WindowsMode {
         case .wine(let w): bring(w)
         case .shell(let w):
             w.isMinimizedInMode = false
+            w.level = isGaming ? .modeOverGame : .modeWindow
             NSApp.activate()
             w.makeKeyAndOrderFront(nil)
             wake()
@@ -677,6 +690,7 @@ final class WindowsMode {
         // 다른 데스크탑에 있을 때 앞으로 부르면 창이 그 데스크탑으로 따라간다.
         guard desktop?.isOnActiveSpace != false else { return sync() }
         raiseTurn += 1
+        shellWindows.forEach { $0.level = .modeWindow } // 게임 위에 띄운 창이 고른 창을 가리지 않게 한다.
         // macOS는 지금 활성인 앱이 양보해야만 다른 앱을 앞으로 보내 준다.
         NSApp.activate()
         helper?.send(.activate(window.id))
@@ -884,6 +898,8 @@ final class WindowsMode {
             if game {
                 closeFlyout()
                 titleBars.removeAll()
+            } else {
+                shellWindows.forEach { $0.level = .modeWindow }
             }
             setInput(on: !game)
         }
@@ -1281,6 +1297,8 @@ final class WindowsMode {
         if isLocked {
             NSApp.activate()
             lock?.makeKeyAndOrderFront(nil)
+        } else if let top = shellWindows.last(where: \.isOverGame) {
+            bring(.shell(top))
         } else if let last = lastFocused, let window = taskWindows.first(where: { $0.id == last && !$0.isMinimized }) {
             bring(window)
         } else {

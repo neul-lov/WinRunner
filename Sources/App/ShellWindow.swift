@@ -31,6 +31,7 @@ final class ShellWindow: NSPanel {
     @ObservationIgnored let kind: Kind
     var isMinimizedInMode = false
     private(set) var isKey = false
+    var isOverGame: Bool { level == .modeOverGame && !isMinimizedInMode }
     private(set) var isMaximizedInMode = false
     @ObservationIgnored private var area: NSRect
     @ObservationIgnored private var frameBefore: NSRect?
