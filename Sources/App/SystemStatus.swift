@@ -17,9 +17,9 @@ final class SystemStatus {
     @ObservationIgnored private let monitor = NWPathMonitor()
 
     init() {
-        monitor.pathUpdateHandler = { path in
+        monitor.pathUpdateHandler = { [weak self] path in
             let ok = path.status == .satisfied
-            Task { @MainActor [weak self] in self?.online = ok }
+            Task { @MainActor in self?.online = ok }
         }
         monitor.start(queue: .main)
         refresh()
@@ -62,14 +62,14 @@ final class SystemStatus {
         AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
     }
 
-    private func read<T>(_ selector: AudioObjectPropertySelector, _ initial: T) -> T? {
+    private func read<T: BitwiseCopyable>(_ selector: AudioObjectPropertySelector, _ initial: T) -> T? {
         guard let device else { return nil }
         var address = address(selector), value = initial, size = UInt32(MemoryLayout<T>.size)
         guard AudioObjectHasProperty(device, &address) else { return nil }
         return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr ? value : nil
     }
 
-    private func write<T>(_ selector: AudioObjectPropertySelector, _ value: T) {
+    private func write<T: BitwiseCopyable>(_ selector: AudioObjectPropertySelector, _ value: T) {
         guard let device else { return }
         var address = address(selector), value = value
         AudioObjectSetPropertyData(device, &address, 0, nil, UInt32(MemoryLayout<T>.size), &value)

@@ -38,8 +38,8 @@ struct ContentView: View {
         }
         .task(id: model.selection) {
             while !Task.isCancelled {
-                // 윈도우 모드에서는 이 창이 보이지 않으므로 상태 확인을 쉰다.
-                if !model.windowsMode.isOn {
+                // 창을 닫았거나 윈도우 모드에 있으면 상태 확인을 쉰다. 확인할 때마다 Wine 프로그램을 하나씩 켜기 때문이다.
+                if model.isManagerVisible() {
                     if model.busy == nil { model.reload() }
                     await model.refresh()
                 }

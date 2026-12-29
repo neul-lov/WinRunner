@@ -28,7 +28,7 @@ enum SelfTest {
 
     static func dim(_ window: NSWindow) {
         guard isInvisible else { return }
-        window.alphaValue = 0
+        window.alphaValue = ModePanel.opaque
         window.ignoresMouseEvents = true
     }
 
@@ -62,7 +62,10 @@ enum SelfTest {
         case "parkedelsewhere": print("elsewhere", mode.isParkedElsewhere)
         case "reopen": _ = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: false)
         case "unhide": NSApp.unhide(nil) // Command+Tab으로 고른 것과 같다.
+        case "dolock": mode.showLock()
         case "manager": mode.openManager()
+        case "closemanager": NSApp.windows.first { $0.frameAutosaveName == "manager" }?.close()
+        case "watching": print("watching", model.isManagerVisible())
         case "quit": NSApp.terminate(nil)
         case "hotkey":
             if let hotKey = model.hotKey { HotKey.fire(hotKey.id) }
@@ -76,7 +79,13 @@ enum SelfTest {
         case "refit": mode.rebuild()
         case "closeshell": mode.shellWindows.last?.close()
         case "shells": for w in mode.shellWindows { print("shell", w.kind.name, w.kind.title, w.isMinimizedInMode, w.isMaximizedInMode, w.frame) }
-        case "wins": for w in mode.windows { print("win", w.title, w.isDialog, w.isQuiet, w.isMinimized, w.frame, w.executable) }
+        case "wins": for w in mode.windows { print("win", w.title, w.isDialog, w.isQuiet, w.isMinimized, w.isFocused, w.frame, w.executable) }
+        case "backdrop": // 쓸어넘기기에 치워 둔 것이 모두 돌아왔는지
+            print("backdrop", ([mode.desktop, mode.taskbar].compactMap { $0 } + mode.shellWindows).map { $0.alphaValue > 0 })
+        case "copy": mode.clipboard = (words.dropFirst(2).compactMap { name in mode.files?.drive.appending(path: name) }, words[1] == "move")
+        case "paste": if let folder = mode.files?.folder(at: words[1]) { mode.paste(into: folder) }
+        case "toast": print("toast", mode.toast ?? "-")
+        case "clipboard": print("clipboard", mode.clipboard?.urls.map(\.lastPathComponent) ?? [])
         case "showdesktop": mode.showDesktop()
         case "runbox": mode.openShell(.run)
         case "tab": mode.fireCommandTab()

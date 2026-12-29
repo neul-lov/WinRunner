@@ -150,7 +150,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.setContentSize(NSSize(width: 640, height: 380))
             window.center()
             window.setFrameAutosaveName("manager")
+            model.isManagerVisible = { [weak window] in window?.isVisible == true }
             window.collectionBehavior.insert(.moveToActiveSpace)
+            #if DEBUG
+            SelfTest.dim(window)
+            #endif
             manager = window
         }
         if model.windowsMode.isOn { model.windowsMode.leave(hiding: false) }

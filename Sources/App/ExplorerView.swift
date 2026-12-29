@@ -249,8 +249,26 @@ struct ExplorerView: View {
 extension WindowsMode {
     func paste(into folder: URL) {
         guard let files, let clipboard else { return }
-        attempt { try files.paste(clipboard.urls, into: folder, moving: clipboard.moving) }
-        if clipboard.moving { self.clipboard = nil }
+        let (urls, moving) = clipboard
+        if moving { self.clipboard = nil } // 두 번 붙여넣지 않게 먼저 비운다.
+        // 게임 폴더처럼 큰 것을 복사하는 동안에도 화면이 멈추지 않게 뒤에서 한다.
+        Task {
+            let slow = Task {
+                try await Task.sleep(for: .milliseconds(500))
+                show(moving ? "옮기는 중…" : "복사하는 중…", seconds: 3600)
+            }
+            let problem = await Task.detached { () -> String? in
+                do { try files.paste(urls, into: folder, moving: moving); return nil } catch { return error.localizedDescription }
+            }.value
+            slow.cancel()
+            if let problem {
+                show(problem)
+                // 옮기지 못하고 남은 것은 다시 붙여넣을 수 있게 돌려놓는다.
+                let left = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+                if moving, self.clipboard == nil, !left.isEmpty { self.clipboard = (left, true) }
+            } else if case .success = await slow.result { show(moving ? "옮겼습니다." : "복사했습니다.") }
+            filesChanged()
+        }
     }
 
     func trash(_ urls: [URL]) {

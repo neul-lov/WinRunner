@@ -91,10 +91,33 @@ static void put_wide(const WCHAR *s, int length) {
     for (int i = 0; i < n; i++) put((unsigned char)utf8[i] < ' ' ? ' ' : utf8[i]);
 }
 
+// 창을 띄운 실행 파일. 창이 살아 있는 동안 바뀌지 않으므로 창마다 한 번만 알아본다.
+static void put_path(HANDLE window) {
+    static struct { HANDLE window; DWORD pid, length; WCHAR path[1024]; } known[32];
+    static int next;
+    DWORD pid = 0;
+    int i;
+    GetWindowThreadProcessId(window, &pid);
+    for (i = 0; i < 32; i++) if (known[i].window == window && known[i].pid == pid) break;
+    if (i == 32) {
+        i = next;
+        known[i].window = 0;
+        known[i].length = 1024;
+        HANDLE process = OpenProcess(0x1000 /* QUERY_LIMITED_INFORMATION */, 0, pid);
+        if (!process) return;
+        BOOL ok = QueryFullProcessImageNameW(process, 0, known[i].path, &known[i].length);
+        CloseHandle(process);
+        if (!ok) return;
+        known[i].window = window;
+        known[i].pid = pid;
+        next = (next + 1) % 32;
+    }
+    put_wide(known[i].path, known[i].length);
+}
+
 static BOOL each(HANDLE window, LPARAM unused) {
-    static WCHAR title[512], path[1024];
+    static WCHAR title[512];
     RECT r;
-    DWORD pid = 0, length = 1024;
     int style = GetWindowLongW(window, -16 /* GWL_STYLE */);
     int caption = (style & 0xC00000) == 0xC00000 /* WS_CAPTION */;
     int extra = GetWindowLongW(window, -20 /* GWL_EXSTYLE */);
@@ -135,12 +158,7 @@ static BOOL each(HANDLE window, LPARAM unused) {
     int box[4] = { r.left, r.top, r.right - r.left, r.bottom - r.top };
     for (int i = 0; i < 4; i++) { put('\t'); put_number(box[i]); }
     put('\t');
-    GetWindowThreadProcessId(window, &pid);
-    HANDLE process = OpenProcess(0x1000 /* QUERY_LIMITED_INFORMATION */, 0, pid);
-    if (process) {
-        if (QueryFullProcessImageNameW(process, 0, path, &length)) put_wide(path, length);
-        CloseHandle(process);
-    }
+    put_path(window);
     put('\t');
     put_wide(title, title_length);
     put('\n');

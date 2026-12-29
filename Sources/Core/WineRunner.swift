@@ -106,8 +106,9 @@ public struct WineRunner: Sendable {
 
     /// 엔진을 새로 만들기 전에 켠 프로그램이 남아 있는지. 다시 켜야 새 엔진을 쓴다.
     public var isEngineOutdated: Bool {
-        let driver = engine.library.appending(path: "x86_64-unix/winemac.so").path
-        guard let built = try? FileManager.default.attributesOfItem(atPath: driver)[.modificationDate] as? Date else { return false }
+        let files = ["winemac.so", "ntdll.so"].map { engine.library.appending(path: "x86_64-unix/" + $0) } + [engine.wineserver]
+        guard let built = files.compactMap({ try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date }).max()
+        else { return false }
         return Leftovers.find(engine: engine.directory, bottle: bottle.directory)
             .contains { Leftovers.isUserProgram($0) && Leftovers.startDate(of: $0).map { $0 < built } ?? false }
     }

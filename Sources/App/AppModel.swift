@@ -25,6 +25,7 @@ final class AppModel {
     private(set) var log = ""
     var errorMessage: String?
     @ObservationIgnored var openManager: () -> Void = {}
+    @ObservationIgnored var isManagerVisible: () -> Bool = { false }
 
     var selected: Bottle? { bottles.first { $0.id == selection } }
 
@@ -48,7 +49,7 @@ final class AppModel {
         let workspace = workspace
         let state = await Task.detached {
             let active = (try? WineRunner(workspace: workspace, bottle: bottle))?.isActive() ?? false
-            let text = workspace.logFiles(for: bottle).first.map(workspace.readLog)
+            let text = workspace.logFiles(for: bottle).first.map { workspace.readLog($0, last: 100_000) }
             return (active, Isolation.outsideLinks(in: bottle.prefix).isEmpty, text ?? "")
         }.value
         guard selection == bottle.id else { return }
@@ -103,15 +104,18 @@ final class AppModel {
     func enterWindowsMode() {
         guard !windowsMode.isOn else { return }
         // Dock이나 Command+Tab으로 부르면 macOS가 윈도우 바탕화면이 있는 데스크탑으로 넘겨 준다. 먼저 기다려 보고, 아니면 여기에 연다.
-        if windowsMode.isParkedElsewhere, !isWaiting {
-            isWaiting = true
-            Task {
-                try? await Task.sleep(for: .milliseconds(600))
-                enterWindowsMode()
-                isWaiting = false
-            }
-            return
+        guard windowsMode.isParkedElsewhere else { return enterHere() }
+        guard !isWaiting else { return }
+        isWaiting = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            isWaiting = false
+            enterHere()
         }
+    }
+
+    private func enterHere() {
+        guard !windowsMode.isOn else { return }
         // 새로 연 앱은 바로 윈도우 화면으로 간다. 윈도우 프로그램은 앱과 따로 돌아 그대로 남는다.
         if busy == nil, !windowsMode.isDownloading, AppUpdate.restartIfNeeded() { return }
         guard busy == nil, let bottle = selected else {

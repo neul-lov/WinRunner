@@ -22,6 +22,14 @@ final class ModePanel: NSPanel {
     var onResignKey: (() -> Void)?
     private let takesKeys: Bool
 
+    /// 보이는 창의 불투명도. 투명한 시험에서는 눈에 띄지 않되 0(숨긴 것)과 구별되는 값을 쓴다.
+    static var opaque: CGFloat {
+        #if DEBUG
+        if SelfTest.isInvisible { return 0.002 }
+        #endif
+        return 1
+    }
+
     init(frame: NSRect, level: NSWindow.Level, takesKeys: Bool = false, content: some View) {
         self.takesKeys = takesKeys
         super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)

@@ -228,8 +228,9 @@ struct TaskbarView: View {
         let all = BottleProgram.builtIn + mode.catalog.installed
         let fixed = all.filter { $0.staysOnTaskbar || mode.settings.pinned.contains($0.id) }
         var result = fixed.map { program in
-            let app = program.command == BottleProgram.shell ? program.arguments.first : open.keys.first(where: program.owns)
-            return Entry(id: program.id, program: program, windows: app.flatMap { open.removeValue(forKey: $0) } ?? [])
+            // 스팀처럼 한 프로그램의 창을 여러 실행 파일이 띄우기도 한다.
+            let apps = order.filter { program.command == BottleProgram.shell ? $0 == program.arguments.first : program.owns(executable: $0) }
+            return Entry(id: program.id, program: program, windows: apps.flatMap { open.removeValue(forKey: $0) ?? [] })
         }
         var seen = Set<String>()
         for app in order where seen.insert(app).inserted {

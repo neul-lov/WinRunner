@@ -236,3 +236,25 @@ private func addBottle(_ ws: Workspace, id: String = "bottle-1") throws -> Bottl
     #expect(env["WINEPREFIX"] == bottle.prefix.path)
     #expect(env["DYLD_INSERT_LIBRARIES"] == nil)
 }
+
+@Test func 스팀이_쓰다_만_작은_파일에도_죽지_않는다() throws {
+    try withWorkspace { ws in
+        let bottle = try addBottle(ws)
+        let cef = bottle.prefix.appending(path: "drive_c/Program Files (x86)/Steam/bin/cef/cef.win64")
+        try fm.createDirectory(at: cef, withIntermediateDirectories: true)
+        let ours = try #require(Data(base64Encoded: HelperBinary.steamWebHelper))
+        #expect(ours.count < 4095) // 끝의 4096바이트를 읽으려다 죽던 크기가 있다.
+        try (Data("MZ".utf8) + Data(repeating: 1, count: ours.count)).write(to: cef.appending(path: "steamwebhelper.exe"))
+        #expect(try SteamScreen.fix(bottle.prefix))
+    }
+}
+
+@Test func 긴_로그는_뒤쪽_줄만_읽는다() throws {
+    try withWorkspace { ws in
+        let file = ws.root.appending(path: "a.log")
+        try Data((1...1000).map { "줄 \($0)\n" }.joined().utf8).write(to: file)
+        #expect(ws.readLog(file, last: 25) == "줄 999\n줄 1000\n")
+        #expect(ws.readLog(file, last: 1_000_000) == ws.readLog(file))
+        #expect(ws.readLog(ws.root.appending(path: "없음.log")).isEmpty)
+    }
+}

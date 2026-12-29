@@ -30,6 +30,7 @@ final class WindowsMode {
     private(set) var icons: [String: NSImage] = [:]
     private(set) var now = Date()
     private(set) var toast: String?
+    @ObservationIgnored private var toastTurn = 0
     private(set) var switcher: (items: [TaskWindow], index: Int)?
     /// 바탕화면과 탐색기가 다시 읽어야 할 때 올라간다.
     private(set) var filesVersion = 0
@@ -165,6 +166,9 @@ final class WindowsMode {
         shellWindows.forEach { $0.orderOut(nil) }
         if parking { park() }
         closePanels()
+        // 잠금화면을 쓸어넘기는 도중에 나가면 투명하게 해 둔 창이 남는다.
+        lockSwipe = nil
+        (parked + shellWindows).forEach { $0.alphaValue = ModePanel.opaque }
         if !parking { hiddenMainWindows.forEach { $0.orderFront(nil) } }
         if next == nil, !parking {
             if let previousApp, !previousApp.isTerminated {
@@ -267,6 +271,9 @@ final class WindowsMode {
     func unlock() {
         guard isLocked, let lock else { return }
         isLocked = false
+        lockSwipe = nil
+        setBackdrop(visible: true) // 쓸어넘기는 도중에 키를 눌러 풀면 치워 둔 바탕화면을 되돌린다.
+        ModeSignal.publish(windowsMode: true)
         let up = lock.frame.offsetBy(dx: 0, dy: lock.frame.height)
         let current = session
         NSAnimationContext.runAnimationGroup { context in
@@ -289,6 +296,8 @@ final class WindowsMode {
         if event.phase.contains(.began) {
             lockSwipe = Swipe()
             findWine()
+            // 맥이 비치는 동안 새로 켜진 윈도우 창도 나오지 않게 모드까지 끈다.
+            ModeSignal.publish(windowsMode: false)
             wine.values.forEach { $0.hide() } // 잠금을 풀면 raiseWine이 다시 보이게 한다.
             setBackdrop(visible: false)
         }
@@ -308,13 +317,14 @@ final class WindowsMode {
                 guard self.session == current, self.isOn, self.lockSwipe == nil else { return }
                 if leaving, self.isLocked { self.leave() }
                 self.setBackdrop(visible: true)
+                if self.isOn { ModeSignal.publish(windowsMode: true) }
             }
         }
     }
 
     private func setBackdrop(visible: Bool) {
         let panels: [NSWindow?] = [desktop, taskbar] + covers + sidePanels + shellWindows + titleBars.bars.values.map(\.panel)
-        panels.forEach { $0?.alphaValue = visible ? 1 : 0 }
+        panels.forEach { $0?.alphaValue = visible ? ModePanel.opaque : 0 }
     }
 
     func showLock() {
@@ -323,7 +333,7 @@ final class WindowsMode {
         now = Date()
         isLocked = true
         lock.setFrame(desktop.frame, display: true)
-        lock.alphaValue = 1
+        lock.alphaValue = ModePanel.opaque
         NSApp.activate()
         lock.makeKeyAndOrderFront(nil)
     }
@@ -460,8 +470,14 @@ final class WindowsMode {
     }
 
     /// 인터넷 창이 파일을 받는 중인지. 앱을 다시 열면 받던 것이 끊긴다.
-    var isDownloading: Bool {
-        shellWindows.contains { if case .browser(let model) = $0.kind { model.items.contains { $0.state == .running } } else { false } }
+    var isDownloading: Bool { !downloading.isEmpty }
+
+    /// 모든 인터넷 창이 지금 받고 있는 파일
+    var downloading: Set<URL> {
+        Set(shellWindows.flatMap { window -> [URL] in
+            guard case .browser(let model) = window.kind else { return [] }
+            return model.items.filter { $0.state == .running }.map(\.file)
+        })
     }
 
     func openPage(_ url: URL) {
@@ -628,10 +644,11 @@ final class WindowsMode {
         raiseTurn += 1
         closeFlyout()
         if let hidden = desktopHidden {
-            for window in taskWindows where hidden.contains(window.id) { bring(window) }
+            // 맨 앞에 있던 창을 마지막에 가져와야 다시 맨 앞에 온다.
+            for id in hidden.reversed() { taskWindows.first { $0.id == id }.map(bring) }
             desktopHidden = nil
         } else {
-            let visible = taskWindows.filter { !$0.isMinimized }
+            let visible = frontToBack().filter { !$0.isMinimized }
             visible.forEach(minimize)
             desktopHidden = visible.map(\.id)
         }
@@ -648,11 +665,12 @@ final class WindowsMode {
         findWine()
         // Command+H로 숨긴 프로그램의 창은 화면 목록에 없어 아래에서 찾지 못하므로 먼저 보이게 한다.
         wine.values.filter(\.isHidden).forEach { $0.unhide() }
-        let current = session
+        let current = session, turn = raiseTurn
         Task {
             for _ in 0..<12 {
                 try? await Task.sleep(for: .milliseconds(60))
-                guard session == current, isOn, !isLocked else { return }
+                // 그 사이 다른 창을 골랐으면 그 창이 앞에 남아야 한다.
+                guard session == current, turn == raiseTurn, isOn, !isLocked else { return }
                 sync()
                 // 전체 화면 게임이 떠 있는 동안에는 짝을 짓지 않으므로 화면을 채운 창을 찾는다.
                 let screen = desktop.map { flipped($0.frame) } ?? .null, isGame = fullScreenWindows.contains(window.id)
@@ -679,9 +697,21 @@ final class WindowsMode {
     }
 
     private func findWine() {
-        wine = Dictionary(NSWorkspace.shared.runningApplications.filter(isWine).map { ($0.processIdentifier, $0) },
-                          uniquingKeysWith: { a, _ in a })
+        // 매초 하는 일이고 앱의 경로를 읽는 것이 가장 느려, 한 번 알아본 앱은 다시 보지 않는다.
+        let engine = runner?.engine.id
+        if knownEngine != engine { (knownEngine, knownApps) = (engine, [:]) }
+        var known: [pid_t: Bool] = [:], found: [pid_t: NSRunningApplication] = [:]
+        for app in NSWorkspace.shared.runningApplications {
+            let pid = app.processIdentifier
+            guard let isWine = knownApps[pid] ?? (app.executableURL == nil ? nil : isWine(app)) else { continue }
+            known[pid] = isWine
+            if isWine { found[pid] = app }
+        }
+        (knownApps, wine) = (known, found)
     }
+
+    @ObservationIgnored private var knownApps: [pid_t: Bool] = [:]
+    @ObservationIgnored private var knownEngine: Engine.ID?
 
     private func isWine(_ app: NSRunningApplication) -> Bool {
         guard let engine = runner?.engine.directory.resolvingSymlinksInPath().path,
@@ -732,8 +762,8 @@ final class WindowsMode {
                     }
                 }.value
                 guard session == current, isOn else { return helper.stop() }
-                self.helper = helper
                 helperStarted = Date()
+                self.helper = helper
                 askedIcons = Set(icons.keys)
                 helper.send(.taskbar(height))
                 filesChanged() // 아이콘을 다시 요청하게 한다.
@@ -742,7 +772,13 @@ final class WindowsMode {
                 }
                 try await Task.detached { try runner.applyWindowsLook() }.value
             } catch {
+                guard session == current, isOn else { return }
                 show(error.localizedDescription)
+                // 보틀이 늦게 켜져 도우미를 시작하지 못했으면 다시 해 본다.
+                if helper == nil {
+                    helperStarted = Date()
+                    helperEnded(session: current)
+                }
             }
         }
     }
@@ -782,6 +818,7 @@ final class WindowsMode {
         helper = nil
         windows = []
         links = [:]
+        receivedWindows = false // 다시 읽은 창을 새로 열린 창으로 보고 앞으로 가져오지 않게 한다.
         // 한참 잘 돌다가 끝난 것은 실패로 세지 않는다.
         helperFailures = Date().timeIntervalSince(helperStarted) > 60 ? 1 : helperFailures + 1
         guard helperFailures <= 3 else { return show("창 목록을 읽지 못합니다. 윈도우 모드를 껐다 켜 주세요.") }
@@ -981,9 +1018,11 @@ final class WindowsMode {
         self.lock = lock
     }
 
+    private var panels: [ModePanel] { [desktop, taskbar, lock].compactMap { $0 } + covers + sidePanels + Array(flyouts.values) }
+
     private func closePanels() {
         closeSwitcher()
-        ([desktop, taskbar, lock] + covers + sidePanels + Array(flyouts.values)).forEach { $0?.close() }
+        panels.forEach { $0.close() }
         titleBars.removeAll()
         desktop = nil
         taskbar = nil
@@ -1077,12 +1116,8 @@ final class WindowsMode {
         return CGEventSource.flagsState(.combinedSessionState).contains(switcherKey)
     }
 
-    func switchWindow(by step: Int, holding key: CGEventFlags = .maskAlternate) {
-        switcherKey = key
-        if let current = switcher {
-            switcher?.index = (current.index + step + current.items.count) % current.items.count
-            return
-        }
+    /// 화면에서 앞에 있는 창부터. 최소화한 창은 맨 뒤다.
+    private func frontToBack() -> [TaskWindow] {
         let order = screenWindows().map(\.number), games = fullScreenWindows
         func depth(_ w: TaskWindow) -> Int {
             switch w {
@@ -1091,7 +1126,16 @@ final class WindowsMode {
             case .shell(let w): order.firstIndex(of: w.windowNumber) ?? .max
             }
         }
-        let items = taskWindows.sorted { depth($0) < depth($1) }
+        return taskWindows.map { ($0, depth($0)) }.sorted { $0.1 < $1.1 }.map(\.0)
+    }
+
+    func switchWindow(by step: Int, holding key: CGEventFlags = .maskAlternate) {
+        switcherKey = key
+        if let current = switcher {
+            switcher?.index = (current.index + step + current.items.count) % current.items.count
+            return
+        }
+        let items = frontToBack(), games = fullScreenWindows
         guard !items.isEmpty, let desktop else { return }
         closeFlyout()
         switcher = (items, items.count > 1 && (focused != nil || !games.isEmpty) ? (step + items.count) % items.count : 0)
@@ -1207,11 +1251,16 @@ final class WindowsMode {
     /// 화면 크기나 작업 표시줄 위치가 바뀌면 조각을 다시 만든다.
     func rebuild(force: Bool = true) {
         guard isOn, let screen = NSScreen.screens.first, force || NSScreen.screens.map(\.frame) != screens else { return }
-        let received = receivedWindows
+        let received = receivedWindows, old = panels
         flyout = nil
-        closePanels()
+        closeSwitcher()
+        titleBars.removeAll()
+        // 새 판으로 덮은 뒤에 옛 판을 치워야 그 사이 맥 화면이 비치지 않는다.
         buildPanels(on: screen)
         receivedWindows = received
+        if isLocked { lock?.orderFrontRegardless() }
+        if isGaming { (covers + [taskbar].compactMap { $0 }).forEach { $0.orderOut(nil) } }
+        old.forEach { $0.close() }
         if let taskbar { helper?.send(.taskbar(Int(taskbar.frame.height))) }
         // 모니터를 뽑거나 해상도를 바꾸면 화면 밖에 남는 창이 생기므로 안으로 옮긴다.
         let area = workArea(in: screen.frame), inside = flipped(area)
@@ -1228,9 +1277,11 @@ final class WindowsMode {
 
     func show(_ message: String, seconds: Double = 5) {
         toast = message
+        toastTurn += 1
+        let turn = toastTurn
         Task {
             try? await Task.sleep(for: .seconds(seconds))
-            if toast == message { toast = nil }
+            if toastTurn == turn { toast = nil }
         }
     }
 }

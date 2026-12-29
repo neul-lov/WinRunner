@@ -12,6 +12,17 @@ base=$home/engines/wine-devel-11.23
 name=wine-devel-11.23-dxmt-fast
 downloads=$home/downloads
 work=$app/.build/engine
+
+# 켜져 있는 프로그램의 엔진을 바꾸면 ntdll.so와 wineserver의 짝이 어긋나 새로 켜는 프로그램이 죽는다. 다 끄고 하게 멈춘다.
+stop_if_running() {
+  for engine in "$base" "$home/engines/$name"; do
+    wine="$engine/Wine Devel.app/Contents/Resources/wine"
+    [ -z "$(lsof -t "$wine/bin/wineserver" "$wine/lib/wine/x86_64-unix/ntdll.so" 2>/dev/null)" ] ||
+      { echo "이 엔진으로 켠 윈도우 프로그램이 있습니다. 모두 끄고 다시 실행하세요: $engine" >&2; exit 1; }
+  done
+}
+stop_if_running
+
 rm -rf "$work"; mkdir -p "$work/build" "$work/dxmt" "$downloads"
 
 fetch() { # 주소, 파일, SHA-256. 체크섬이 다르면 멈춘다.
@@ -56,6 +67,8 @@ arch -x86_64 ../wine-11.23/configure --build=x86_64-apple-darwin --enable-archs=
 arch -x86_64 /usr/bin/make -j8 dlls/winemac.drv/winemac.so programs/notepad/x86_64-windows/notepad.exe \
   dlls/ntdll/ntdll.so server/wineserver dlls/wow64cpu/x86_64-windows/wow64cpu.dll \
   dlls/mfreadwrite/x86_64-windows/mfreadwrite.dll dlls/msvproc/x86_64-windows/msvproc.dll > make.log 2>&1
+
+stop_if_running # 만드는 몇 분 사이에 켰을 수도 있다.
 
 # 기본 엔진도 윈도우 모드에서만 창이 보이도록 맥 창 코드만 바꾼다. 원본은 winemac.so.orig로 남긴다.
 unix="Wine Devel.app/Contents/Resources/wine/lib/wine/x86_64-unix"
@@ -106,8 +119,9 @@ cat > "$new/manifest.json" <<JSON
   }
 }
 JSON
+stop_if_running
 if [ -e "$home/engines/$name" ]; then mv "$home/engines/$name" "$work/old"; fi
 mv "$new" "$home/engines/$name"
-rm -rf "$work"
+cd "$app"; rm -rf "$work"
 "$app/scripts/warm-engine.sh" "$home/engines/$name"
 echo "만든 엔진: $home/engines/$name"

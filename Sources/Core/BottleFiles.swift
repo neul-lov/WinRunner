@@ -122,13 +122,15 @@ public struct BottleFiles: Sendable {
     }
 
     /// 인터넷에서 받을 파일의 자리. 사이트가 준 이름에서 윈도우나 맥이 특별하게 보는 글자는 뺀다.
-    public func newDownload(named suggested: String) throws -> URL {
+    /// taken은 받기로 했지만 아직 파일이 생기지 않았을 수 있는 자리다.
+    public func newDownload(named suggested: String, taken: Set<URL> = []) throws -> URL {
         let folder = userFolder("Downloads")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let bad = CharacterSet(charactersIn: "\\/:*?\"<>|").union(.controlCharacters)
-        let name = String(suggested.unicodeScalars.map { bad.contains($0) ? "_" : Character($0) })
-            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
-        return try free(name.isEmpty ? "받은 파일" : String(name.suffix(120)), in: folder)
+        let clean = String(suggested.unicodeScalars.map { bad.contains($0) ? "_" : Character($0) })
+        // 뒤에서 자르면 확장자는 남지만 점이나 빈칸으로 시작할 수 있어 그다음에 다듬는다.
+        let name = String(clean.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).suffix(120)).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        return try free(name.isEmpty ? "받은 파일" : name, in: folder, taken: taken)
     }
 
     /// 드라이브 자체와 윈도우 시스템 폴더, 사용자 폴더의 뿌리는 바꾸지 못하게 한다.
@@ -156,13 +158,13 @@ public struct BottleFiles: Sendable {
         return name
     }
 
-    private func free(_ name: String, in folder: URL) throws -> URL {
+    private func free(_ name: String, in folder: URL, taken: Set<URL> = []) throws -> URL {
         guard contains(folder) else { throw RunnerError.outsideDrive }
         let first = folder.appending(path: try valid(name))
         let base = first.deletingPathExtension().lastPathComponent, type = first.pathExtension
         for number in 1... {
             let url = number == 1 ? first : folder.appending(path: "\(base) (\(number))" + (type.isEmpty ? "" : ".\(type)"))
-            if !FileManager.default.fileExists(atPath: url.path) { return url }
+            if !taken.contains(url), !FileManager.default.fileExists(atPath: url.path) { return url }
         }
         return first
     }

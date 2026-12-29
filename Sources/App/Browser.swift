@@ -134,7 +134,10 @@ extension BrowserModel: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { problem = nil }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { problem = "페이지가 갑자기 멈췄습니다. 새로고침해 주세요." }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        wanted = webView.url ?? wanted // 마지막에 친 주소가 아니라 보던 페이지를 다시 연다.
+        problem = "페이지가 갑자기 멈췄습니다. 새로고침해 주세요."
+    }
 
     private func failed(_ error: Error) {
         let error = error as NSError
@@ -188,7 +191,7 @@ extension BrowserModel: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
         guard let files = mode?.files else { return nil }
         do {
-            let file = try files.newDownload(named: suggestedFilename)
+            let file = try files.newDownload(named: suggestedFilename, taken: mode?.downloading ?? [])
             let item = Item(file: file)
             items.insert(item, at: 0)
             downloads[ObjectIdentifier(download)] = (download, item.id)

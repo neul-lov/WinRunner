@@ -128,10 +128,15 @@ public struct Workspace: Sendable {
     }
 
     /// 한국어 윈도우 프로그램은 CP949로 쓰기도 해서 줄마다 맞는 글자 방식을 고른다.
-    public func readLog(_ url: URL) -> String {
+    /// last를 주면 뒤에서 그 바이트만큼만, 줄이 잘리지 않게 읽는다.
+    public func readLog(_ url: URL, last: Int = .max) -> String {
         let cp949 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
             CFStringEncoding(CFStringEncodings.dosKorean.rawValue)))
-        guard let data = try? Data(contentsOf: url) else { return "" }
+        guard let file = try? FileHandle(forReadingFrom: url), let size = try? file.seekToEnd() else { return "" }
+        defer { try? file.close() }
+        let skipped = size > UInt64(last) ? size - UInt64(last) : 0
+        guard (try? file.seek(toOffset: skipped)) != nil, var data = try? file.readToEnd() ?? Data() else { return "" }
+        if skipped > 0, let end = data.firstIndex(of: UInt8(ascii: "\n")) { data = data[(end + 1)...] }
         return data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).map { line in
             String(data: line, encoding: .utf8) ?? String(data: line, encoding: cp949)
                 ?? String(decoding: line, as: UTF8.self)

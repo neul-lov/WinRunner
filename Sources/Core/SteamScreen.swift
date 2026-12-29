@@ -14,12 +14,18 @@ enum SteamScreen {
         _ = try? fix(prefix)
         guard lock.withLock({ watched.insert(prefix.path).inserted }) else { return }
         Thread.detachNewThread {
-            var idle = 0, turn = 0
+            var idle = 0, turn = 0, settled: Stamp?
+            let file = cef(prefix).appending(path: "steamwebhelper.exe")
             // 보틀이 막 켜지는 중일 수 있으니 세 번 이어서 꺼져 있을 때만 그만둔다.
             while idle < 3 {
                 Thread.sleep(forTimeInterval: 0.2)
                 // 스팀은 업데이트를 받자마자 화면 프로그램을 켠다. 그 사이에 켜진 원래 것을 끝내면 스팀이 바꾼 것으로 다시 켠다.
-                if (try? fix(prefix)) == true { try? runner.requestClose("steamwebhelper.exe", force: true) }
+                // 이미 바꾼 파일이 그대로면 열어 보지 않는다. 게임을 하는 동안에도 계속 도는 일이라 가벼워야 한다.
+                let now = Stamp(file)
+                if now == nil || now != settled {
+                    if (try? fix(prefix)) == true { try? runner.requestClose("steamwebhelper.exe", force: true) }
+                    settled = now != nil && now == Stamp(file) && isOurs(file) ? now : nil
+                }
                 turn += 1
                 if turn % 50 == 0 { idle = runner.isActive() ? 0 : idle + 1 }
             }
@@ -42,12 +48,9 @@ enum SteamScreen {
     /// 바꿨으면 true
     @discardableResult
     static func fix(_ prefix: URL) throws -> Bool {
-        let cef = prefix.appending(path: "drive_c/Program Files (x86)/Steam/bin/cef/cef.win64")
+        let cef = cef(prefix)
         let file = cef.appending(path: "steamwebhelper.exe")
-        guard var ours = Data(base64Encoded: HelperBinary.steamWebHelper), let before = info(file), before.size > ours.count,
-              let handle = try? FileHandle(forReadingFrom: file) else { return false }
-        let head = try handle.read(upToCount: ours.count) ?? Data()
-        try handle.close()
+        guard let before = info(file), before.size > ours.count, let head = head(of: file) else { return false }
         guard head != ours, head.starts(with: Data("MZ".utf8)) else { return false }
         let original = cef.appending(path: "steamwebhelper_real.exe")
         // 진짜 파일은 서명으로 끝난다. 끝이 0으로만 차 있으면 이 앱의 옛 버전이 넣은 것이므로 원래 파일을 덮지 않는다.
@@ -56,9 +59,9 @@ enum SteamScreen {
         // 스팀이 아직 쓰고 있는 파일은 건드리지 않는다.
         Thread.sleep(forTimeInterval: 0.1)
         guard let after = info(file), after == before else { return false }
-        ours.append(Data(count: before.size - ours.count))
+        let filled = ours + Data(count: before.size - ours.count)
         let new = cef.appending(path: "steamwebhelper_new.exe")
-        try ours.write(to: new)
+        try filled.write(to: new)
         try FileManager.default.setAttributes([.posixPermissions: 0o755, .modificationDate: before.date], ofItemAtPath: new.path)
         guard isOldOurs || rename(file.path, original.path) == 0 else { return false }
         guard rename(new.path, file.path) == 0 else {
@@ -68,11 +71,33 @@ enum SteamScreen {
         return true
     }
 
+    private static let ours = Data(base64Encoded: HelperBinary.steamWebHelper)!
+
+    private static func cef(_ prefix: URL) -> URL { prefix.appending(path: "drive_c/Program Files (x86)/Steam/bin/cef/cef.win64") }
+
+    private static func head(of file: URL) -> Data? {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        return try? handle.read(upToCount: ours.count) ?? Data()
+    }
+
+    private static func isOurs(_ file: URL) -> Bool { head(of: file) == ours }
+
     private static func tail(of file: URL, _ size: Int) throws -> Data {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
-        try handle.seek(toOffset: UInt64(size - 4096))
+        try handle.seek(toOffset: UInt64(max(0, size - 4096)))
         return try handle.readToEnd() ?? Data()
+    }
+
+    /// 스팀이 되돌린 파일은 크기와 날짜가 같을 수 있어 파일 번호와 상태가 바뀐 시각까지 본다.
+    private struct Stamp: Equatable {
+        var number: UInt64, size: Int64, seconds: Int, nanoseconds: Int
+        init?(_ file: URL) {
+            var s = stat()
+            guard stat(file.path, &s) == 0 else { return nil }
+            (number, size, seconds, nanoseconds) = (s.st_ino, s.st_size, s.st_ctimespec.tv_sec, s.st_ctimespec.tv_nsec)
+        }
     }
 
     private struct Info: Equatable { var size: Int; var date: Date }

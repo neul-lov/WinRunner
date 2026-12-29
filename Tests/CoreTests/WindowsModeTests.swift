@@ -223,3 +223,14 @@ func 도우미가_창을_찾고_닫는다() async throws {
     #expect(WebLinks.take(from: bottle).map(\.scheme) == ["https"])
     #expect(WebLinks.take(from: bottle).isEmpty && !WebLinks.receiver.contains(","))
 }
+
+@Test func 받을_파일의_이름이_겹치거나_길어도_자리를_찾는다() throws {
+    let bottle = try makeBottle(), files = BottleFiles(bottle: bottle)
+    defer { try? fm.removeItem(at: bottle.directory) }
+    let first = try files.newDownload(named: "a.exe")
+    #expect(try files.newDownload(named: "a.exe", taken: [first]).lastPathComponent == "a (2).exe")
+    // 뒤에서 120자를 남기면 점으로 시작하는 이름
+    let long = try files.newDownload(named: String(repeating: "가", count: 50) + "." + String(repeating: "b", count: 115) + ".exe")
+    #expect(long.lastPathComponent == String(repeating: "b", count: 115) + ".exe")
+    #expect(try files.newDownload(named: "...").lastPathComponent == "받은 파일")
+}
