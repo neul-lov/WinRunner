@@ -1,0 +1,152 @@
+게임 중에 이어폰을 뺐다 꽂으면 게임 소리가 다른 장치(맥 스피커)에 남던 것을 고친다.
+맥은 쓰던 장치가 사라지면 소리를 다른 장치로 옮기지만 되돌리지는 않는다. 기본 출력 장치로 연 소리는 기본 장치가 바뀔 때마다 따라가게 한다.
+기본이 아닌 장치를 골라 연 소리와 단독 모드, 마이크는 그대로 둔다.
+
+--- a/dlls/winecoreaudio.drv/coreaudio.c
++++ b/dlls/winecoreaudio.drv/coreaudio.c
+@@ -48,6 +48,8 @@
+ #include <AudioToolbox/AudioConverter.h>
+ #include <AudioUnit/AudioUnit.h>
+ #include <os/lock.h>
++#include <dispatch/dispatch.h>
++#include <pthread.h>
+ 
+ #undef LoadResource
+ #undef CompareString
+@@ -84,6 +86,7 @@
+     AudioConverterRef converter;
+     AudioStreamBasicDescription dev_desc; /* audio unit format, not necessarily the same as fmt */
+     AudioDeviceID dev_id;
++    struct coreaudio_stream *next_follower;
+ 
+     EDataFlow flow;
+     DWORD flags;
+@@ -612,6 +615,109 @@
+     return unit;
+ }
+ 
++/* Shared streams opened on the default output device follow it when it changes.  Otherwise AUHAL
++ * moves a stream to another device when its own disappears, for example when headphones are
++ * unplugged, and the stream never comes back when they are plugged in again. */
++static pthread_mutex_t followers_mutex = PTHREAD_MUTEX_INITIALIZER;
++static struct coreaudio_stream *followers;
++
++static AudioDeviceID get_default_output_device(void)
++{
++    static const AudioObjectPropertyAddress addr =
++    {
++        .mScope = kAudioObjectPropertyScopeGlobal,
++        .mElement = kAudioObjectPropertyElementMain,
++        .mSelector = kAudioHardwarePropertyDefaultOutputDevice,
++    };
++    AudioDeviceID id = kAudioObjectUnknown;
++    UInt32 size = sizeof(id);
++
++    if(AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, NULL, &size, &id) != noErr)
++        return kAudioObjectUnknown;
++    return id;
++}
++
++/* Called on a dispatch queue, which has no TEB, so nothing here may use Wine functions or traces. */
++static void move_followers_to_default_device(void)
++{
++    static const AudioObjectPropertyAddress addr =
++    {
++        .mScope = kAudioObjectPropertyScopeOutput,
++        .mElement = kAudioObjectPropertyElementMain,
++        .mSelector = kAudioDevicePropertyBufferFrameSize,
++    };
++    AudioDeviceID id = get_default_output_device(), current;
++    struct coreaudio_stream *stream;
++    UInt32 size, frames, running;
++
++    if(id == kAudioObjectUnknown) return;
++
++    pthread_mutex_lock(&followers_mutex);
++    for(stream = followers; stream; stream = stream->next_follower){
++        size = sizeof(current);
++        if(AudioUnitGetProperty(stream->unit, kAudioOutputUnitProperty_CurrentDevice,
++                                kAudioUnitScope_Global, 0, &current, &size) != noErr)
++            current = kAudioObjectUnknown;
++
++        if(current != id){
++            frames = stream->period_frames;
++            AudioObjectSetPropertyData(id, &addr, 0, NULL, sizeof(frames), &frames);
++            if(AudioUnitSetProperty(stream->unit, kAudioOutputUnitProperty_CurrentDevice,
++                                    kAudioUnitScope_Global, 0, &id, sizeof(id)) != noErr)
++                continue;
++        }
++
++        os_unfair_lock_lock(&stream->lock);
++        stream->dev_id = id;
++        os_unfair_lock_unlock(&stream->lock);
++
++        size = sizeof(running);
++        if(AudioUnitGetProperty(stream->unit, kAudioOutputUnitProperty_IsRunning,
++                                kAudioUnitScope_Global, 0, &running, &size) == noErr && !running)
++            AudioOutputUnitStart(stream->unit);
++    }
++    pthread_mutex_unlock(&followers_mutex);
++}
++
++static void watch_default_output_device(void)
++{
++    static const AudioObjectPropertyAddress addr =
++    {
++        .mScope = kAudioObjectPropertyScopeGlobal,
++        .mElement = kAudioObjectPropertyElementMain,
++        .mSelector = kAudioHardwarePropertyDefaultOutputDevice,
++    };
++
++    AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &addr,
++            dispatch_queue_create("org.winehq.wine.default-output", DISPATCH_QUEUE_SERIAL),
++            ^(UInt32 count, const AudioObjectPropertyAddress *addresses){ move_followers_to_default_device(); });
++}
++
++static void add_follower(struct coreaudio_stream *stream)
++{
++    static pthread_once_t once = PTHREAD_ONCE_INIT;
++
++    pthread_once(&once, watch_default_output_device);
++    pthread_mutex_lock(&followers_mutex);
++    stream->next_follower = followers;
++    followers = stream;
++    pthread_mutex_unlock(&followers_mutex);
++}
++
++static void remove_follower(struct coreaudio_stream *stream)
++{
++    struct coreaudio_stream **ptr;
++
++    pthread_mutex_lock(&followers_mutex);
++    for(ptr = &followers; *ptr; ptr = &(*ptr)->next_follower){
++        if(*ptr == stream){
++            *ptr = stream->next_follower;
++            break;
++        }
++    }
++    pthread_mutex_unlock(&followers_mutex);
++}
++
+ static void dump_adesc(const char *aux, AudioStreamBasicDescription *desc)
+ {
+     TRACE("%s: mSampleRate: %f\n", aux, desc->mSampleRate);
+@@ -1352,6 +1458,9 @@
+         free(stream->fmt);
+         free(stream);
+     } else {
++        if(stream->flow == eRender && stream->share == AUDCLNT_SHAREMODE_SHARED &&
++                stream->dev_id == get_default_output_device())
++            add_follower(stream);
+         *params->channel_count = params->fmt->nChannels;
+         *params->stream = (stream_handle)(UINT_PTR)stream;
+     }
+@@ -1370,6 +1479,8 @@
+         NtWaitForSingleObject(stream->timer_thread, FALSE, NULL);
+         NtClose(stream->timer_thread);
+     }
++
++    remove_follower(stream);
+ 
+     if(stream->unit){
+         AudioOutputUnitStop(stream->unit);

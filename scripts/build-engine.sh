@@ -54,6 +54,7 @@ patch -d "$work/wine-11.23" -p1 < "$app/engine/wow64cpu-rosetta.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/mfreadwrite-shared.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/msvproc-chroma.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/winegstreamer-nv12.patch"
+patch -d "$work/wine-11.23" -p1 < "$app/engine/winecoreaudio-follow-default.patch"
 mkdir -p "$work/inotify/sys"
 cp "$downloads/libinotify-20240724.h" "$work/inotify/sys/inotify.h"
 ln -s "$base/Wine Devel.app/Contents/Resources/wine/lib/libinotify.0.dylib" "$work/inotify/libinotify.dylib"
@@ -67,7 +68,7 @@ arch -x86_64 ../wine-11.23/configure --build=x86_64-apple-darwin --enable-archs=
   --without-freetype --without-x --without-gstreamer --enable-winegstreamer --without-gnutls --without-sdl \
   CC="/usr/bin/clang -arch x86_64" OBJC="/usr/bin/clang -arch x86_64" \
   INOTIFY_CFLAGS="-I$work/inotify" INOTIFY_LIBS="-L$work/inotify -linotify" ac_cv_func_pipe2=no > configure.log 2>&1
-arch -x86_64 /usr/bin/make -j8 dlls/winemac.drv/winemac.so programs/notepad/x86_64-windows/notepad.exe \
+arch -x86_64 /usr/bin/make -j8 dlls/winemac.drv/winemac.so dlls/winecoreaudio.drv/winecoreaudio.so programs/notepad/x86_64-windows/notepad.exe \
   dlls/ntdll/ntdll.so server/wineserver dlls/wow64cpu/x86_64-windows/wow64cpu.dll \
   dlls/mfreadwrite/x86_64-windows/mfreadwrite.dll dlls/msvproc/x86_64-windows/msvproc.dll \
   dlls/winegstreamer/x86_64-windows/winegstreamer.dll > make.log 2>&1
@@ -88,6 +89,8 @@ new=$work/$name
 cp -Rc "$base" "$new" # APFS 복사라 디스크를 거의 더 쓰지 않는다.
 lib="$new/Wine Devel.app/Contents/Resources/wine/lib/wine"
 cp dlls/winemac.drv/winemac.so "$work/dxmt/x86_64-unix/winemetal.so" "$lib/x86_64-unix/"
+# 이어폰을 뺐다 꽂아도 게임 소리가 지금 쓰는 출력 장치로 따라가게 한다.
+cp dlls/winecoreaudio.drv/winecoreaudio.so "$lib/x86_64-unix/"
 cp "$work"/dxmt/x86_64-windows/*.dll "$lib/x86_64-windows/"
 cp "$work"/dxmt/i386-windows/*.dll "$lib/i386-windows/"
 wine="$new/Wine Devel.app/Contents/Resources/wine"
