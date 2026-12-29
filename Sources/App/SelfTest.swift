@@ -62,7 +62,7 @@ enum SelfTest {
     private static func perform(_ words: [String], _ model: AppModel) {
         let mode = model.windowsMode
         var panels: [String: NSWindow?] = ["desktop": mode.desktop, "taskbar": mode.taskbar, "lock": mode.lock,
-                                           "switcher": mode.switcherPanels.last, "blank": mode.switcherPanels.first]
+                                           "switcher": mode.switcherPanels.last, "blank": mode.switcherPanels.first, "shutdown": mode.shutdownPanel]
         for kind in WindowsMode.Flyout.allCases { panels["\(kind)"] = mode.flyouts[kind] }
         for window in mode.shellWindows { panels[window.kind.name] = window }
         for bar in mode.titleBars.bars.values { panels["bar:" + (bar.window.executable.split(separator: "\\").last?.lowercased() ?? "")] = bar.panel }
@@ -98,6 +98,10 @@ enum SelfTest {
             print("backdrop", ([mode.desktop, mode.taskbar].compactMap { $0 } + mode.shellWindows).map { $0.alphaValue > 0 })
         case "copy": mode.clipboard = (words.dropFirst(2).compactMap { name in mode.files?.drive.appending(path: name) }, words[1] == "move")
         case "paste": if let folder = mode.files?.folder(at: words[1]) { mode.paste(into: folder) }
+        case "startmenu": mode.toggle(.start)
+        case "shutdown": mode.shutDownWindows()
+        case "cancelshutdown": mode.cancelShutdown()
+        case "forceshutdown": mode.forceShutdown()
         case "toast": print("toast", mode.toast ?? "-")
         case "clipboard": print("clipboard", mode.clipboard?.urls.map(\.lastPathComponent) ?? [])
         case "showdesktop": mode.showDesktop()
@@ -210,7 +214,7 @@ enum SelfTest {
         }
         print(words.joined(separator: " "), "| on", mode.isOn, "locked", mode.isLocked, "flyout", mode.flyout.map { "\($0)" } ?? "-",
               "game", mode.isGaming, "switcher", mode.switcher.map { "\($0.index)/\($0.items.count)" } ?? "-", "macTab", CommandTab.isMacEnabled, "overDesktop", AppModel.isPointerOverDesktop, "active", NSApp.isActive, "key", NSApp.keyWindow?.title ?? "-", "front", NSWorkspace.shared.frontmostApplication?.localizedName ?? "-", "focused", mode.taskWindows.first { $0.id == mode.focused }?.title ?? "-",
-              "windows", mode.taskWindows.map(\.title), "panels", panels.keys.sorted())
+              "shutdown", mode.shutdown.map { "\($0)" } ?? "-", "windows", mode.taskWindows.map(\.title), "panels", panels.keys.sorted())
         fflush(stdout)
     }
 }

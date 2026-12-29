@@ -103,6 +103,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // 창을 닫아도 단축키로 윈도우 모드를 켤 수 있게 남아 있는다.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    /// 앱을 끝내면 윈도우에서 도는 것도 모두 끈다. 새 버전으로 바꿔 열 때와, 맥을 끄거나 로그아웃할 때는 막지 않는다.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let isLogout = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) != nil
+        return !AppUpdate.isRestarting && !isLogout && model.shutDownIfRunning() ? .terminateCancel : .terminateNow
+    }
+
     func applicationWillTerminate(_ notification: Notification) { model.windowsMode.shutDown() }
 
     // MARK: 맥 화면의 메뉴 막대

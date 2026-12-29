@@ -4,6 +4,7 @@ import AppKit
 @MainActor
 enum AppUpdate {
     private static var started: Date?
+    private(set) static var isRestarting = false
 
     private static var current: Date? {
         guard let path = Bundle.main.executablePath else { return nil }
@@ -26,6 +27,7 @@ enum AppUpdate {
         process.arguments = ["-c", "pid=$1; shift; while kill -0 \"$pid\" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open \"$@\"",
                              "sh", String(getpid()), Bundle.main.bundlePath] + options
         guard (try? process.run()) != nil else { return false }
+        isRestarting = true
         NSApp.terminate(nil)
         return true
     }

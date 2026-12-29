@@ -122,6 +122,20 @@ final class AppModel {
         }
     }
 
+    /// 앱을 끝내라고 했을 때. 윈도우에서 도는 것이 있으면 끝내지 않고, 윈도우 화면에서 모두 끈 뒤 스스로 끝난다. 저장할지 묻는 창이 거기에만 보이기 때문이다.
+    func shutDownIfRunning() -> Bool {
+        if windowsMode.shutdown == .final { return isWindowsActive }
+        guard isWindowsActive, let bottle = selected, let runner = try? WineRunner(workspace: workspace, bottle: bottle) else { return false }
+        if !windowsMode.isOn { windowsMode.enter(runner) }
+        windowsMode.shutDownWindows()
+        return windowsMode.shutdown != nil
+    }
+
+    private var isWindowsActive: Bool {
+        guard let bottle = selected else { return false }
+        return (try? WineRunner(workspace: workspace, bottle: bottle))?.isActive() ?? false
+    }
+
     private func enterHere() {
         guard !windowsMode.isOn else { return }
         // 새로 연 앱은 바로 윈도우 화면으로 간다. 윈도우 프로그램은 앱과 따로 돌아 그대로 남는다.

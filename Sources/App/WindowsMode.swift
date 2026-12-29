@@ -13,6 +13,8 @@ struct ScreenWindow { let number: Int; let pid: pid_t; let layer: Int; let frame
 @MainActor @Observable
 final class WindowsMode {
     enum Flyout: CaseIterable { case start, quick, calendar }
+    /// 윈도우를 끄는 단계. 앱에 닫으라고 하고 기다리는 동안에는 취소할 수 있다.
+    enum Shutdown: Equatable { case closing([String]), final }
 
     static let taskbarHeight: CGFloat = 48
 
@@ -30,6 +32,9 @@ final class WindowsMode {
     private(set) var icons: [String: NSImage] = [:]
     private(set) var now = Date()
     private(set) var toast: String?
+    private(set) var shutdown: Shutdown?
+    @ObservationIgnored private(set) var shutdownPanel: ModePanel?
+    @ObservationIgnored private var forcesShutdown = false
     @ObservationIgnored private var toastTurn = 0
     private(set) var switcher: (items: [TaskWindow], index: Int, layout: SwitcherLayout)?
     /// 창 전환 화면에 나오는 창 그림. 다음에 열 때 새 그림이 올 때까지 보여 주려고 남겨 둔다.
@@ -98,7 +103,7 @@ final class WindowsMode {
     // MARK: 켜고 끄기
 
     func enter(_ runner: WineRunner) {
-        guard !isOn, let screen = NSScreen.screens.first else { return }
+        guard !isOn, shutdown != .final, let screen = NSScreen.screens.first else { return }
         let isNew = self.runner?.bottle.id != runner.bottle.id
         if isNew {
             savedShell = Data()
@@ -191,6 +196,7 @@ final class WindowsMode {
         wine.values.forEach { $0.hide() }
         shellWindows.forEach { $0.orderOut(nil) }
         if parking { park() }
+        hideShutdownPanel()
         closePanels()
         // 잠금화면을 쓸어넘기는 도중에 나가면 투명하게 해 둔 창이 남는다.
         lockSwipe = nil
@@ -421,6 +427,7 @@ final class WindowsMode {
     // MARK: 프로그램
 
     func run(_ program: BottleProgram) {
+        guard shutdown == nil else { return }
         raiseTurn += 1
         closeFlyout()
         if program.kind != .installed || catalog.installed.contains(program) {
@@ -518,15 +525,99 @@ final class WindowsMode {
         bring(game)
     }
 
-    /// 보틀 안의 모든 윈도우 프로그램을 바로 끝낸다. 도우미도 함께 끝나 곧 다시 시작된다.
-    func stopAllPrograms() {
-        guard let runner else { return }
+    // MARK: 종료
+
+    /// 진짜 윈도우의 '시스템 종료'처럼 이 윈도우에서 도는 것을 모두 끄고 앱도 끝낸다.
+    /// 1. 열린 창에 닫으라고 한다(닫기 단추와 같다). 저장할지 묻는 앱이 있으면 답할 때까지 기다린다. 아직 취소할 수 있다.
+    /// 2. 화면을 덮고 스팀을 스스로 끝나게 한 뒤, 남은 것을 Wine과 함께 끝낸다.
+    func shutDownWindows() {
+        guard isOn, shutdown == nil, let runner else { return }
+        if isLocked { unlock() }
         closeFlyout()
-        show("윈도우 프로그램을 모두 끄는 중…")
-        helperFailures = 0
+        closeSwitcher()
+        toast = nil
+        forcesShutdown = false
+        shutdown = .closing([])
+        showShutdownPanel()
+        let current = session
         Task {
-            do { try await Task.detached { try runner.forceStop() }.value } catch { show(error.localizedDescription) }
+            guard await closeWindows(runner, session: current) else { return cancelShutdown() }
+            shutdown = .final
+            showShutdownPanel()
+            do {
+                try await Task.detached {
+                    runner.quitSteam()
+                    try runner.forceStop()
+                }.value
+            } catch {
+                shutdown = nil
+                hideShutdownPanel()
+                helperFailures = 0
+                if isOn, helper == nil { startHelper() }
+                return show("끝나지 않는 윈도우 프로그램이 있습니다. 다시 종료해 주세요.", seconds: 10)
+            }
+            // 끈 컴퓨터를 켜면 창이 없는 것처럼, 이 앱의 창과 적어 둔 순서도 비운다.
+            isRestoring = false
+            shellWindows.forEach { $0.close() }
+            stack = []
+            barOrder = []
+            NSApp.terminate(nil)
         }
+    }
+
+    func cancelShutdown() {
+        guard shutdown != .final else { return }
+        shutdown = nil
+        hideShutdownPanel()
+    }
+
+    /// 답을 기다리지 않고 끈다.
+    func forceShutdown() { forcesShutdown = true }
+
+    /// 끝까지 닫혔거나 그냥 끄라고 하면 true, 취소했으면 false
+    private func closeWindows(_ runner: WineRunner, session current: Int) async -> Bool {
+        var asked: Set<String>?, started = Date()
+        while !forcesShutdown {
+            guard shutdown != nil, session == current else { return false }
+            // 아직 창 목록을 받지 못했으면 저장할 것이 있는지 알 수 없으므로 기다린다.
+            if receivedWindows, isOn, asked == nil {
+                let open = ShutdownCheck.mainWindows(windows)
+                asked = Set(open.map { WineRunner.fileName($0.executable) })
+                open.forEach { helper?.send(.close($0.id)) }
+                started = Date()
+            }
+            if let asked, receivedWindows {
+                let running = await Task.detached { runner.runningPrograms() }.value
+                guard shutdown != nil, session == current else { return false }
+                let check = ShutdownCheck(windows: windows, asked: asked, running: running, elapsed: Date().timeIntervalSince(started))
+                // 받던 파일이 있으면 끊어도 되는지 사람이 정한다.
+                let names = check.blocking.map(\.title) + (isDownloading ? ["인터넷(파일을 받는 중)"] : [])
+                if check.isDone, names.isEmpty { return true }
+                // 맥으로 나가면 저장할지 묻는 창에 답할 수 없다. 잃는 것이 없게 그만둔다.
+                if !isOn, !names.isEmpty { return false }
+                if shutdown != .closing(names) { shutdown = .closing(names) }
+            } else if !isOn { return false }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        return shutdown != nil
+    }
+
+    private func showShutdownPanel() {
+        hideShutdownPanel()
+        guard isOn, let full = desktop?.frame, let shutdown else { return }
+        let size = ShutdownView.card
+        let card = NSRect(x: full.midX - size.width / 2, y: full.minY + (taskbar?.frame.height ?? 0) + 12, width: size.width, height: size.height)
+        // 묻는 창에 답할 수 있게, 기다리는 동안에는 화면 아래에 작게 띄운다.
+        let panel = ModePanel(frame: shutdown == .final ? full : card, level: .modeSwitcher, content: ShutdownView().environment(self))
+        panel.orderFrontRegardless()
+        shutdownPanel = panel
+    }
+
+    private func hideShutdownPanel() {
+        let old = shutdownPanel
+        shutdownPanel = nil
+        old?.orderOut(nil)
+        Task { old?.close() } // 누른 것을 처리하는 중인 판이 바로 사라지지 않게 한다.
     }
 
     /// 닫히지 않는 프로그램을 바로 끝낸다.
@@ -977,7 +1068,7 @@ final class WindowsMode {
                 helper.send(.taskbar(height))
                 filesChanged() // 아이콘을 다시 요청하게 한다.
                 if await Task.detached(operation: { runner.isEngineOutdated }).value {
-                    show("엔진이 새 버전으로 바뀌었습니다. 쓰던 것을 저장하고 시작 단추의 오른쪽 버튼 메뉴에서 프로그램을 모두 끈 뒤 다시 켜면 적용됩니다.", seconds: 12)
+                    show("엔진이 새 버전으로 바뀌었습니다. 쓰던 것을 저장하고 시작 메뉴의 전원에서 종료한 뒤 다시 켜면 적용됩니다.", seconds: 12)
                 }
                 try await Task.detached { try runner.applyWindowsLook() }.value
             } catch {
@@ -1025,7 +1116,7 @@ final class WindowsMode {
     }
 
     private func helperEnded(session: Int) {
-        guard session == self.session, isOn else { return }
+        guard session == self.session, isOn, shutdown != .final else { return } // 끄는 중에 도우미를 다시 켜면 Wine이 되살아난다.
         helper = nil
         windows = []
         links = [:]
@@ -1035,7 +1126,7 @@ final class WindowsMode {
         guard helperFailures <= 3 else { return show("창 목록을 읽지 못합니다. 윈도우 모드를 껐다 켜 주세요.") }
         Task {
             try? await Task.sleep(for: .seconds(2))
-            guard session == self.session, isOn, helper == nil else { return }
+            guard session == self.session, isOn, helper == nil, shutdown != .final else { return }
             startHelper()
         }
     }
@@ -1542,6 +1633,7 @@ final class WindowsMode {
         if isLocked { lock?.orderFrontRegardless() }
         if isGaming { (covers + [taskbar].compactMap { $0 }).forEach { $0.orderOut(nil) } }
         old.forEach { $0.close() }
+        if shutdown != nil { showShutdownPanel() }
         if let taskbar { helper?.send(.taskbar(Int(taskbar.frame.height))) }
         // 모니터를 뽑거나 해상도를 바꾸면 화면 밖에 남는 창이 생기므로 안으로 옮긴다.
         let area = workArea(in: screen.frame), inside = flipped(area)

@@ -34,6 +34,10 @@ plist="$app/Contents/Info.plist"
   -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" \
   -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string winrunner" \
   -c "Add :WinRunnerHome string $home" "$plist" >/dev/null
+mkdir -p "$app/Contents/Resources"
+swift scripts/draw-icon.swift .build/icon.iconset
+iconutil -c icns .build/icon.iconset -o "$app/Contents/Resources/icon.icns"
+/usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string icon" "$plist"
 codesign --force --sign - "$app"
 rm -rf "$final"; mv "$app" "$final"; rmdir "$(dirname "$app")"; app=$final
 
@@ -41,8 +45,7 @@ launcher=$(dirname "$app")/윈도우.app
 rm -rf "$launcher"
 mkdir -p "$launcher/Contents/MacOS" "$launcher/Contents/Resources"
 cp "$bin/WinRunnerLauncher" "$launcher/Contents/MacOS/"
-swift scripts/draw-icon.swift .build/icon.iconset
-iconutil -c icns .build/icon.iconset -o "$launcher/Contents/Resources/icon.icns"
+cp "$app/Contents/Resources/icon.icns" "$launcher/Contents/Resources/"
 /usr/libexec/PlistBuddy \
   -c "Add :CFBundleExecutable string WinRunnerLauncher" \
   -c "Add :CFBundleIdentifier string $id.launcher" \

@@ -87,7 +87,8 @@ public struct WineRunner: Sendable {
 
     /// 보틀 안의 모든 프로그램을 바로 끝낸다. 저장하지 않은 내용은 사라진다.
     public func forceStop() throws {
-        if isActive() { try run(wineserver("-k"), name: "강제 종료", timeout: 20) }
+        // 오래 걸려도 아래에서 남은 것을 끝낸다.
+        if isActive() { try? run(wineserver("-k"), name: "강제 종료", timeout: 20) }
         // 방금 끝낸 프로그램이 정리할 시간을 준 뒤, 그래도 남은 것만 끝낸다.
         for attempt in 0..<20 {
             let left = Leftovers.find(engine: engine.directory, bottle: bottle.directory)
@@ -95,6 +96,7 @@ public struct WineRunner: Sendable {
             if attempt >= 10 { left.forEach { kill($0, SIGKILL) } }
             Thread.sleep(forTimeInterval: 0.1)
         }
+        throw RunnerError.commandFailed("강제 종료", -1)
     }
 
     /// 보틀에서 무엇이든 실행 중인지

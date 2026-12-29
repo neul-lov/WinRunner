@@ -395,12 +395,52 @@ private struct FlyoutBackground: ViewModifier {
     }
 }
 
+/// 윈도우를 끄는 동안의 화면. 앱이 닫히기를 기다릴 때는 작은 카드, 마지막에는 화면 전체다.
+struct ShutdownView: View {
+    static let card = NSSize(width: 420, height: 240)
+    @Environment(WindowsMode.self) private var mode
+
+    var body: some View {
+        if case .closing(let names) = mode.shutdown {
+            let theme = mode.settings.theme
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(names.isEmpty ? "앱을 닫는 중…" : "이 앱이 아직 닫히지 않았습니다").font(.system(size: 14, weight: .semibold))
+                }
+                ForEach(Array(names.prefix(3).enumerated()), id: \.offset) { Text("· " + $1).font(.system(size: 12)).lineLimit(1) }
+                if names.count > 3 { Text("외 \(names.count - 3)개").font(.system(size: 12)) }
+                Text(names.isEmpty ? "다 닫히면 스팀까지 끄고 종료합니다." : "저장할지 물으면 답해 주세요. 그냥 종료하면 저장하지 않은 내용은 사라집니다.")
+                    .font(.system(size: 12)).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button("취소") { mode.cancelShutdown() }
+                    Button("그냥 종료") { mode.forceShutdown() }
+                }
+            }
+            .padding(16)
+            .modifier(FlyoutBackground(theme: theme))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: Self.card.width, height: Self.card.height, alignment: .bottom)
+        } else {
+            ZStack {
+                Color(red: 0, green: 0.30, blue: 0.58)
+                VStack(spacing: 22) {
+                    ProgressView().controlSize(.large)
+                    Text("종료하는 중").font(.system(size: 24))
+                }
+                .foregroundStyle(.white)
+                .environment(\.colorScheme, .dark)
+            }
+        }
+    }
+}
+
 struct StartMenuView: View {
     @Environment(WindowsMode.self) private var mode
     @State private var query = ""
     @State private var showAll = false
     @State private var showPower = false
-    @State private var confirmStop = false
     @FocusState private var searching: Bool
 
     private var all: [BottleProgram] {
@@ -467,12 +507,10 @@ struct StartMenuView: View {
                 Spacer()
                 if showPower {
                     Button("잠금") { mode.showLock() }
-                    Button(confirmStop ? "저장 안 한 내용이 사라집니다. 끌까요?" : "윈도우 프로그램 모두 끄기") {
-                        if confirmStop { mode.stopAllPrograms() } else { confirmStop = true }
-                    }
-                    Button("맥으로 돌아가기") { mode.leave() }
+                    Button("맥으로 돌아가기") { mode.leave() }.help("게임과 프로그램은 켜 둔 채 맥 화면으로 갑니다.")
+                    Button("시스템 종료") { mode.shutDownWindows() }.help("게임, 스팀, 뒤에서 도는 것까지 모두 끕니다.")
                 }
-                ToolButton("power", "전원") { showPower.toggle(); confirmStop = false }
+                ToolButton("power", "전원") { showPower.toggle() }
             }
             .font(.system(size: 12))
             .padding(.horizontal, 32)
@@ -484,7 +522,6 @@ struct StartMenuView: View {
             query = ""
             showAll = false
             showPower = false
-            confirmStop = false
             searching = open
         }
     }
