@@ -21,8 +21,8 @@ private let steam = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\"
     try Data("\"AppState\"\n{\n\t\"appid\"\t\t\"1\"\n\t\"name\"\t\t\"Blue Archive\"\n\t\"installdir\"\t\t\"BlueArchive\"\n}".utf8)
         .write(to: folder.appending(path: "appmanifest_1.acf"))
     let files = BottleFiles(bottle: bottle)
-    #expect(SteamLibrary.name(steamapps: place!.steamapps, folder: "bluearchive", files: files) == "Blue Archive")
-    #expect(SteamLibrary.name(steamapps: place!.steamapps, folder: "Other", files: files) == nil)
+    #expect(SteamLibrary.games(steamapps: place!.steamapps, files: files) == [SteamGame(id: "1", name: "Blue Archive", folder: "BlueArchive")])
+    #expect(SteamLibrary.games(steamapps: "D:\\x", files: files).isEmpty)
 }
 
 @Test func 디스코드에_게임_이름과_시간만_보내고_끝나면_끊는다() async throws {

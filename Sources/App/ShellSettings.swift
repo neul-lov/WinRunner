@@ -20,6 +20,8 @@ final class ShellSettings {
     var discord: Bool { didSet { store.set(discord, forKey: "shell.discord") } }
     /// 사용자가 만든 디스코드 애플리케이션의 ID. 비밀이 아닌 번호다. 비어 있으면 아무것도 보내지 않는다.
     var discordApp: String { didSet { store.set(discordApp, forKey: "shell.discordApp") } }
+    /// 프로필에 띄울 스팀 게임의 번호. 프로필은 남이 보므로, 새로 설치한 게임은 사용자가 켜기 전까지 띄우지 않는다.
+    var discordGames: Set<String> { didSet { store.set(discordGames.sorted(), forKey: "shell.discordGames") } }
     var pinned: [String] { didSet { store.set(pinned, forKey: "shell.pinned") } }
     var recent: [String] { didSet { store.set(recent, forKey: "shell.recent") } }
 
@@ -32,6 +34,7 @@ final class ShellSettings {
         titleBars = store.object(forKey: "shell.titleBars") as? Bool ?? true
         discord = store.object(forKey: "shell.discord") as? Bool ?? true
         discordApp = store.string(forKey: "shell.discordApp") ?? ""
+        discordGames = Set(store.stringArray(forKey: "shell.discordGames") ?? ["730", "3557620"]) // 카스2, 블루 아카이브
         pinned = store.stringArray(forKey: "shell.pinned") ?? []
         recent = store.stringArray(forKey: "shell.recent") ?? []
     }

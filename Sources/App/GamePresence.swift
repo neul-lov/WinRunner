@@ -16,7 +16,7 @@ actor GamePresence {
         }
     }
 
-    private func update(_ source: (runner: WineRunner, app: String)?) {
-        if let source { link.show(source.runner.runningGame(), app: source.app) } else { link.close() }
+    private func update(_ source: (runner: WineRunner, app: String, shown: Set<String>)?) {
+        if let source { link.show(source.runner.runningGame(shown: source.shown), app: source.app) } else { link.close() }
     }
 }

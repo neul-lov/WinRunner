@@ -72,7 +72,7 @@
 - 맥 바탕화면의 빈 곳에서 두 손가락으로 오른쪽으로 쓸면 윈도우로, 윈도우 잠금화면에서 왼쪽으로 쓸면 맥으로 간다. WinRunner가 켜져 있어야 한다.
 - 진짜 맥 잠금화면에서는 macOS가 다른 앱의 화면과 입력을 막아 넘어갈 수 없다.
 
-디스코드에 하는 게임 표시(`GamePresence.swift`, `DiscordLink.swift`, `RunningGame.swift`): 5초마다 켜진 스팀 게임을 찾아 맥의 디스코드에 로컬 소켓(`$TMPDIR/discord-ipc-0`, 공식 Rich Presence의 `SET_ACTIVITY`)으로 이름과 시작 시각만 알린다. 끄면 연결을 끊어 지운다. 설정의 '앱'에서 끌 수 있다.
+디스코드에 하는 게임 표시(`GamePresence.swift`, `DiscordLink.swift`, `RunningGame.swift`): 5초마다 켜진 스팀 게임을 찾아 맥의 디스코드에 로컬 소켓(`$TMPDIR/discord-ipc-0`, 공식 Rich Presence의 `SET_ACTIVITY`)으로 이름과 시작 시각만 알린다. 끄면 연결을 끊어 지운다. 설정의 '앱'에서 전체나 게임마다 끌 수 있다. 처음에는 카스2와 블루 아카이브만 켜져 있고, 다른 게임은 사용자가 켜야 알린다(`shell.discordGames`).
 
 - 사용자가 만든 애플리케이션 ID(`shell.discordApp`)가 있어야 보낸다. 디스코드의 공개 게임 목록에 있는 다른 회사의 ID도 받아들여지지만, 약관(ID는 자기 앱에만, 다른 앱 사칭 금지)에 어긋날 수 있어 쓰지 않는다.
 - 스팀 게임이 아니면 게임인지 알 수 없어 알리지 않는다. 계정 토큰은 쓰지 않는다.

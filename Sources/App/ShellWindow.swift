@@ -295,12 +295,19 @@ struct SettingsView: View {
                 Toggle("", isOn: $settings.titleBars).toggleStyle(.switch).labelsHidden()
             }
         case .apps:
-            SettingRow(title: "디스코드에 게임 표시", detail: "맥의 디스코드가 켜져 있으면 하는 게임의 이름과 시간이 프로필에 뜹니다.") {
+            SettingRow(title: "디스코드에 게임 표시", detail: "맥의 디스코드가 켜져 있으면 아래에서 켠 스팀 게임의 이름과 시간이 프로필에 뜹니다. 새로 설치한 게임은 켜기 전까지 뜨지 않습니다.") {
                 Toggle("", isOn: $settings.discord).toggleStyle(.switch).labelsHidden()
             }
             if settings.discord {
                 SettingRow(title: "디스코드 애플리케이션 ID", detail: "디스코드 개발자 페이지에서 만든 애플리케이션의 숫자 ID입니다. 비어 있으면 표시하지 않습니다.") {
                     TextField("숫자 ID", text: $settings.discordApp).textFieldStyle(.roundedBorder).frame(width: 190)
+                }
+                ForEach(mode.runner?.steamGames() ?? []) { game in
+                    SettingRow(title: "프로필에 표시: \(game.name)") {
+                        Toggle("", isOn: Binding { settings.discordGames.contains(game.id) } set: { on in
+                            if on { settings.discordGames.insert(game.id) } else { settings.discordGames.remove(game.id) }
+                        }).toggleStyle(.switch).labelsHidden()
+                    }
                 }
             }
             SettingRow(title: "설치된 앱", detail: "프로그램 제거 창을 엽니다.") {
