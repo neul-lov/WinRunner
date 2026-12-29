@@ -37,10 +37,11 @@ public final class DiscordLink {
         shown = nil
     }
 
-    /// 게임 이름과 시작한 시각만 보낸다. status_display_type 2는 친구 목록에도 둘째 줄(details)을 보여 달라는 뜻이다.
+    /// 게임 이름, 시작한 시각, 공개된 표지 주소만 보낸다. 그림은 디스코드가 그 주소에서 받는다. status_display_type 2는 친구 목록에도 둘째 줄(details)을 보여 달라는 뜻이다.
     static func activity(_ game: RunningGame, renaming: Bool) -> [String: Any] {
         var activity: [String: Any] = ["type": 0, "timestamps": ["start": Int(game.start.timeIntervalSince1970)]]
         if renaming { activity["name"] = game.name } else { activity["details"] = game.name; activity["status_display_type"] = 2 }
+        if let cover = game.cover { activity["assets"] = ["large_image": cover] }
         return ["cmd": "SET_ACTIVITY", "nonce": UUID().uuidString, "args": ["pid": Int(game.pid), "activity": activity] as [String: Any]]
     }
 

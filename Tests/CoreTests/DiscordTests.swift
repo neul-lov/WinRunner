@@ -23,6 +23,15 @@ private let steam = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\"
     let files = BottleFiles(bottle: bottle)
     #expect(SteamLibrary.games(steamapps: place!.steamapps, files: files) == [SteamGame(id: "1", name: "Blue Archive", folder: "BlueArchive")])
     #expect(SteamLibrary.games(steamapps: "D:\\x", files: files).isEmpty)
+    #expect(SteamLibrary.cover(of: "1", files: files) == nil)
+    let cache = bottle.prefix.appending(path: "drive_c/Program Files (x86)/Steam/appcache/librarycache/1")
+    for file in ["ab12.jpg", "cd/library_hero.jpg", "ef/library_600x900_koreana.jpg"] {
+        let url = cache.appending(path: file)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: url)
+    }
+    #expect(SteamLibrary.cover(of: "1", files: files)
+        == "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1/ef/library_600x900_koreana.jpg")
 }
 
 @Test func 디스코드에_게임_이름과_시간만_보내고_끝나면_끊는다() async throws {
@@ -30,7 +39,7 @@ private let steam = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\"
     let folder = "/tmp/wr-\(UUID().uuidString.prefix(8))"
     try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(atPath: folder) }
-    let game = RunningGame(name: "Blue Archive", pid: 7, start: Date(timeIntervalSince1970: 1000))
+    let game = RunningGame(name: "Blue Archive", pid: 7, start: Date(timeIntervalSince1970: 1000), cover: "https://x/y.jpg")
     #expect(!DiscordLink(folder: folder).show(game, app: "42")) // 디스코드가 꺼져 있을 때
 
     let server = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -66,7 +75,7 @@ private let steam = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\"
     let hello = try #require(try JSONSerialization.jsonObject(with: messages[0]) as? NSDictionary)
     #expect(hello == ["v": 1, "client_id": "42"])
     let sent = try #require(try JSONSerialization.jsonObject(with: messages[1]) as? [String: Any])
-    #expect(sent["args"] as? NSDictionary == ["pid": 7, "activity": ["type": 0, "name": "Blue Archive", "timestamps": ["start": 1000]]])
+    #expect(sent["args"] as? NSDictionary == ["pid": 7, "activity": ["type": 0, "name": "Blue Archive", "timestamps": ["start": 1000], "assets": ["large_image": "https://x/y.jpg"]]])
     let again = try #require(try JSONSerialization.jsonObject(with: messages[3]) as? [String: Any])
-    #expect(again["args"] as? NSDictionary == ["pid": 7, "activity": ["type": 0, "details": "Blue Archive", "status_display_type": 2, "timestamps": ["start": 1000]]])
+    #expect(again["args"] as? NSDictionary == ["pid": 7, "activity": ["type": 0, "details": "Blue Archive", "status_display_type": 2, "timestamps": ["start": 1000], "assets": ["large_image": "https://x/y.jpg"]]])
 }
