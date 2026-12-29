@@ -43,6 +43,16 @@ final class WindowsMode {
     @ObservationIgnored private var helperFailures = 0
     @ObservationIgnored private var receivedWindows = false
     @ObservationIgnored private var zOrder: [BottleWindow.ID] = []
+    /// 쓰던 창이 겹친 순서(앞에서 뒤)와 맥 창 번호. 맥에 다녀오면 이대로 되돌린다.
+    @ObservationIgnored private var stack: [(id: TaskWindow.ID, number: Int)] = []
+    /// 돌아오면 다시 입력을 받을 창
+    @ObservationIgnored private var resume: TaskWindow.ID?
+    /// 되돌리는 중이거나 잠긴 동안에는 순서를 새로 적지 않는다.
+    @ObservationIgnored private var isRestoring = false
+    @ObservationIgnored private var restoreTurn = 0
+    @ObservationIgnored private var missingSince: Date?
+    /// 작업 표시줄에 놓인 순서. 도우미가 다시 시작해도 남는다.
+    @ObservationIgnored private var barOrder: [BottleWindow.ID] = []
     @ObservationIgnored private var iconRequests: [Int: String] = [:]
     @ObservationIgnored private var askedIcons = Set<String>()
     /// Wine 창 번호와 맥 창 번호의 짝
@@ -80,6 +90,7 @@ final class WindowsMode {
     @ObservationIgnored var reenter: () -> Void = {}
     @ObservationIgnored private var helperStarted = Date.distantPast
     @ObservationIgnored private var savedShell = Data()
+    @ObservationIgnored private var savedOrder = Data()
     @ObservationIgnored private(set) lazy var titleBars = TitleBars(mode: self)
 
     var files: BottleFiles? { runner.map { BottleFiles(bottle: $0.bottle) } }
@@ -91,6 +102,11 @@ final class WindowsMode {
         let isNew = self.runner?.bottle.id != runner.bottle.id
         if isNew {
             savedShell = Data()
+            savedOrder = Data()
+            stack = []
+            resume = nil
+            barOrder = []
+            desktopHidden = nil
             shellWindows.forEach { $0.close() }
             shellWindows = []
             icons = [:]
@@ -106,7 +122,7 @@ final class WindowsMode {
         zOrder = []
         helperFailures = 0
         isGaming = false
-        desktopHidden = nil
+        isRestoring = true
         now = Date()
         catalog = ProgramCatalog(bottle: runner.bottle)
         status.refresh()
@@ -120,14 +136,21 @@ final class WindowsMode {
         buildPanels(on: screen)
         NSApp.activate()
         hiddenMainWindows.forEach { $0.orderOut(nil) }
-        shellWindows.filter { !$0.isMinimizedInMode }.forEach { $0.orderFront(nil) }
+        let depth = Dictionary(uniqueKeysWithValues: stack.enumerated().map { ($1.id, $0) })
+        shellWindows.filter { !$0.isMinimizedInMode }
+            .sorted { depth[TaskWindow.shell($0).id] ?? .max > depth[TaskWindow.shell($1).id] ?? .max }.forEach { $0.orderFront(nil) }
         unpark()
         // 바탕화면이 맥을 덮은 뒤에 알린다. 먼저 알리면 윈도우 창이 잠깐 맥 위에 뜬다.
         ModeSignal.publish(windowsMode: true)
-        raiseWine()
 
         // 윈도우 프로그램은 앱을 꺼도 계속 돌고 있다. 이 앱이 그리는 창도 끄기 전에 있던 대로 다시 연다.
-        if isNew { restoreShell() }
+        if isNew {
+            restoreShell()
+            restoreOrder()
+        }
+        // 창 번호는 숨겨도 그대로다. 전체 화면 게임으로 바로 돌아오면 다시 짝지을 틈이 없으므로 알던 짝을 이어 쓴다.
+        for case (.wine(let id), let number) in stack { links[id] = number }
+        raiseWine()
 
         observe()
         setInput(on: true)
@@ -148,6 +171,7 @@ final class WindowsMode {
     /// parking이면 이 데스크탑에는 윈도우 바탕화면을 그대로 둔다. 세 손가락으로 다시 넘어오면 이어진다.
     func leave(activating next: NSRunningApplication? = nil, hiding: Bool = true, parking: Bool = false) {
         guard isOn else { return }
+        if !parking { rememberOrder(screenWindows()) }
         isOn = false
         ModeSignal.publish(windowsMode: false)
         isLocked = false
@@ -243,9 +267,44 @@ final class WindowsMode {
             }
             return SavedWindow(kind: window.kind.name, value: value, frame: window.normalFrame, isMinimized: window.isMinimizedInMode, isMaximized: window.isMaximizedInMode)
         }
-        guard runner != nil, let data = try? JSONEncoder().encode(list), data != savedShell else { return }
-        savedShell = data
-        UserDefaults.standard.set(data, forKey: shellKey)
+        guard runner != nil else { return }
+        if let data = try? JSONEncoder().encode(list), data != savedShell {
+            savedShell = data
+            UserDefaults.standard.set(data, forKey: shellKey)
+        }
+        guard !isRestoring else { return } // 창을 다시 여는 도중의 순서로, 아직 읽지 않은 순서를 덮어쓰지 않는다.
+        // 앱이 새 버전으로 바뀌며 다시 열려도 순서가 남게 한다. 윈도우 프로그램은 그대로 돌고 있어 창 번호가 같다.
+        let shells = savedKinds
+        let order = SavedOrder(stack: stack.compactMap { entry in
+            switch entry.id {
+            case .wine(let id): .init(wine: id, shell: nil, number: entry.number)
+            case .shell: shells.firstIndex { TaskWindow.shell($0).id == entry.id }.map { .init(wine: nil, shell: $0, number: 0) }
+            }
+        }, bar: barOrder)
+        if let data = try? JSONEncoder().encode(order), data != savedOrder {
+            savedOrder = data
+            UserDefaults.standard.set(data, forKey: orderKey)
+        }
+    }
+
+    private struct SavedOrder: Codable {
+        struct Entry: Codable { var wine: Int?, shell: Int?; var number: Int }
+        var stack: [Entry], bar: [Int]
+    }
+    private var orderKey: String { "shell.order." + (runner?.bottle.id ?? "") }
+    /// 다시 열 창. 실행 창은 다시 열지 않는다.
+    private var savedKinds: [ShellWindow] { shellWindows.filter { if case .run = $0.kind { false } else { true } } }
+
+    private func restoreOrder() {
+        guard let data = UserDefaults.standard.data(forKey: orderKey), let saved = try? JSONDecoder().decode(SavedOrder.self, from: data) else { return }
+        let shells = savedKinds
+        stack = saved.stack.compactMap { entry in
+            if let id = entry.wine { return (.wine(id), entry.number) }
+            guard let i = entry.shell, shells.indices.contains(i) else { return nil }
+            return (TaskWindow.shell(shells[i]).id, shells[i].windowNumber)
+        }
+        resume = stack.first?.id
+        barOrder = saved.bar
     }
 
     private func restoreShell() {
@@ -333,6 +392,8 @@ final class WindowsMode {
         guard isOn, !isLocked, let lock, let desktop else { return }
         closeFlyout()
         now = Date()
+        rememberOrder(screenWindows())
+        isRestoring = true // 풀면 raiseWine이 되돌리고 끝낸다.
         isLocked = true
         lock.setFrame(desktop.frame, display: true)
         lock.alphaValue = ModePanel.opaque
@@ -726,6 +787,9 @@ final class WindowsMode {
 
     private func activate(_ app: NSRunningApplication, all: Bool = false) {
         if app.isHidden { app.unhide() }
+        #if DEBUG
+        if SelfTest.isInvisible { return SelfTest.raise(app, all: all) }
+        #endif
         NSApp.yieldActivation(to: app)
         app.activate(from: .current, options: all ? [.activateAllWindows] : [])
     }
@@ -753,32 +817,143 @@ final class WindowsMode {
         return path.hasPrefix(engine + "/")
     }
 
+    /// 겹친 순서를 적어 둔다. 데스크탑이 넘어가는 도중처럼 있어야 할 창이 잠깐 안 보이면 적지 않는다.
+    private func rememberOrder(_ list: [ScreenWindow]) {
+        guard isOn, !isLocked, !isRestoring, receivedWindows else { return } // 도우미가 창을 알려 주기 전에는 아는 창이 없다.
+        var ids: [Int: TaskWindow.ID] = [:]
+        for (id, number) in links { ids[number] = .wine(id) }
+        for window in shellWindows where !window.isMinimizedInMode { ids[window.windowNumber] = TaskWindow.shell(window).id }
+        // 전체 화면 게임이 떠 있는 동안에는 짝을 짓지 않으므로 화면을 채운 창끼리 잇는다.
+        let game = fullScreenWindows.first
+        if let game, let desktop {
+            let screen = flipped(desktop.frame)
+            if let number = list.first(where: { wine[$0.pid] != nil && $0.frame.contains(screen) })?.number { ids[number] = .wine(game) }
+        }
+        let seen = list.compactMap { window in ids[window.number].map { (id: $0, number: window.number) } }
+        let shown = Set(seen.map(\.id))
+        let isMissing = stack.contains { entry in
+            if shown.contains(entry.id) { return false }
+            switch entry.id {
+            case .wine(let id): return windows.contains { $0.id == id && !$0.isMinimized }
+            case .shell(let id): return shellWindows.contains { ObjectIdentifier($0) == id && !$0.isMinimizedInMode }
+            }
+        }
+        if isMissing {
+            guard !seen.isEmpty else { return }
+            let since = missingSince ?? Date()
+            missingSince = since
+            guard Date().timeIntervalSince(since) > 1 else { return }
+        }
+        missingSince = nil
+        stack = seen
+        if let key = shellWindows.first(where: \.isKeyWindow) { resume = TaskWindow.shell(key).id }
+        else if let game { resume = .wine(game) }
+        else { resume = focused ?? lastFocused }
+    }
+
+    /// 숨겼던 윈도우 창을 다시 보이고, 창을 쓰던 순서로 되돌린 뒤 쓰던 창에 입력을 돌려준다.
     private func raiseWine() {
         raiseTurn += 1
-        let turn = raiseTurn, key = shellWindows.first { $0.isKeyWindow }
+        restoreTurn += 1
+        isRestoring = true
+        let turn = raiseTurn, mine = restoreTurn, current = session, wanted = stack, target = resume
         findWine()
         wine.values.forEach { $0.unhide() }
-        // 마지막으로 쓰던 창이 맨 앞에 온다.
-        let current = session
         Task {
+            defer { if session == current, restoreTurn == mine { isRestoring = isLocked } }
+            // 그 사이 사용자가 다른 창이나 메뉴를 열었으면 초점을 빼앗지 않고 그만둔다.
+            @MainActor func isMine() -> Bool { session == current && turn == raiseTurn && isOn && !isLocked }
             try? await Task.sleep(for: .milliseconds(200)) // 숨겼던 창이 다시 나타날 때까지
-            let order = screenWindows().map(\.pid)
-            let apps = wine.values.filter { order.contains($0.processIdentifier) }
-                .sorted { order.firstIndex(of: $0.processIdentifier)! > order.firstIndex(of: $1.processIdentifier)! }
-            for app in apps {
-                // 그 사이 사용자가 다른 창이나 메뉴를 열었으면 초점을 빼앗지 않고 그만둔다.
-                guard session == current, turn == raiseTurn, isOn, !isLocked else { return }
-                NSApp.activate()
-                activate(app, all: true)
-                try? await Task.sleep(for: .milliseconds(120))
-            }
-            guard session == current, turn == raiseTurn, isOn, !isLocked else { return }
-            if let key, shellWindows.contains(key), !key.isMinimizedInMode {
-                NSApp.activate()
-                key.makeKeyAndOrderFront(nil)
-            }
+            guard await reorder(wanted, while: isMine) else { return }
+            await focus(target, in: wanted, while: isMine)
+            guard isMine() else { return }
             sync()
+            // 늦게 다시 나타난 창이 앞을 가렸으면 한 번 더 맞춘다.
+            try? await Task.sleep(for: .milliseconds(500))
+            guard isMine(), WindowOrder.nextToRaise(wanted: wanted.map(\.number), current: screenWindows().map(\.number)) != nil,
+                  await reorder(wanted, while: isMine) else { return }
+            await focus(target, in: wanted, while: isMine)
+            if isMine() { sync() }
         }
+    }
+
+    /// 다른 프로그램의 창은 맨 앞으로 부르는 것밖에 할 수 없으므로, 뒤에 있어야 할 창부터 차례로 부른다.
+    private func reorder(_ wanted: [(id: TaskWindow.ID, number: Int)], while isMine: @MainActor () -> Bool) async -> Bool {
+        var tried: [Int: Int] = [:]
+        for _ in 0..<(wanted.count * 2 + 1) {
+            guard isMine() else { return false }
+            let list = screenWindows(), order = list.map(\.number)
+            placeShells(wanted, order)
+            let present = wanted.filter { entry in
+                if case .wine = entry.id { order.contains(entry.number) && tried[entry.number, default: 0] < 2 } else { false }
+            }
+            guard let number = WindowOrder.nextToRaise(wanted: present.map(\.number), current: order),
+                  let i = present.firstIndex(where: { $0.number == number }), case .wine(let id) = present[i].id,
+                  let app = list.first(where: { $0.number == number }).flatMap({ wine[$0.pid] }) else { break }
+            tried[number, default: 0] += 1
+            // 이어진 창이 그 프로그램의 창 전부이고 저희끼리 순서가 맞으면 한꺼번에 부른다. 아니면 하나씩 골라 부른다.
+            let siblings = present.map(\.number).filter { n in list.contains { $0.number == n && $0.pid == app.processIdentifier } }
+            let run = present[max(0, i + 1 - siblings.count)...i].map(\.number)
+            let isWhole = run == siblings && WindowOrder.nextToRaise(wanted: siblings, current: order) == nil
+            if !isWhole {
+                guard await askHelper(toRaise: id, while: isMine) else { return false }
+            }
+            NSApp.activate()
+            activate(app, all: isWhole)
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        placeShells(wanted, screenWindows().map(\.number))
+        return isMine()
+    }
+
+    /// 같은 프로그램의 창 가운데 이 창이 앞에 오게 한다. 들어온 직후라면 도우미가 켜질 때까지 기다린다.
+    private func askHelper(toRaise id: BottleWindow.ID, while isMine: @MainActor () -> Bool) async -> Bool {
+        for _ in 0..<60 where helper == nil || !receivedWindows {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard isMine() else { return false }
+        }
+        helper?.send(.activate(id))
+        try? await Task.sleep(for: .milliseconds(80))
+        return isMine()
+    }
+
+    /// 이 앱의 창은 다른 프로그램의 창 바로 위나 아래에 놓을 수 있어 부르지 않고 제자리에 넣는다.
+    private func placeShells(_ wanted: [(id: TaskWindow.ID, number: Int)], _ order: [Int]) {
+        let present = wanted.filter { order.contains($0.number) }
+        guard WindowOrder.nextToRaise(wanted: present.map(\.number), current: order) != nil else { return }
+        for (i, entry) in present.enumerated().reversed() {
+            guard let window = shellWindows.first(where: { TaskWindow.shell($0).id == entry.id }) else { continue }
+            if i + 1 < present.count { window.order(.above, relativeTo: present[i + 1].number) }
+            else if let last = present.last(where: { if case .wine = $0.id { true } else { false } }) { window.order(.below, relativeTo: last.number) }
+        }
+    }
+
+    private func focus(_ target: TaskWindow.ID?, in wanted: [(id: TaskWindow.ID, number: Int)], while isMine: @MainActor () -> Bool) async {
+        let list = screenWindows(), present = wanted.filter { entry in list.contains { $0.number == entry.number } }
+        switch present.first(where: { $0.id == target }) ?? present.first {
+        case (.shell(let id), _)?:
+            NSApp.activate()
+            shellWindows.first { ObjectIdentifier($0) == id }?.makeKeyAndOrderFront(nil)
+        case (.wine(let id), let number)?:
+            guard let pid = list.first(where: { $0.number == number })?.pid, let app = wine[pid] else { return }
+            if list.first(where: { window in window.pid == pid && present.contains { $0.number == window.number } })?.number != number {
+                guard await askHelper(toRaise: id, while: isMine) else { return }
+            }
+            NSApp.activate()
+            activate(app)
+            // 우리 창은 앱이 활성이 아니어도 키보드를 쥐고 있을 수 있다. 화면에서 뺐다가 다시 놓아 넘겨준다.
+            if let key = shellWindows.first(where: \.isKeyWindow) {
+                key.orderOut(nil)
+                key.order(.below, relativeTo: number)
+            }
+        case nil:
+            // 적어 둔 것이 없으면 맨 앞에 나온 윈도우 프로그램을 쓴다.
+            NSApp.activate()
+            let layers = NSWindow.Level.modeWindow.rawValue..<NSWindow.Level.modeBar.rawValue
+            if let app = list.first(where: { layers.contains($0.layer) && wine[$0.pid] != nil }).flatMap({ wine[$0.pid] }) { activate(app, all: true) }
+        }
+        try? await Task.sleep(for: .milliseconds(60))
+        if isMine() { placeShells(wanted, screenWindows().map(\.number)) }
     }
 
     // MARK: 도우미
@@ -835,7 +1010,8 @@ final class WindowsMode {
         let opened = new.filter { !known.contains($0.id) }
         let first = !receivedWindows
         receivedWindows = true
-        let next = known.compactMap { id in new.first { $0.id == id } } + opened
+        let next = WindowOrder.keep(first ? barOrder : known, zOrder).compactMap { id in new.first { $0.id == id } }
+        barOrder = next.map(\.id)
         if windows != next { windows = next }
         if !opened.isEmpty { findWine() }
         refreshSwitcher(opened: opened)
@@ -905,11 +1081,12 @@ final class WindowsMode {
             }
             setInput(on: !game)
         }
-        if game { return }
+        if game { return rememberOrder(list) }
 
         // Wine 창과 맥 창 짝짓기. 둘 다 앞에서 뒤 순서라, 위치와 크기가 같은 창이 여럿이어도 순서로 맞는다.
         let live = Set(list.map(\.number)), settled = date >= fastUntil
-        links = links.filter { live.contains($0.value) }
+        // 돌아온 직후에는 아직 나타나지 않은 창의 짝도 남겨 둔다. 곧 전체 화면 게임이 뜨면 다시 짝지을 수 없다.
+        if !isRestoring { links = links.filter { live.contains($0.value) } }
         let layers = NSWindow.Level.modeWindow.rawValue..<NSWindow.Level.modeBar.rawValue
         var free = list.filter { wine[$0.pid] != nil && layers.contains($0.layer) }
         var shown: [(window: BottleWindow, screen: ScreenWindow)] = []
@@ -940,6 +1117,7 @@ final class WindowsMode {
         }
         if focused != front { focused = front }
         if let front { lastFocused = front }
+        rememberOrder(list)
         let order = list.filter { layers.contains($0.layer) }.map(\.number)
         if settings.titleBars {
             if case .wine(let id) = front { titleBars.update(shown, order: order, focused: id) }
@@ -1140,6 +1318,9 @@ final class WindowsMode {
     }
 
     #if DEBUG
+    var stackTitles: String {
+        "\(frontToBack().map { ($0.isMinimized ? "_" : "") + $0.title }) \(taskWindows.map(\.title)) \(taskWindows.first { $0.id == resume }?.title ?? "-")"
+    }
     func fireCommandTab() { tabKeys.first.map { HotKey.fire($0.id) } }
     #endif
 

@@ -2,6 +2,7 @@
 import AppKit
 import Carbon.HIToolbox
 import Core
+import notify
 
 /// 개발용. WINRUNNER_SELFTEST가 가리키는 파일에 줄을 덧붙이면 그대로 실행한다. 배포 빌드에는 들어가지 않는다.
 /// 맥 전체에 마우스나 키보드 입력을 보내지 않고 이 앱의 창에만 이벤트를 넣는다.
@@ -26,10 +27,22 @@ enum SelfTest {
         NSApp.setActivationPolicy(.accessory)
     }
 
+    /// 초점을 옮기지 않고 창만 앞으로 부른다. 진짜 앱에서는 macOS의 활성화가 하는 일이고, 시험용 엔진이 이 알림을 따른다.
+    static func raise(_ app: NSRunningApplication, all: Bool) {
+        var token: Int32 = 0
+        let name = ModeSignal.name + ".raise"
+        notify_register_check(name, &token)
+        notify_set_state(token, UInt64(app.processIdentifier) << 1 | (all ? 1 : 0))
+        notify_post(name)
+        notify_cancel(token)
+    }
+
     static func dim(_ window: NSWindow) {
         guard isInvisible else { return }
         window.alphaValue = ModePanel.opaque
         window.ignoresMouseEvents = true
+        window.collectionBehavior.remove(.moveToActiveSpace)
+        window.collectionBehavior.insert(.canJoinAllSpaces) // 시험하는 동안 사용자가 데스크탑을 넘겨도 창이 사라지지 않게 한다.
     }
 
     static func startIfAsked(_ model: AppModel) {
@@ -63,6 +76,7 @@ enum SelfTest {
         case "reopen": _ = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: false)
         case "unhide": NSApp.unhide(nil) // Command+Tab으로 고른 것과 같다.
         case "dolock": mode.showLock()
+        case "unlock": mode.unlock()
         case "manager": mode.openManager()
         case "closemanager": NSApp.windows.first { $0.frameAutosaveName == "manager" }?.close()
         case "watching": print("watching", model.isManagerVisible())
@@ -101,6 +115,7 @@ enum SelfTest {
         case "hold": holdSwitcher = words[1] == "1"
         case "switch": mode.switchWindow(by: 1)
         case "closecard": mode.closeInSwitcher(at: words.count > 1 ? Int(words[1]) : nil) // 숫자가 없으면 Delete를 누른 것과 같다.
+        case "stack": print("stack", mode.stackTitles) // 화면에 보이는 순서, 작업 표시줄의 순서, 입력을 받을 창
         case "cards": if let s = mode.switcher { print("cards", s.index, s.items.map { "|" + $0.title }.joined()) }
         case "switchframe": // 고른 카드의 왼쪽 위와 너비(전환 화면의 왼쪽 위 기준)
             guard let (_, index, layout) = mode.switcher, let row = layout.rows.firstIndex(where: { $0.contains(index) }) else { return }

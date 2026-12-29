@@ -281,3 +281,25 @@ private func addBottle(_ ws: Workspace, id: String = "bottle-1") throws -> Bottl
         #expect(ws.readLog(ws.root.appending(path: "없음.log")).isEmpty)
     }
 }
+
+/// 부를 창이 없을 때까지 맨 앞으로 부르면 쓰던 순서가 되어야 한다.
+@Test func 섞인_창을_쓰던_순서로_되돌린다() {
+    for wanted in [["a", "b", "c", "d"], ["c", "a", "d", "b"], ["d", "c", "b", "a"]] {
+        var current = ["새 창", "b", "d", "a", "c"], raised = 0
+        while let next = WindowOrder.nextToRaise(wanted: wanted + ["닫힌 창"], current: current) {
+            current.removeAll { $0 == next }
+            current.insert(next, at: 0)
+            raised += 1
+            guard raised <= 4 else { break }
+        }
+        #expect(current.filter { $0 != "새 창" } == wanted)
+    }
+    #expect(WindowOrder.nextToRaise(wanted: ["a", "b", "c"], current: ["a", "b", "c"]) == nil)
+    // 맨 앞의 것만 밀려났으면 그것 하나만 부른다.
+    #expect(WindowOrder.nextToRaise(wanted: ["a", "b", "c"], current: ["b", "a", "c"]) == "a")
+}
+
+@Test func 작업_표시줄_순서를_지키고_새_창은_뒤에_붙인다() {
+    #expect(WindowOrder.keep([1, 2, 3], [3, 4, 1]) == [1, 3, 4])
+    #expect(WindowOrder.keep([], [3, 1]) == [3, 1])
+}
