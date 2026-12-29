@@ -47,11 +47,13 @@
 - Wine이 활성일 때 `NSApp.activate()`는 거절될 수 있다. 탐색기와 설정 창은 활성화 없이 키보드를 받는 패널로 만든다.
 - 전체 화면 창이 앞에 오면 게임으로 보고 작업 표시줄과 제목 줄을 치우고, Control+Option+M과 Command+Tab만 남기고 단축키를 끈다. 게임에서 다른 창으로 가면 게임을 최소화한다.
 
+- 바탕화면의 빈 곳을 누르면 열린 창을 모두 최소화한다. 작업 표시줄 오른쪽 끝(바탕화면 보기)을 누르면 되돌아온다. 메뉴를 닫으려고 누른 것이면 메뉴만 닫힌다.
+
 | 단축키 | 동작 |
 |---|---|
 | Control+Option+M | 맥과 윈도우 전환 |
 | Control+Esc | 시작 메뉴 |
-| Command+Tab, Option+Tab | 윈도우 창끼리 전환. Esc나 빈 곳을 누르면 취소, 목록의 창을 누르면 그 창으로 |
+| Command+Tab, Option+Tab | 창 그림을 보며 윈도우 창끼리 전환. Esc나 빈 곳을 누르면 취소, 목록의 창을 누르면 그 창으로 |
 | Control+Option+D, E, R, L | 바탕화면 보기, 탐색기, 실행, 잠금 |
 | Control+Option+방향키 | 창을 왼쪽, 오른쪽에 붙이기, 최대화, 최소화 |
 
@@ -73,8 +75,13 @@ Command+Tab(`CommandTab.swift`): 윈도우 모드 동안 맥 것을 비공개 �
 앱이 강제로 꺼져도 함께 띄운 프로세스가 되돌린다. Wine 프로그램이 맥의 Command+Tab과 Dock에 나오지 않는 것은
 `engine/winemac-mac-apps.patch` 덕분이며, `scripts/build-engine.sh`가 두 엔진에 모두 넣는다.
 
+창 전환 화면의 그림(`Previews.swift`): 맥은 화면 기록 권한이 없는 앱에 다른 앱의 창 그림을 주지 않지만 자기 창은 찍게 해 준다. 그래서 앱이 알림
+`local.winrunner.app.mode.preview`를 보내면 Wine 프로그램이 저마다 자기 창을 찍어 보틀의 `winrunner-previews`에 넣고(`engine/winemac-previews.patch`),
+앱이 읽는 대로 지운다. 권한은 필요 없다. 최소화하면 윈도우가 창을 아주 작게 다시 그리므로 최소화하기 직전에 찍어 둔다. 전환 화면을 열 때 한 번만 찍으며
+움직이지 않는다. 그림이 오기 전(0.1초쯤)이나 이 패치가 없는 엔진에서는 아이콘이 나온다.
+
 파일 탐색기는 보틀의 C: 드라이브 안에서만 움직이고(`BottleFiles.swift`), 지운 파일은 맥 휴지통으로 간다.
-위젯, 알림 센터, 가상 데스크톱, 창 미리보기, Microsoft 계정과 스토어, 윈도우 업데이트, 화면 밝기는 만들지 않았다.
+위젯, 알림 센터, 가상 데스크톱, Microsoft 계정과 스토어, 윈도우 업데이트, 화면 밝기는 만들지 않았다.
 
 `scripts/build-app.sh debug`로 만든 앱은 `Sources/App/SelfTest.swift`의 명령으로 화면을 자동 조작할 수 있다.
 `WINRUNNER_INVISIBLE=1`이면 앱의 창이 투명해져 맥을 쓰는 동안에도 시험할 수 있다. Wine 창은 투명하게 고친 시험용 엔진이 따로 필요하다.

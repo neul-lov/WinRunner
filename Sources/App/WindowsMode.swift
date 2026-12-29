@@ -31,7 +31,9 @@ final class WindowsMode {
     private(set) var now = Date()
     private(set) var toast: String?
     @ObservationIgnored private var toastTurn = 0
-    private(set) var switcher: (items: [TaskWindow], index: Int)?
+    private(set) var switcher: (items: [TaskWindow], index: Int, layout: SwitcherLayout)?
+    /// 창 전환 화면에 나오는 창 그림. 다음에 열 때 새 그림이 올 때까지 보여 주려고 남겨 둔다.
+    private(set) var previews: [TaskWindow.ID: NSImage] = [:]
     /// 바탕화면과 탐색기가 다시 읽어야 할 때 올라간다.
     private(set) var filesVersion = 0
     var clipboard: (urls: [URL], moving: Bool)?
@@ -566,6 +568,7 @@ final class WindowsMode {
         switch window {
         case .wine(let w): helper?.send(.minimize(w.id))
         case .shell(let w):
+            if !w.isMinimizedInMode { previews[window.id] = Previews.capture(w) } // 화면에서 빼면 인터넷 창의 내용이 사라질 수 있다.
             w.isMinimizedInMode = true
             w.orderOut(nil)
             wake()
@@ -648,10 +651,26 @@ final class WindowsMode {
             for id in hidden.reversed() { taskWindows.first { $0.id == id }.map(bring) }
             desktopHidden = nil
         } else {
-            let visible = frontToBack().filter { !$0.isMinimized }
-            visible.forEach(minimize)
-            desktopHidden = visible.map(\.id)
+            minimizeAll()
         }
+    }
+
+    /// 바탕화면의 빈 곳을 눌렀을 때. 열려 있던 메뉴를 닫으려고 누른 것이면 창은 그대로 둔다.
+    func desktopClicked() {
+        if !clickClosedFlyout { minimizeAll() }
+    }
+
+    @ObservationIgnored private var clickClosedFlyout = false
+
+    /// 열린 창을 모두 최소화한다. 작업 표시줄 끝의 '바탕화면 보기'를 누르면 되돌아온다.
+    private func minimizeAll() {
+        let visible = frontToBack().filter { !$0.isMinimized }
+        guard !visible.isEmpty, !isLocked else { return }
+        raiseTurn += 1
+        visible.forEach(minimize)
+        // Wine 창은 조금 뒤에 최소화된다. 그 사이 또 눌러도 먼저 치운 창을 잊지 않는다.
+        let hidden = desktopHidden ?? []
+        desktopHidden = hidden + visible.map(\.id).filter { !hidden.contains($0) }
     }
 
     func bring(_ window: BottleWindow) {
@@ -950,6 +969,7 @@ final class WindowsMode {
         let desktop = ModePanel(frame: full, level: .modeDesktop, content: DesktopView(topInset: top, bottomInset: height).environment(self))
         desktop.appearance = NSAppearance(named: .aqua)
         desktop.onMouseDown = { [weak self] _ in
+            self?.clickClosedFlyout = self?.flyout != nil
             self?.closeFlyout()
             self?.wake()
         }
@@ -958,7 +978,11 @@ final class WindowsMode {
 
         sidePanels = NSScreen.screens.dropFirst().map { screen in
             let panel = ModePanel(frame: screen.frame, level: .modeDesktop, content: Wallpaper().environment(self))
-            panel.onMouseDown = { [weak self] _ in self?.closeFlyout() }
+            panel.onMouseDown = { [weak self] event in
+                self?.clickClosedFlyout = self?.flyout != nil
+                self?.closeFlyout()
+                if event.type == .leftMouseDown { self?.desktopClicked() }
+            }
             panel.orderFrontRegardless()
             return panel
         }
@@ -1129,6 +1153,16 @@ final class WindowsMode {
         return taskWindows.map { ($0, depth($0)) }.sorted { $0.1 < $1.1 }.map(\.0)
     }
 
+    /// 미리보기 카드의 너비를 정하는 창 모양. 최소화한 Wine 창은 크기를 알 수 없어 지난번 그림을 따른다.
+    private func aspect(_ window: TaskWindow) -> CGFloat {
+        let size = switch window {
+        case .wine(let w) where w.isMinimized: previews[window.id]?.size ?? CGSize(width: 16, height: 10)
+        case .wine(let w): w.frame.size
+        case .shell(let w): CGSize(width: w.frame.width, height: w.frame.height - Previews.titleBar)
+        }
+        return size.width / max(size.height, 1)
+    }
+
     func switchWindow(by step: Int, holding key: CGEventFlags = .maskAlternate) {
         switcherKey = key
         if let current = switcher {
@@ -1138,9 +1172,13 @@ final class WindowsMode {
         let items = frontToBack(), games = fullScreenWindows
         guard !items.isEmpty, let desktop else { return }
         closeFlyout()
-        switcher = (items, items.count > 1 && (focused != nil || !games.isEmpty) ? (step + items.count) % items.count : 0)
-        let columns = CGFloat(min(items.count, 5)), rows = CGFloat((items.count + 4) / 5)
-        let size = NSSize(width: columns * 170 + 32, height: rows * 130 + 32)
+        previews = previews.filter { id, _ in items.contains { $0.id == id } }
+        for case .shell(let window) in items where !window.isMinimizedInMode { previews[.shell(ObjectIdentifier(window))] = Previews.capture(window) }
+        let source = runner.map { Previews(bottle: $0.bottle) }
+        source?.ask()
+        let layout = SwitcherLayout(aspects: items.map(aspect), in: CGSize(width: desktop.frame.width * 0.86, height: desktop.frame.height * 0.86))
+        switcher = (items, items.count > 1 && (focused != nil || !games.isEmpty) ? (step + items.count) % items.count : 0, layout)
+        let size = layout.size
         let frame = NSRect(x: desktop.frame.midX - size.width / 2, y: desktop.frame.midY - size.height / 2, width: size.width, height: size.height)
         let panel = ModePanel(frame: frame, level: .modeSwitcher, content: SwitcherView().environment(self))
         panel.hasShadow = true
@@ -1157,9 +1195,11 @@ final class WindowsMode {
         Task {
             while isSwitcherHeld, session == current, isOn {
                 try? await Task.sleep(for: .milliseconds(30))
+                if switcherTurn == turn, switcher != nil { source?.take().forEach { previews[.wine($0)] = $1 } }
             }
             // 취소한 뒤 키를 떼지 않고 다시 Tab을 눌렀으면 새로 연 화면이 이어받는다.
             guard switcherTurn == turn else { return }
+            source?.clear()
             returnEscape()
             if session == current, isOn { finishSwitcher() }
         }

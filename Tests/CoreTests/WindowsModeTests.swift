@@ -234,3 +234,17 @@ func 도우미가_창을_찾고_닫는다() async throws {
     #expect(long.lastPathComponent == String(repeating: "b", count: 115) + ".exe")
     #expect(try files.newDownload(named: "...").lastPathComponent == "받은 파일")
 }
+
+@Test func 창_전환_화면의_줄_나누기() {
+    let area = CGSize(width: 1264, height: 822)
+    let few = SwitcherLayout(aspects: [1.6, 1.6, 1.6], in: area)
+    #expect(few.rows == [0..<3] && few.sizes[0] == CGSize(width: 272, height: 170))
+    #expect(few.size == CGSize(width: 272 * 3 + 16 * 2 + 48, height: 170 + 36 + 48))
+    // 아주 길쭉한 창도 카드 하나가 줄을 다 차지하지 않는다.
+    #expect(SwitcherLayout(aspects: [10, 0.1], in: area).sizes.map(\.width) == [408, 153])
+    for count in [0, 1, 7, 20, 40] {
+        let many = SwitcherLayout(aspects: Array(repeating: 1.6, count: count), in: area)
+        #expect(many.rows.flatMap(Array.init) == Array(0..<count))
+        #expect(many.size.width <= area.width && many.size.height <= area.height)
+    }
+}

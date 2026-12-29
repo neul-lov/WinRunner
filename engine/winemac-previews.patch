@@ -1,0 +1,180 @@
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -322,13 +322,29 @@
+         [window setFrameTopLeftPoint:NSMakePoint(x, NSMaxY([[[NSScreen screens] firstObject] frame]) - y)];
+     }
+ 
++    /* WinRunner's window switcher is opening. It has made the folder and reads what we put there. */
++    - (void) sendPreviewsForWinRunner
++    {
++        const char* prefix = getenv("WINEPREFIX");
++        NSString* folder;
++
++        if (!prefix || !prefix[0] || winrunner_mode() != WINRUNNER_WINDOWS) return;
++        folder = [[NSString stringWithUTF8String:prefix] stringByAppendingPathComponent:@"winrunner-previews"];
++        for (WineWindow* window in [NSApp windows])
++        {
++            if ([window isKindOfClass:[WineWindow class]] && ([window isVisible] || [window isMiniaturized]))
++                [window writePreviewForWinRunner:folder];
++        }
++    }
++
+     - (void) followWinRunner
+     {
+         const char* name = getenv("WINRUNNER_MODE");
+-        char drag[256];
++        char drag[256], preview[256];
+         int token;
+ 
+         if (!name || !name[0] || snprintf(drag, sizeof(drag), "%s.drag", name) >= sizeof(drag)) return;
++        snprintf(preview, sizeof(preview), "%s.preview", name);
+         if (notify_register_dispatch(name, &winrunner_token, dispatch_get_main_queue(), ^(int t) {
+                 [self watchWinRunnerExit];
+                 [self applyWinRunnerMode];
+@@ -338,6 +354,7 @@
+             return;
+         }
+         notify_register_dispatch(drag, &token, dispatch_get_main_queue(), ^(int t) { [self dragForWinRunner:t]; });
++        notify_register_dispatch(preview, &token, dispatch_get_main_queue(), ^(int t) { [self sendPreviewsForWinRunner]; });
+         [self watchWinRunnerExit];
+         [self applyWinRunnerMode];
+     }
+--- a/dlls/winemac.drv/cocoa_window.h
++++ b/dlls/winemac.drv/cocoa_window.h
+@@ -36,6 +36,7 @@
+     BOOL fullscreen;
+     BOOL pendingMinimize;
+     BOOL minimizedForWinRunner;
++    CGImageRef minimizedPreview;
+     BOOL pendingOrderOut;
+     BOOL savedVisibleState;
+     BOOL drawnSinceShown;
+@@ -106,6 +107,8 @@
+ 
+     - (void) updateForCursorClipping;
+ 
++    - (void) writePreviewForWinRunner:(NSString*)folder;
++
+     - (void) setRetinaMode:(BOOL)mode;
+ 
+ @end
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -987,6 +987,7 @@
+         [latentChildWindows release];
+         [latentParentWindow release];
+         [contentViewMaskLayer release];
++        CGImageRelease(minimizedPreview);
+         [super dealloc];
+     }
+ 
+@@ -1789,6 +1790,8 @@
+         drawnSinceShown = NO;
+         savedVisibleState = FALSE;
+         minimizedForWinRunner = FALSE;
++        CGImageRelease(minimizedPreview);
++        minimizedPreview = NULL;
+         if (wasVisible && wasOnActiveSpace && fullscreen)
+             [controller updateFullscreenWindows];
+         [controller adjustWindowLevels];
+@@ -2446,7 +2449,81 @@
+             }
+ 
+             [super sendEvent:event];
++        }
++    }
++
++    /* A small picture of the window's content. macOS lets a process capture its own windows without the
++       user's permission. May be called on any thread. */
++    static CGImageRef create_preview(uint32_t number, NSSize size, NSRect content)
++    {
++        static const CGFloat maxWidth = 800, maxHeight = 400;
++        int (*connection)(void) = dlsym(RTLD_DEFAULT, "CGSMainConnectionID");
++        CFArrayRef (*capture)(int, const uint32_t*, uint32_t, uint32_t) = dlsym(RTLD_DEFAULT, "CGSHWCaptureWindowList");
++        CFArrayRef images;
++        CGImageRef image, cropped, preview = NULL;
++
++        if (!connection || !capture || content.size.width < 1 || content.size.height < 1) return NULL;
++        if (!(images = capture(connection(), &number, 1, 1 << 11 | 1 << 8))) return NULL;
++        if (CFArrayGetCount(images) && (image = (CGImageRef)CFArrayGetValueAtIndex(images, 0)))
++        {
++            /* Leave out the Mac title bar. WinRunner covers it with its own. */
++            CGFloat scale = CGImageGetWidth(image) / size.width;
++            CGRect part = CGRectMake(content.origin.x * scale, (size.height - NSMaxY(content)) * scale,
++                                     content.size.width * scale, content.size.height * scale);
++            CGFloat shrink = MIN(1, MIN(maxWidth / part.size.width, maxHeight / part.size.height));
++            size_t width = MAX(1, part.size.width * shrink), height = MAX(1, part.size.height * shrink);
++
++            if ((cropped = CGImageCreateWithImageInRect(image, part)))
++            {
++                CGColorSpaceRef colors = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
++                CGContextRef context = CGBitmapContextCreate(NULL, width, height, 8, 0, colors,
++                                                             (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
++                if (context)
++                {
++                    CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
++                    CGContextDrawImage(context, CGRectMake(0, 0, width, height), cropped);
++                    preview = CGBitmapContextCreateImage(context);
++                    CGContextRelease(context);
++                }
++                CGColorSpaceRelease(colors);
++                CGImageRelease(cropped);
++            }
+         }
++        CFRelease(images);
++        return preview;
++    }
++
++    /* Put the preview in the folder, named after the HWND. */
++    - (void) writePreviewForWinRunner:(NSString*)folder
++    {
++        uint32_t number = (uint32_t)[self windowNumber];
++        NSSize size = [self frame].size;
++        NSRect content = [[self contentView] frame];
++        NSString* file = [folder stringByAppendingPathComponent:[NSString stringWithFormat:@"%lld", (long long)(intptr_t)hwnd]];
++        CGImageRef kept = minimizedForWinRunner ? CGImageRetain(minimizedPreview) : NULL;
++
++        if (!hwnd || [self windowNumber] <= 0 || (minimizedForWinRunner && !kept)) return;
++
++        /* Do not hold up the program's input and drawing. */
++        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
++            @autoreleasepool
++            {
++                CGImageRef preview = kept ? kept : create_preview(number, size, content);
++
++                if (preview)
++                {
++                    NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithCGImage:preview];
++                    NSData* data = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
++                    NSString* temporary = [file stringByAppendingString:@".part"];
++
++                    /* WinRunner may read the folder at any moment, so only show it complete files. */
++                    if ([data writeToFile:temporary atomically:NO])
++                        rename([temporary fileSystemRepresentation], [[file stringByAppendingString:@".png"] fileSystemRepresentation]);
++                    [rep release];
++                    CGImageRelease(preview);
++                }
++            }
++        });
+     }
+ 
+     /* A minimized window gets a tile in the Mac's Dock, and clicking that brings the window to the Mac.
+@@ -2458,6 +2535,9 @@
+             [super miniaturize:nil];
+             return;
+         }
++        /* Windows makes the window tiny next, so this is the last chance to see its content. */
++        CGImageRelease(minimizedPreview);
++        minimizedPreview = [self isVisible] ? create_preview((uint32_t)[self windowNumber], [self frame].size, [[self contentView] frame]) : NULL;
+         [self becameIneligibleParentOrChild];
+         [self orderOut:nil];
+         savedVisibleState = FALSE;
+@@ -2478,6 +2558,8 @@
+             return;
+         }
+         minimizedForWinRunner = FALSE;
++        CGImageRelease(minimizedPreview);
++        minimizedPreview = NULL;
+         [self setLevel:[self minimumLevelForActive:NO]];
+         [self orderFront:nil];
+         if ([NSApp isHidden]) savedVisibleState = TRUE;

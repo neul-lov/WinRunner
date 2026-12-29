@@ -126,7 +126,10 @@ struct DesktopView: View {
         ZStack(alignment: .topLeading) {
             Wallpaper()
                 .contentShape(.rect)
-                .onTapGesture { selection = nil }
+                .onTapGesture {
+                    selection = nil
+                    mode.desktopClicked()
+                }
                 .contextMenu { menu }
             if let files = mode.files {
                 LazyHGrid(rows: [GridItem(.adaptive(minimum: 98), spacing: 4)], spacing: 4) {
@@ -624,30 +627,60 @@ struct CalendarView: View {
     }
 }
 
+/// 윈도우 11의 Alt+Tab처럼 창마다 아이콘, 제목, 창 그림을 보여 준다.
 struct SwitcherView: View {
     @Environment(WindowsMode.self) private var mode
 
     var body: some View {
         let theme = mode.settings.theme
-        LazyVGrid(columns: Array(repeating: GridItem(.fixed(162), spacing: 8), count: min(mode.switcher?.items.count ?? 1, 5)), spacing: 8) {
-            ForEach(Array((mode.switcher?.items ?? []).enumerated()), id: \.element.id) { index, window in
-                VStack(spacing: 12) {
-                    switch window {
-                    case .wine(let w): WindowIcon(executable: w.executable, size: 48)
-                    case .shell(let w): ProgramIcon(kind: w.kind.icon, size: 48)
+        VStack(spacing: SwitcherLayout.spacing) {
+            if let (items, selected, layout) = mode.switcher {
+                ForEach(layout.rows, id: \.lowerBound) { row in
+                    HStack(spacing: SwitcherLayout.spacing) {
+                        ForEach(row, id: \.self) { index in
+                            card(items[index], layout.sizes[index], isSelected: index == selected, theme)
+                                .onTapGesture { mode.finishSwitcher(at: index) }
+                        }
                     }
-                    Text(window.title).font(.system(size: 12)).lineLimit(1)
                 }
-                .padding(10)
-                .frame(width: 162, height: 122)
-                .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(mode.switcher?.index == index ? theme.accent : .clear, lineWidth: 3) }
-                .contentShape(.rect)
-                .onTapGesture { mode.finishSwitcher(at: index) }
             }
         }
         .modifier(FlyoutBackground(theme: theme))
         .contentShape(.rect)
         .onTapGesture { mode.closeSwitcher() }
+    }
+
+    private func card(_ window: TaskWindow, _ size: CGSize, isSelected: Bool, _ theme: Theme) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                icon(window, 16)
+                Text(window.title).font(.system(size: 12)).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .frame(width: size.width, height: SwitcherLayout.title)
+            ZStack {
+                if let image = mode.previews[window.id] {
+                    Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
+                } else {
+                    icon(window, 48)
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .background(theme.hover)
+        }
+        .background(theme.layer)
+        .clipShape(.rect(cornerRadius: 8))
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(theme.line) }
+        .overlay { if isSelected { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.accent, lineWidth: 3).padding(-6) } }
+        .contentShape(.rect)
+    }
+
+    @ViewBuilder private func icon(_ window: TaskWindow, _ size: CGFloat) -> some View {
+        switch window {
+        case .wine(let w): WindowIcon(executable: w.executable, size: size)
+        case .shell(let w): ProgramIcon(kind: w.kind.icon, size: size)
+        }
     }
 }
 

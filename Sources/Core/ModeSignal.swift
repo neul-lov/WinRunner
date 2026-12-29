@@ -28,6 +28,9 @@ public enum ModeSignal {
         notify_post(name + ".drag")
     }
 
+    /// Wine 프로그램마다 자기 창을 찍어 보틀의 winrunner-previews 폴더에 넣게 한다. 받는 쪽은 engine/winemac-previews.patch다.
+    public static func askForPreviews() { notify_post(name + ".preview") }
+
     static func state(window: Int, _ position: CGPoint?) -> UInt64 {
         func half(_ value: CGFloat?) -> UInt64 {
             let number = value.map { Int16(max(-32767, min(32767, $0.rounded()))) } ?? .min
