@@ -295,6 +295,14 @@ struct SettingsView: View {
                 Toggle("", isOn: $settings.titleBars).toggleStyle(.switch).labelsHidden()
             }
         case .apps:
+            SettingRow(title: "디스코드에 게임 표시", detail: "맥의 디스코드가 켜져 있으면 하는 게임의 이름과 시간이 프로필에 뜹니다.") {
+                Toggle("", isOn: $settings.discord).toggleStyle(.switch).labelsHidden()
+            }
+            if settings.discord {
+                SettingRow(title: "디스코드 애플리케이션 ID", detail: "디스코드 개발자 페이지에서 만든 애플리케이션의 숫자 ID입니다. 비어 있으면 표시하지 않습니다.") {
+                    TextField("숫자 ID", text: $settings.discordApp).textFieldStyle(.roundedBorder).frame(width: 190)
+                }
+            }
             SettingRow(title: "설치된 앱", detail: "프로그램 제거 창을 엽니다.") {
                 Button("프로그램 제거") {
                     mode.run(BottleProgram(name: "프로그램 제거", kind: .control, command: "uninstaller.exe", arguments: []))

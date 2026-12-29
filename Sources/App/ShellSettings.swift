@@ -16,6 +16,10 @@ final class ShellSettings {
     var centered: Bool { didSet { store.set(centered, forKey: "shell.centered") } }
     /// Wine 창에 맥의 빨강, 노랑, 초록 단추 대신 윈도우 제목 줄을 씌운다.
     var titleBars: Bool { didSet { store.set(titleBars, forKey: "shell.titleBars") } }
+    /// 하는 게임을 이 맥의 디스코드 프로필에 띄운다.
+    var discord: Bool { didSet { store.set(discord, forKey: "shell.discord") } }
+    /// 사용자가 만든 디스코드 애플리케이션의 ID. 비밀이 아닌 번호다. 비어 있으면 아무것도 보내지 않는다.
+    var discordApp: String { didSet { store.set(discordApp, forKey: "shell.discordApp") } }
     var pinned: [String] { didSet { store.set(pinned, forKey: "shell.pinned") } }
     var recent: [String] { didSet { store.set(recent, forKey: "shell.recent") } }
 
@@ -26,6 +30,8 @@ final class ShellSettings {
         dark = store.bool(forKey: "shell.dark")
         centered = store.object(forKey: "shell.centered") as? Bool ?? true
         titleBars = store.object(forKey: "shell.titleBars") as? Bool ?? true
+        discord = store.object(forKey: "shell.discord") as? Bool ?? true
+        discordApp = store.string(forKey: "shell.discordApp") ?? ""
         pinned = store.stringArray(forKey: "shell.pinned") ?? []
         recent = store.stringArray(forKey: "shell.recent") ?? []
     }

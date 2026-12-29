@@ -91,6 +91,14 @@ final class AppModel {
         }
     }
 
+    /// 디스코드에 알릴 게임을 찾을 윈도우와 디스코드 애플리케이션 ID. 설정에서 껐거나 ID가 없으면 nil이다.
+    func gameSource() -> (WineRunner, app: String)? {
+        let settings = windowsMode.settings, app = settings.discordApp.trimmingCharacters(in: .whitespaces)
+        guard settings.discord, app.wholeMatch(of: /[0-9]{17,20}/) != nil, let bottle = selected,
+              let runner = try? WineRunner(workspace: workspace, bottle: bottle) else { return nil }
+        return (runner, app)
+    }
+
     // MARK: 윈도우 모드
 
     func registerHotKey() {

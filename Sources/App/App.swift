@@ -60,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.registerHotKey()
         model.watchDesktopSwipe()
         makeStatusItem()
+        GamePresence.start(model)
         model.enterWindowsMode()
         #if DEBUG
         SelfTest.startIfAsked(model)

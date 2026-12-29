@@ -30,14 +30,16 @@ enum Leftovers {
     ]
 
     /// 사람이 켠 윈도우 프로그램인지. wineserver처럼 이름이 .exe로 끝나지 않는 것도 뺀다.
-    static func isUserProgram(_ pid: pid_t) -> Bool {
+    static func isUserProgram(_ pid: pid_t) -> Bool { program(of: pid).map { isUserProgram(command: $0) } ?? false }
+
+    /// 이 프로세스가 돌리는 윈도우 프로그램의 경로
+    static func program(of pid: pid_t) -> String? {
         var mib = [CTL_KERN, KERN_PROCARGS2, pid], size = 0
-        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return false }
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return nil }
         var bytes = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, 3, &bytes, &size, nil, 0) == 0, size > 4 else { return false }
+        guard sysctl(&mib, 3, &bytes, &size, nil, 0) == 0, size > 4 else { return nil }
         // 인자 수(4바이트), 실행 파일 경로, 0 몇 개, 첫 인자 순서로 들어 있다. Wine은 첫 인자를 윈도우 명령으로 바꾼다.
-        let command = String(decoding: bytes[4..<size].drop { $0 != 0 }.drop { $0 == 0 }.prefix { $0 != 0 }, as: UTF8.self).lowercased()
-        return isUserProgram(command: command)
+        return String(decoding: bytes[4..<size].drop { $0 != 0 }.drop { $0 == 0 }.prefix { $0 != 0 }, as: UTF8.self)
     }
 
     static func isUserProgram(command: String) -> Bool {
