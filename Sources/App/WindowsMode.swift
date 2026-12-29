@@ -446,6 +446,7 @@ final class WindowsMode {
 
     func shellClosed(_ window: ShellWindow) {
         shellWindows.removeAll { $0 === window }
+        refreshSwitcher()
         returnToGame()
     }
 
@@ -837,6 +838,7 @@ final class WindowsMode {
         let next = known.compactMap { id in new.first { $0.id == id } } + opened
         if windows != next { windows = next }
         if !opened.isEmpty { findWine() }
+        refreshSwitcher(opened: opened)
         wake()
         // 알림이나, 전체 화면 게임을 하는 동안 뒤에서 뜬 창은 하던 것에서 키보드를 빼앗지 않는다.
         let screen = desktop.map { flipped($0.frame) } ?? .null
@@ -1192,10 +1194,9 @@ final class WindowsMode {
         for case .shell(let window) in items where !window.isMinimizedInMode { previews[.shell(ObjectIdentifier(window))] = Previews.capture(window) }
         let source = runner.map { Previews(bottle: $0.bottle) }
         source?.ask()
-        let layout = SwitcherLayout(aspects: items.map(aspect), in: CGSize(width: desktop.frame.width * 0.86, height: desktop.frame.height * 0.86))
+        closing = []
+        let (layout, frame) = switcherPlace(items, on: desktop.frame)
         switcher = (items, items.count > 1 && (focused != nil || !games.isEmpty) ? (step + items.count) % items.count : 0, layout)
-        let size = layout.size
-        let frame = NSRect(x: desktop.frame.midX - size.width / 2, y: desktop.frame.midY - size.height / 2, width: size.width, height: size.height)
         let panel = ModePanel(frame: frame, level: .modeSwitcher, content: SwitcherView().environment(self))
         panel.hasShadow = true
         // 완전히 투명하면 누른 것이 아래 창으로 새므로 거의 보이지 않는 색을 칠한다.
@@ -1221,6 +1222,43 @@ final class WindowsMode {
         }
     }
 
+    private func switcherPlace(_ items: [TaskWindow], on screen: NSRect) -> (SwitcherLayout, NSRect) {
+        let layout = SwitcherLayout(aspects: items.map(aspect), in: CGSize(width: screen.width * 0.86, height: screen.height * 0.86)), size = layout.size
+        return (layout, NSRect(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2, width: size.width, height: size.height))
+    }
+
+    /// 전환 화면에서 닫으라고 한 창. 같은 창에 두 번 보내지 않는다.
+    @ObservationIgnored private var closing = Set<TaskWindow.ID>()
+
+    /// 전환 화면을 둔 채 창 하나를 닫는다. 창의 닫기 단추를 누른 것과 같아서, 저장할지 묻는 프로그램은 바로 닫히지 않는다.
+    func closeInSwitcher(at index: Int? = nil) {
+        guard let switcher, switcher.items.indices.contains(index ?? switcher.index) else { return }
+        let window = switcher.items[index ?? switcher.index]
+        guard closing.insert(window.id).inserted else { return }
+        switch window {
+        case .wine(let w): helper?.send(.close(w.id)) // 앞으로 가져오지 않는다. 전환 화면이 떠 있는 동안에는 하던 창이 그대로 앞에 있어야 한다.
+        case .shell(let w): w.close()
+        }
+    }
+
+    /// 닫힌 창을 전환 화면에서 뺀다. 고른 창이 닫혔으면 그 자리에 온 다음 창을 고른다.
+    private func refreshSwitcher(opened: [BottleWindow] = []) {
+        guard let old = switcher, let desktop, let panel = switcherPanels.last else { return }
+        let live = Set(taskWindows.map(\.id)), items = old.items.filter { live.contains($0.id) }
+        guard !items.isEmpty else { return closeSwitcher() }
+        var chosen = old.items[old.index].id
+        // 닫으려던 창이 저장할지 물으면 그 창을 골라, 키를 떼면 답할 수 있게 한다.
+        for case .wine(let w) in items where closing.contains(.wine(w.id)) && opened.contains(where: { $0.isDialog && $0.executable == w.executable }) { chosen = .wine(w.id) }
+        let index = items.firstIndex { $0.id == chosen } ?? min(old.items[..<old.index].count { live.contains($0.id) }, items.count - 1)
+        guard items.count != old.items.count else {
+            if index != old.index { switcher?.index = index }
+            return
+        }
+        let (layout, frame) = switcherPlace(items, on: desktop.frame)
+        switcher = (items, index, layout)
+        panel.setFrame(frame, display: true)
+    }
+
     /// 창을 바꾸지 않고 전환 화면만 닫는다. 전환 화면은 초점을 가져간 적이 없어 쓰던 창이 그대로 앞에 있다.
     func closeSwitcher() {
         switcher = nil
@@ -1242,16 +1280,17 @@ final class WindowsMode {
         bring(chosen)
     }
 
-    /// 전환 화면은 키보드를 받지 않으므로 Esc를 단축키로 받는다. 취소한 Esc가 게임이나 맥에 가지 않게 Option이나 Command를 뗄 때까지 쥐고 있는다.
+    /// 전환 화면은 키보드를 받지 않으므로 Esc와 Delete를 단축키로 받는다. 취소한 Esc가 게임이나 맥에 가지 않게 Option이나 Command를 뗄 때까지 쥐고 있는다.
     private func takeEscape() {
         #if DEBUG
         if SelfTest.isInvisible { return }
         #endif
         guard escapeKeys.isEmpty else { return }
         CommandTab.takeEscape()
-        escapeKeys = [optionKey, optionKey | shiftKey, cmdKey, cmdKey | shiftKey].compactMap { modifiers in
-            HotKey(kVK_Escape, modifiers) { [weak self] in self?.closeSwitcher() }
-        }
+        escapeKeys = [optionKey, optionKey | shiftKey, cmdKey, cmdKey | shiftKey].flatMap { modifiers in
+            [HotKey(kVK_Escape, modifiers) { [weak self] in self?.closeSwitcher() }]
+                + [kVK_Delete, kVK_ForwardDelete].map { HotKey($0, modifiers) { [weak self] in self?.closeInSwitcher() } }
+        }.compactMap { $0 }
     }
 
     private func returnEscape() {
@@ -1261,6 +1300,9 @@ final class WindowsMode {
     }
 
     private func observe() {
+        #if DEBUG
+        if SelfTest.isInvisible { return } // 시험하는 동안 사용자가 맥 앱을 써도 초점을 되찾으려 하지 않는다.
+        #endif
         let workspace = NSWorkspace.shared.notificationCenter
         observers.append((workspace, workspace.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in

@@ -638,8 +638,9 @@ struct SwitcherView: View {
                 ForEach(layout.rows, id: \.lowerBound) { row in
                     HStack(spacing: SwitcherLayout.spacing) {
                         ForEach(row, id: \.self) { index in
-                            card(items[index], layout.sizes[index], isSelected: index == selected, theme)
+                            SwitcherCard(window: items[index], size: layout.sizes[index], isSelected: index == selected, theme: theme) { mode.closeInSwitcher(at: index) }
                                 .onTapGesture { mode.finishSwitcher(at: index) }
+                                .id(items[index].id)
                         }
                     }
                 }
@@ -649,16 +650,31 @@ struct SwitcherView: View {
         .contentShape(.rect)
         .onTapGesture { mode.closeSwitcher() }
     }
+}
 
-    private func card(_ window: TaskWindow, _ size: CGSize, isSelected: Bool, _ theme: Theme) -> some View {
+private struct SwitcherCard: View {
+    @Environment(WindowsMode.self) private var mode
+    let window: TaskWindow
+    let size: CGSize
+    let isSelected: Bool
+    let theme: Theme
+    let close: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 icon(window, 16)
                 Text(window.title).font(.system(size: 12)).lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10)
+            .padding(.leading, 10)
+            .padding(.trailing, hovering || isSelected ? 40 : 10)
             .frame(width: size.width, height: SwitcherLayout.title)
+            .overlay(alignment: .trailing) {
+                // 마우스를 올린 카드와 고른 카드에만 나온다.
+                if hovering || isSelected { CaptionButton(symbol: "xmark", help: "닫기", theme: theme, focused: true, isClose: true, width: 36, action: close) }
+            }
             ZStack {
                 if let image = mode.previews[window.id] {
                     Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
@@ -674,6 +690,7 @@ struct SwitcherView: View {
         .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(theme.line) }
         .overlay { if isSelected { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.accent, lineWidth: 3).padding(-6) } }
         .contentShape(.rect)
+        .onHover { hovering = $0 }
     }
 
     @ViewBuilder private func icon(_ window: TaskWindow, _ size: CGFloat) -> some View {

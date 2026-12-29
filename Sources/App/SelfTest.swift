@@ -100,6 +100,13 @@ enum SelfTest {
             }
         case "hold": holdSwitcher = words[1] == "1"
         case "switch": mode.switchWindow(by: 1)
+        case "closecard": mode.closeInSwitcher(at: words.count > 1 ? Int(words[1]) : nil) // 숫자가 없으면 Delete를 누른 것과 같다.
+        case "cards": if let s = mode.switcher { print("cards", s.index, s.items.map { "|" + $0.title }.joined()) }
+        case "switchframe": // 고른 카드의 왼쪽 위와 너비(전환 화면의 왼쪽 위 기준)
+            guard let (_, index, layout) = mode.switcher, let row = layout.rows.firstIndex(where: { $0.contains(index) }) else { return }
+            let gap = SwitcherLayout.spacing, widths = layout.sizes[layout.rows[row]].map { $0.width + gap }, before = layout.sizes[layout.rows[row].lowerBound..<index].map { $0.width + gap }
+            print("switchframe", (layout.size.width - widths.reduce(-gap, +)) / 2 + before.reduce(0, +),
+                  SwitcherLayout.padding + CGFloat(row) * (layout.sizes[index].height + SwitcherLayout.title + gap), layout.sizes[index].width)
         case "cancel": mode.closeSwitcher() // 전환 화면에서 Esc를 누른 것과 같다.
         case "dark": mode.settings.dark = words[1] == "1"
         case "open": (BottleProgram.builtIn + mode.catalog.installed).first { $0.name == words.dropFirst().joined(separator: " ") }.map(mode.run)

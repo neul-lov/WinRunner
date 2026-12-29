@@ -181,12 +181,13 @@ struct CaptionButtons: View {
     }
 }
 
-private struct CaptionButton: View {
+struct CaptionButton: View {
     let symbol: String
     let help: String
     let theme: Theme
     let focused: Bool
     var isClose = false
+    var width: CGFloat = 46
     let action: (() -> Void)?
     @State private var hovering = false
 
@@ -196,7 +197,7 @@ private struct CaptionButton: View {
                 .font(.system(size: isClose ? 11 : 10, weight: .regular))
                 .foregroundStyle(hovering && isClose ? .white : focused ? theme.text : theme.secondary)
                 .opacity(action == nil ? 0.3 : 1)
-                .frame(width: 46)
+                .frame(width: width)
                 .frame(maxHeight: .infinity)
                 .background(!hovering || action == nil ? .black.opacity(0.001) : isClose ? Color(red: 0.77, green: 0.17, blue: 0.11) : theme.hover)
                 .contentShape(.rect)

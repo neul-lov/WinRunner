@@ -225,6 +225,8 @@ static const char *match(const char *line, const char *word, long long *numbers,
     return line;
 }
 
+static volatile int hurry; // 닫으라고 한 뒤 빨리 확인할 횟수
+
 static void command(const char *line) {
     long long n[5];
     const char *rest;
@@ -246,6 +248,7 @@ static void command(const char *line) {
         ShowWindowAsync(window, 9 /* SW_RESTORE */);
     } else if (match(line, "close", n, 1)) {
         PostMessageW(window, 0x112 /* WM_SYSCOMMAND */, 0xF060 /* SC_CLOSE */, 0);
+        hurry = 20;
     } else if (match(line, "move", n, 3)) {
         SetWindowPos(window, 0, (int)n[1], (int)n[2], 0, 0, 0x4215 /* + NOSIZE */);
     } else if (match(line, "place", n, 5)) {
@@ -291,6 +294,10 @@ void start(void) {
         HANDLE front = GetForegroundWindow();
         int full = front && GetWindowRect(front, &r) && r.left <= 0 && r.top <= 0 &&
                    r.right >= GetSystemMetrics(0) && r.bottom >= GetSystemMetrics(1);
-        Sleep(full ? 2000 : 150);
+        // 게임 위의 전환 화면에서 창을 닫았으면 바로 사라져 보이도록 잠시 빨리 확인한다.
+        for (int i = 0; i < (full ? 13 : 1); i++) {
+            Sleep(150);
+            if (hurry) { hurry--; break; }
+        }
     }
 }

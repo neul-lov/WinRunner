@@ -55,7 +55,7 @@
 |---|---|
 | Control+Option+M | 맥과 윈도우 전환 |
 | Control+Esc | 시작 메뉴 |
-| Command+Tab, Option+Tab | 창 그림을 보며 윈도우 창끼리 전환. Esc나 빈 곳을 누르면 취소, 목록의 창을 누르면 그 창으로 |
+| Command+Tab, Option+Tab | 창 그림을 보며 윈도우 창끼리 전환. Esc나 빈 곳을 누르면 취소, 목록의 창을 누르면 그 창으로. 카드의 X는 그 창을, Delete는 고른 창을 닫는다(전환 화면은 남는다) |
 | Control+Option+D, E, R, L | 바탕화면 보기, 탐색기, 실행, 잠금 |
 | Control+Option+방향키 | 창을 왼쪽, 오른쪽에 붙이기, 최대화, 최소화 |
 
