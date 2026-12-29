@@ -4,7 +4,7 @@ import Foundation
 /// DXMT는 260자가 넘는 DXMT_CONFIG를 통째로 무시하고 엔진의 값이 이미 240자쯤이라, 끈 게임은 파일에 적는다. 게임은 켜질 때 이 파일을 읽는다.
 public enum GameGraphics {
     static let key = "shell.upscaleOff"
-    /// 처음부터 꺼 두는 게임. 팜 술(PUKEY GODDESS SHOT TRICK)은 끄면 그래픽 일이 약 27% 줄고 그림은 거의 같다.
+    /// 처음부터 꺼 두는 게임. 팜 술(PUKEY GODDESS SHOT TRICK)은 끄면 그래픽 일이 약 20% 줄고 그림은 거의 같다.
     static let initial = ["4150720": ["PUKEY_GODDESS_SHOT_TRICK-Win64-Shipping.exe"]]
 
     /// 꺼 둔 게임의 번호와 실행 파일 이름
