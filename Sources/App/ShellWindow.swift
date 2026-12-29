@@ -312,10 +312,11 @@ struct SettingsView: View {
             }
             if let runner = mode.runner, runner.engine.upscales {
                 ForEach(runner.steamGames()) { game in
-                    SettingRow(title: "화면 선명하게 키우기: \(game.name)", detail: "끄면 맥이 덜 일합니다. 스팀을 껐다 켠 뒤부터 적용됩니다.") {
+                    SettingRow(title: "화면 선명하게 키우기: \(game.name)", detail: "끄면 맥이 덜 일합니다. 게임을 껐다 켜면 적용됩니다.") {
                         Toggle("", isOn: Binding { settings.upscaleOff[game.id] == nil } set: { on in
                             let programs = on ? [] : runner.programs(of: game)
                             if on || !programs.isEmpty { settings.upscaleOff[game.id] = on ? nil : programs }
+                            runner.writeGameGraphics(off: settings.upscaleOff)
                         }).toggleStyle(.switch).labelsHidden()
                     }
                 }
