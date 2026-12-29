@@ -1,0 +1,66 @@
+From: WinRunner (2026-12-29)
+Subject: [PATCH] winegstreamer: Decode video to system memory if the Direct3D device has no NV12 textures.
+
+Unreal Engine gives the H.264 decoder a Direct3D 11 device manager. The decoder accepted it and then tried to put every
+frame in an NV12 texture, which DXMT cannot create, so movies never started and the game waited forever
+(PUKEY GODDESS SHOT TRICK). Refusing the manager makes players fall back to frames in system memory, as on Windows
+devices without video support.
+License: LGPL-2.1-or-later (Wine).
+---
+--- a/dlls/winegstreamer/video_decoder.c
++++ b/dlls/winegstreamer/video_decoder.c
+@@ -32,6 +32,7 @@
+ #include "initguid.h"
+ 
+ #include "codecapi.h"
++#include "d3d11.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(mfplat);
+ WINE_DECLARE_DEBUG_CHANNEL(winediag);
+@@ -830,7 +831,34 @@
+     FIXME("iface %p, id %#lx, event %p stub!\n", iface, id, event);
+     return E_NOTIMPL;
+ }
++
++/* Decoded frames are NV12. Direct3D implementations without video formats (DXMT) cannot create such textures. */
++static BOOL device_manager_supports_nv12(IUnknown *unknown)
++{
++    IMFDXGIDeviceManager *manager;
++    ID3D11Device *device;
++    BOOL supported = TRUE;
++    UINT support;
++    HANDLE handle;
+ 
++    if (FAILED(IUnknown_QueryInterface(unknown, &IID_IMFDXGIDeviceManager, (void **)&manager)))
++        return TRUE; /* Direct3D 9 */
++
++    if (SUCCEEDED(IMFDXGIDeviceManager_OpenDeviceHandle(manager, &handle)))
++    {
++        if (SUCCEEDED(IMFDXGIDeviceManager_GetVideoService(manager, handle, &IID_ID3D11Device, (void **)&device)))
++        {
++            supported = SUCCEEDED(ID3D11Device_CheckFormatSupport(device, DXGI_FORMAT_NV12, &support))
++                    && (support & D3D11_FORMAT_SUPPORT_TEXTURE2D);
++            ID3D11Device_Release(device);
++        }
++        IMFDXGIDeviceManager_CloseDeviceHandle(manager, handle);
++    }
++
++    IMFDXGIDeviceManager_Release(manager);
++    return supported;
++}
++
+ static HRESULT WINAPI transform_ProcessMessage(IMFTransform *iface, MFT_MESSAGE_TYPE message, ULONG_PTR param)
+ {
+     struct video_decoder *decoder = impl_from_IMFTransform(iface);
+@@ -841,6 +869,11 @@
+     switch (message)
+     {
+     case MFT_MESSAGE_SET_D3D_MANAGER:
++        if (param && !device_manager_supports_nv12((IUnknown *)param))
++        {
++            WARN("The device does not support NV12 textures, decoding to system memory.\n");
++            return MF_E_UNSUPPORTED_D3D_TYPE;
++        }
+         if (FAILED(hr = IMFVideoSampleAllocatorEx_SetDirectXManager(decoder->allocator, (IUnknown *)param)))
+             return hr;
+ 

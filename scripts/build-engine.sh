@@ -52,22 +52,24 @@ patch -d "$work/wine-11.23" -p1 < "$app/engine/ntdll-rosetta-suspend.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/wow64cpu-rosetta.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/mfreadwrite-shared.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/msvproc-chroma.patch"
+patch -d "$work/wine-11.23" -p1 < "$app/engine/winegstreamer-nv12.patch"
 mkdir -p "$work/inotify/sys"
 cp "$downloads/libinotify-20240724.h" "$work/inotify/sys/inotify.h"
 ln -s "$base/Wine Devel.app/Contents/Resources/wine/lib/libinotify.0.dylib" "$work/inotify/libinotify.dylib"
 
-# 몇 파일만 쓰므로 나머지 기능은 끄고 설정한다. pipe2는 새 SDK에만 있어 옛 macOS에서 죽으므로 끈다(공식 빌드도 같다).
+# 몇 파일만 쓰므로 나머지 기능은 끄고 설정한다. winegstreamer는 DLL만 만들어서 GStreamer 없이도 된다. pipe2는 새 SDK에만 있어 옛 macOS에서 죽으므로 끈다(공식 빌드도 같다).
 brew=$(brew --prefix)
 export MACOSX_DEPLOYMENT_TARGET=10.15
 export PATH="$brew/opt/bison/bin:$brew/opt/gettext/bin:$brew/opt/llvm/bin:$brew/opt/lld/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 cd "$work/build"
 arch -x86_64 ../wine-11.23/configure --build=x86_64-apple-darwin --enable-archs=x86_64 \
-  --without-freetype --without-x --without-gstreamer --without-gnutls --without-sdl \
+  --without-freetype --without-x --without-gstreamer --enable-winegstreamer --without-gnutls --without-sdl \
   CC="/usr/bin/clang -arch x86_64" OBJC="/usr/bin/clang -arch x86_64" \
   INOTIFY_CFLAGS="-I$work/inotify" INOTIFY_LIBS="-L$work/inotify -linotify" ac_cv_func_pipe2=no > configure.log 2>&1
 arch -x86_64 /usr/bin/make -j8 dlls/winemac.drv/winemac.so programs/notepad/x86_64-windows/notepad.exe \
   dlls/ntdll/ntdll.so server/wineserver dlls/wow64cpu/x86_64-windows/wow64cpu.dll \
-  dlls/mfreadwrite/x86_64-windows/mfreadwrite.dll dlls/msvproc/x86_64-windows/msvproc.dll > make.log 2>&1
+  dlls/mfreadwrite/x86_64-windows/mfreadwrite.dll dlls/msvproc/x86_64-windows/msvproc.dll \
+  dlls/winegstreamer/x86_64-windows/winegstreamer.dll > make.log 2>&1
 
 stop_if_running # 만드는 몇 분 사이에 켰을 수도 있다.
 
@@ -94,6 +96,8 @@ cp dlls/ntdll/ntdll.so "$lib/x86_64-unix/"
 cp dlls/wow64cpu/x86_64-windows/wow64cpu.dll "$lib/x86_64-windows/"
 # Unity 게임의 영상이 까맣게 나오거나 색이 번지지 않게 한다. 64비트 게임에만 적용된다.
 cp dlls/mfreadwrite/x86_64-windows/mfreadwrite.dll dlls/msvproc/x86_64-windows/msvproc.dll "$lib/x86_64-windows/"
+# 언리얼 게임이 영상을 재생하지 못해 멈추지 않게 한다(DXMT에는 NV12 텍스처가 없다). 64비트 게임에만 적용된다.
+cp dlls/winegstreamer/x86_64-windows/winegstreamer.dll "$lib/x86_64-windows/"
 cp server/wineserver "$wine/bin/"
 # 공식 빌드처럼 엔진에 든 라이브러리를 찾게 한다.
 install_name_tool -add_rpath @loader_path/../../ "$lib/x86_64-unix/ntdll.so"
