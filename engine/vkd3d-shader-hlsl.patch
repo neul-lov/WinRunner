@@ -1,0 +1,928 @@
+--- a/libs/vkd3d/include/private/vkd3d_common.h
++++ b/libs/vkd3d/include/private/vkd3d_common.h
+@@ -205,8 +205,14 @@
+                     vkd3d_dbg_class, __FUNCTION__, __VA_ARGS__); \
+         } while (0)
+ 
+-#define VKD3D_DBG_PRINTF_TRACE(...) VKD3D_DBG_PRINTF(__VA_ARGS__)
+-#define VKD3D_DBG_PRINTF_WARN(...) VKD3D_DBG_PRINTF(__VA_ARGS__)
++/* Don't evaluate the arguments, which can be expensive, when the message isn't going to be printed. */
++#define VKD3D_DBG_PRINTF_IF_ENABLED(...) \
++            if (!(vkd3d_debug_channel_get_flags(vkd3d_dbg_channel, VKD3D_DEBUG_ENV_NAME) & (1u << vkd3d_dbg_class))) \
++                break; \
++            VKD3D_DBG_PRINTF(__VA_ARGS__)
++
++#define VKD3D_DBG_PRINTF_TRACE(...) VKD3D_DBG_PRINTF_IF_ENABLED(__VA_ARGS__)
++#define VKD3D_DBG_PRINTF_WARN(...) VKD3D_DBG_PRINTF_IF_ENABLED(__VA_ARGS__)
+ #define VKD3D_DBG_PRINTF_FIXME(...) VKD3D_DBG_PRINTF(__VA_ARGS__)
+ #define VKD3D_DBG_PRINTF_MESSAGE(...) VKD3D_DBG_PRINTF(__VA_ARGS__)
+ 
+--- a/libs/vkd3d/libs/vkd3d-shader/hlsl.c
++++ b/libs/vkd3d/libs/vkd3d-shader/hlsl.c
+@@ -1487,6 +1487,7 @@
+                 return NULL;
+             }
+             type->e.array.elements_count = old->e.array.elements_count;
++            type->e.array.unbounded = old->e.array.unbounded;
+             type->e.array.array_type = old->e.array.array_type;
+             break;
+ 
+@@ -2824,9 +2825,48 @@
+         const struct hlsl_ir_node *src;
+         struct hlsl_ir_node *dst;
+     } *instrs;
++    /* "instrs" is a hash table with open addressing. The capacity is zero or a power of two. */
+     size_t count, capacity;
+ };
++
++static size_t clone_instr_map_find_slot(const struct clone_instr_map *map, const struct hlsl_ir_node *src)
++{
++    size_t i = (((uintptr_t)src >> 4) * 0x9e3779b1u) & (map->capacity - 1);
++
++    while (map->instrs[i].src && map->instrs[i].src != src)
++        i = (i + 1) & (map->capacity - 1);
++    return i;
++}
++
++static bool clone_instr_map_add(struct hlsl_ctx *ctx, struct clone_instr_map *map,
++        const struct hlsl_ir_node *src, struct hlsl_ir_node *dst)
++{
++    size_t slot;
++
++    if (map->count >= map->capacity / 2)
++    {
++        struct clone_instr_map new_map = {.count = map->count};
++
++        new_map.capacity = map->capacity ? map->capacity * 2 : 64;
++        if (!(new_map.instrs = hlsl_calloc(ctx, new_map.capacity, sizeof(*new_map.instrs))))
++            return false;
++        for (size_t i = 0; i < map->capacity; ++i)
++        {
++            if (map->instrs[i].src)
++                new_map.instrs[clone_instr_map_find_slot(&new_map, map->instrs[i].src)] = map->instrs[i];
++        }
++        vkd3d_free(map->instrs);
++        *map = new_map;
++    }
+ 
++    slot = clone_instr_map_find_slot(map, src);
++    if (!map->instrs[slot].src)
++        ++map->count;
++    map->instrs[slot].src = src;
++    map->instrs[slot].dst = dst;
++    return true;
++}
++
+ static struct hlsl_ir_node *clone_instr(struct hlsl_ctx *ctx,
+         struct clone_instr_map *map, const struct hlsl_ir_node *instr);
+ 
+@@ -2849,15 +2889,11 @@
+ 
+         if (!list_empty(&src->uses))
+         {
+-            if (!hlsl_array_reserve(ctx, (void **)&map->instrs, &map->capacity, map->count + 1, sizeof(*map->instrs)))
++            if (!clone_instr_map_add(ctx, map, src, dst))
+             {
+                 hlsl_block_cleanup(dst_block);
+                 return false;
+             }
+-
+-            map->instrs[map->count].dst = dst;
+-            map->instrs[map->count].src = src;
+-            ++map->count;
+         }
+     }
+     return true;
+@@ -2865,18 +2901,15 @@
+ 
+ static struct hlsl_ir_node *map_instr(const struct clone_instr_map *map, struct hlsl_ir_node *src)
+ {
+-    size_t i;
++    size_t slot;
+ 
+     if (!src)
+         return NULL;
++    if (!map->count)
++        return src;
+ 
+-    for (i = 0; i < map->count; ++i)
+-    {
+-        if (map->instrs[i].src == src)
+-            return map->instrs[i].dst;
+-    }
+-
+-    return src;
++    slot = clone_instr_map_find_slot(map, src);
++    return map->instrs[slot].src ? map->instrs[slot].dst : src;
+ }
+ 
+ static bool clone_deref(struct hlsl_ctx *ctx, struct clone_instr_map *map,
+@@ -4028,6 +4061,7 @@
+         [HLSL_OP1_COS]          = "cos",
+         [HLSL_OP1_COS_REDUCED]  = "cos_reduced",
+         [HLSL_OP1_COUNTBITS]    = "countbits",
++        [HLSL_OP1_BFREV]        = "bfrev",
+         [HLSL_OP1_CTZ]          = "ctz",
+         [HLSL_OP1_DSX]          = "dsx",
+         [HLSL_OP1_DSX_COARSE]   = "dsx_coarse",
+--- a/libs/vkd3d/libs/vkd3d-shader/hlsl.h
++++ b/libs/vkd3d/libs/vkd3d-shader/hlsl.h
+@@ -211,6 +211,9 @@
+             /* Array length, or HLSL_ARRAY_ELEMENTS_COUNT_IMPLICIT if it is not known yet at parse time. */
+             unsigned int elements_count;
+             enum hlsl_array_type array_type;
++            /* A shader model 5.1+ resource array without a size. It is given
++             * HLSL_UNBOUNDED_ARRAY_ELEMENTS_COUNT elements internally. */
++            bool unbounded;
+         } array;
+         /* Additional information if the class is HLSL_CLASS_TEXTURE or
+          * HLSL_CLASS_UAV. */
+@@ -461,6 +464,7 @@
+                                        HLSL_PRIMITIVE_LINEADJ | HLSL_PRIMITIVE_TRIANGLEADJ)
+ 
+ #define HLSL_ARRAY_ELEMENTS_COUNT_IMPLICIT 0
++#define HLSL_UNBOUNDED_ARRAY_ELEMENTS_COUNT 65536
+ 
+ /* Reservation of a register and/or an offset for objects inside constant buffers, to be used as a
+  *   starting point of their allocation. They are available through the register(·) and the
+@@ -558,6 +562,9 @@
+      * It may be less than the allocation size, e.g. for texture arrays.
+      * The bind_count for HLSL_REGSET_NUMERIC is only used in uniforms for now. */
+     unsigned int bind_count[HLSL_REGSET_LAST + 1];
++
++    /* The innermost definitions of this variable, during copy propagation. */
++    struct copy_propagation_var_def *copy_propagation_defs;
+ 
+     /* Whether the shader performs dereferences with non-constant offsets in the variable. */
+     bool indexable;
+@@ -768,6 +775,7 @@
+     HLSL_OP1_COS,
+     HLSL_OP1_COS_REDUCED,    /* Reduced range [-pi, pi], writes to .x */
+     HLSL_OP1_COUNTBITS,
++    HLSL_OP1_BFREV,
+     HLSL_OP1_CTZ,
+     HLSL_OP1_DSX,
+     HLSL_OP1_DSX_COARSE,
+--- a/libs/vkd3d/libs/vkd3d-shader/hlsl.y
++++ b/libs/vkd3d/libs/vkd3d-shader/hlsl.y
+@@ -2581,8 +2581,9 @@
+     {
+         if (v->arrays.count == 1)
+         {
+-            hlsl_fixme(ctx, &v->loc, "Unbounded resource arrays.");
+-            return;
++            if (!(type = hlsl_new_array_type(ctx, type, HLSL_UNBOUNDED_ARRAY_ELEMENTS_COUNT, HLSL_ARRAY_GENERIC)))
++                return;
++            type->e.array.unbounded = true;
+         }
+         else
+         {
+@@ -2637,14 +2638,10 @@
+         }
+     }
+ 
+-    if (hlsl_version_ge(ctx, 5, 1) && type->class == HLSL_CLASS_ARRAY && hlsl_type_is_resource(type))
+-    {
+-        /* SM 5.1/6.x descriptor arrays act differently from previous versions.
+-         * Not only are they treated as a single object in reflection, but they
+-         * act as a single component for the purposes of assignment and
+-         * initialization. */
+-        hlsl_fixme(ctx, &v->loc, "Shader model 5.1+ resource array.");
+-    }
++    /* SM 5.1/6.x descriptor arrays act differently from previous versions.
++     * Not only are they treated as a single object in reflection, but they
++     * act as a single component for the purposes of assignment and
++     * initialization. FIXME: The latter isn't implemented. */
+ 
+     stream_output = !!hlsl_get_stream_output_type(type);
+     if (stream_output)
+@@ -4313,6 +4310,43 @@
+ 
+     args[0] = params->args[0];
+     return !!add_expr(ctx, params->instrs, HLSL_OP1_ISFINITE, args, bool_type, loc);
++}
++
++/* An integer comparison can't be optimised away by a driver that assumes that
++ * there are no infinities or NaNs. */
++static bool add_float_class_test(struct hlsl_ctx *ctx, const struct parse_initializer *params,
++        const char *name, const char *test, const struct vkd3d_shader_location *loc)
++{
++    struct hlsl_type *type, *bool_type;
++    struct hlsl_ir_function_decl *func;
++    char *body;
++
++    static const char template[] =
++            "%s %s(%s x)\n"
++            "{\n"
++            "    return %s;\n"
++            "}\n";
++
++    if (!elementwise_intrinsic_float_convert_args(ctx, params, loc))
++        return false;
++    type = params->args[0]->data_type;
++
++    if (type->e.numeric.type == HLSL_TYPE_DOUBLE)
++    {
++        hlsl_fixme(ctx, loc, "%s() on doubles.", name);
++        return false;
++    }
++    type = hlsl_change_base_type(ctx, type, HLSL_TYPE_FLOAT);
++    bool_type = hlsl_change_base_type(ctx, type, HLSL_TYPE_BOOL);
++
++    if (!(body = hlsl_sprintf_alloc(ctx, template, bool_type->name, name, type->name, test)))
++        return false;
++    func = hlsl_compile_internal_function(ctx, name, body);
++    vkd3d_free(body);
++    if (!func)
++        return false;
++
++    return !!add_user_call(ctx, func, params, loc);
+ }
+ 
+ static bool intrinsic_isinf(struct hlsl_ctx *ctx,
+@@ -4321,8 +4355,18 @@
+     struct hlsl_type *bool_type = hlsl_change_base_type(ctx, params->args[0]->data_type, HLSL_TYPE_BOOL);
+     struct hlsl_ir_node *args[HLSL_MAX_OPERANDS] = {0};
+ 
++    if (hlsl_version_ge(ctx, 4, 0))
++        return add_float_class_test(ctx, params, "isinf", "(asuint(x) & 0x7fffffffu) == 0x7f800000u", loc);
++
+     args[0] = params->args[0];
+     return !!add_expr(ctx, params->instrs, HLSL_OP1_ISINF, args, bool_type, loc);
++}
++
++static bool intrinsic_isnan(struct hlsl_ctx *ctx,
++        const struct parse_initializer *params, const struct vkd3d_shader_location *loc)
++{
++    return add_float_class_test(ctx, params, "isnan", hlsl_version_ge(ctx, 4, 0)
++            ? "(asuint(x) & 0x7fffffffu) > 0x7f800000u" : "x != x", loc);
+ }
+ 
+ static bool intrinsic_ldexp(struct hlsl_ctx *ctx,
+@@ -4733,6 +4777,26 @@
+         return false;
+ 
+     return !!add_user_call(ctx, func, params, loc);
++}
++
++static bool intrinsic_reversebits(struct hlsl_ctx *ctx,
++        const struct parse_initializer *params, const struct vkd3d_shader_location *loc)
++{
++    struct hlsl_ir_node *operands[HLSL_MAX_OPERANDS] = {0};
++    struct hlsl_type *type;
++
++    if (hlsl_version_lt(ctx, 5, 0))
++    {
++        hlsl_fixme(ctx, loc, "reversebits() before shader model 5.0.");
++        return false;
++    }
++
++    if (!elementwise_intrinsic_uint_convert_args(ctx, params, loc))
++        return false;
++    type = hlsl_change_base_type(ctx, params->args[0]->data_type, HLSL_TYPE_UINT);
++
++    operands[0] = params->args[0];
++    return !!add_expr(ctx, params->instrs, HLSL_OP1_BFREV, operands, type, loc);
+ }
+ 
+ static bool intrinsic_round(struct hlsl_ctx *ctx,
+@@ -4753,6 +4817,18 @@
+     arg = intrinsic_float_convert_arg(ctx, params, params->args[0], loc);
+ 
+     return !!add_unary_arithmetic_expr(ctx, params->instrs, HLSL_OP1_RSQ, arg, loc);
++}
++
++/* The hint itself is not passed on. */
++static bool intrinsic_NonUniformResourceIndex(struct hlsl_ctx *ctx,
++        const struct parse_initializer *params, const struct vkd3d_shader_location *loc)
++{
++    if (hlsl_version_lt(ctx, 5, 1))
++        hlsl_error(ctx, loc, VKD3D_SHADER_ERROR_HLSL_INCOMPATIBLE_PROFILE,
++                "The 'NonUniformResourceIndex' intrinsic requires shader model 5.1 or higher.");
++
++    return !!add_implicit_conversion(ctx, params->instrs, params->args[0],
++            hlsl_get_scalar_type(ctx, HLSL_TYPE_UINT), loc);
+ }
+ 
+ static bool intrinsic_saturate(struct hlsl_ctx *ctx,
+@@ -5671,6 +5747,7 @@
+     {"InterlockedMin",                     -1, true,  intrinsic_InterlockedMin},
+     {"InterlockedOr",                      -1, true,  intrinsic_InterlockedOr},
+     {"InterlockedXor",                     -1, true,  intrinsic_InterlockedXor},
++    {"NonUniformResourceIndex",             1, true,  intrinsic_NonUniformResourceIndex},
+     {"abs",                                 1, true,  intrinsic_abs},
+     {"acos",                                1, true,  intrinsic_acos},
+     {"all",                                 1, true,  intrinsic_all},
+@@ -5713,6 +5790,7 @@
+     {"fwidth",                              1, true,  intrinsic_fwidth},
+     {"isfinite",                            1, true,  intrinsic_isfinite},
+     {"isinf",                               1, true,  intrinsic_isinf},
++    {"isnan",                               1, true,  intrinsic_isnan},
+     {"ldexp",                               2, true,  intrinsic_ldexp},
+     {"length",                              1, true,  intrinsic_length},
+     {"lerp",                                3, true,  intrinsic_lerp},
+@@ -5732,6 +5810,7 @@
+     {"rcp",                                 1, true,  intrinsic_rcp},
+     {"reflect",                             2, true,  intrinsic_reflect},
+     {"refract",                             3, true,  intrinsic_refract},
++    {"reversebits",                         1, true,  intrinsic_reversebits},
+     {"round",                               1, true,  intrinsic_round},
+     {"rsqrt",                               1, true,  intrinsic_rsqrt},
+     {"saturate",                            1, true,  intrinsic_saturate},
+@@ -8521,9 +8600,6 @@
+ 
+             $$.type = type;
+ 
+-            if (hlsl_version_ge(ctx, 5, 1) && type->class == HLSL_CLASS_ARRAY && hlsl_type_is_resource(type))
+-                hlsl_fixme(ctx, &@2, "Shader model 5.1+ resource array.");
+-
+             $$.name = $3;
+             $$.semantic = $5.semantic;
+             $$.reg_reservation = $5.reg_reservation;
+--- a/libs/vkd3d/libs/vkd3d-shader/hlsl_codegen.c
++++ b/libs/vkd3d/libs/vkd3d-shader/hlsl_codegen.c
+@@ -2798,32 +2798,36 @@
+ 
+ struct copy_propagation_var_def
+ {
+-    struct rb_entry entry;
++    /* Next definition in the same scope. */
++    struct copy_propagation_var_def *next;
+     struct hlsl_ir_var *var;
++    /* The state and the index of the scope this definition belongs to. */
++    const struct copy_propagation_state *state;
++    size_t scope;
++    /* Definition of the same variable in an outer scope. */
++    struct copy_propagation_var_def *outer;
+     struct copy_propagation_component_trace traces[];
+ };
+ 
+ struct copy_propagation_state
+ {
+-    struct rb_tree *scope_var_defs;
++    struct copy_propagation_scope
++    {
++        struct copy_propagation_var_def *var_defs;
++    } *scopes;
+     size_t scope_count, scopes_capacity;
+     struct hlsl_ir_node *stop;
+     bool stopped;
+ };
+-
+-static int copy_propagation_var_def_compare(const void *key, const struct rb_entry *entry)
+-{
+-    struct copy_propagation_var_def *var_def = RB_ENTRY_VALUE(entry, struct copy_propagation_var_def, entry);
+-
+-    return vkd3d_ptr_compare(key, var_def->var);
+-}
+ 
+-static void copy_propagation_var_def_destroy(struct rb_entry *entry, void *context)
++static void copy_propagation_var_def_destroy(struct copy_propagation_var_def *var_def)
+ {
+-    struct copy_propagation_var_def *var_def = RB_ENTRY_VALUE(entry, struct copy_propagation_var_def, entry);
+     unsigned int component_count = hlsl_type_component_count(var_def->var->data_type);
+     unsigned int i;
+ 
++    VKD3D_ASSERT(var_def->var->copy_propagation_defs == var_def);
++    var_def->var->copy_propagation_defs = var_def->outer;
++
+     for (i = 0; i < component_count; ++i)
+         vkd3d_free(var_def->traces[i].records);
+     vkd3d_free(var_def);
+@@ -2831,22 +2835,37 @@
+ 
+ static size_t copy_propagation_push_scope(struct copy_propagation_state *state, struct hlsl_ctx *ctx)
+ {
+-    if (!(hlsl_array_reserve(ctx, (void **)&state->scope_var_defs, &state->scopes_capacity,
+-            state->scope_count + 1, sizeof(*state->scope_var_defs))))
++    if (!(hlsl_array_reserve(ctx, (void **)&state->scopes, &state->scopes_capacity,
++            state->scope_count + 1, sizeof(*state->scopes))))
+         return false;
+ 
+-    rb_init(&state->scope_var_defs[state->scope_count++], copy_propagation_var_def_compare);
++    state->scopes[state->scope_count++].var_defs = NULL;
+ 
+     return state->scope_count;
+ }
+ 
+ static size_t copy_propagation_pop_scope(struct copy_propagation_state *state)
+ {
+-    rb_destroy(&state->scope_var_defs[--state->scope_count], copy_propagation_var_def_destroy, NULL);
++    struct copy_propagation_var_def *var_def, *next;
++
++    for (var_def = state->scopes[--state->scope_count].var_defs; var_def; var_def = next)
++    {
++        next = var_def->next;
++        copy_propagation_var_def_destroy(var_def);
++    }
+ 
+     return state->scope_count;
+ }
+ 
++/* Get the innermost definition of a variable, starting with "var_def", that belongs to "state". */
++static struct copy_propagation_var_def *copy_propagation_find_var_def(const struct copy_propagation_state *state,
++        struct copy_propagation_var_def *var_def)
++{
++    while (var_def && var_def->state != state)
++        var_def = var_def->outer;
++    return var_def;
++}
++
+ static bool copy_propagation_state_init(struct copy_propagation_state *state, struct hlsl_ctx *ctx)
+ {
+     memset(state, 0, sizeof(*state));
+@@ -2858,7 +2877,7 @@
+ {
+     while (copy_propagation_pop_scope(state));
+ 
+-    vkd3d_free(state->scope_var_defs);
++    vkd3d_free(state->scopes);
+ }
+ 
+ static struct copy_propagation_value *copy_propagation_get_value_at_time(
+@@ -2878,27 +2897,14 @@
+ static struct copy_propagation_value *copy_propagation_get_value(const struct copy_propagation_state *state,
+         const struct hlsl_ir_var *var, unsigned int component, unsigned int time)
+ {
+-    for (size_t i = state->scope_count - 1; i < state->scope_count; i--)
+-    {
+-        struct rb_tree *tree = &state->scope_var_defs[i];
+-        struct rb_entry *entry = rb_get(tree, var);
+-        if (entry)
+-        {
+-            struct copy_propagation_var_def *var_def = RB_ENTRY_VALUE(entry, struct copy_propagation_var_def, entry);
+-            unsigned int component_count = hlsl_type_component_count(var->data_type);
+-            struct copy_propagation_value *value;
++    struct copy_propagation_var_def *var_def = var->copy_propagation_defs;
++    struct copy_propagation_value *value;
+ 
+-            VKD3D_ASSERT(component < component_count);
+-            value = copy_propagation_get_value_at_time(&var_def->traces[component], time);
+-
+-            if (!value)
+-                continue;
+-
+-            if (value->node)
+-                return value;
+-            else
+-                return NULL;
+-        }
++    while ((var_def = copy_propagation_find_var_def(state, var_def)))
++    {
++        if ((value = copy_propagation_get_value_at_time(&var_def->traces[component], time)))
++            return value->node ? value : NULL;
++        var_def = var_def->outer;
+     }
+ 
+     return NULL;
+@@ -2908,17 +2914,14 @@
+ static bool copy_propagation_is_written_between(const struct copy_propagation_state *state,
+         const struct hlsl_ir_var *var, unsigned int component, unsigned int start, unsigned int end)
+ {
+-    for (size_t i = state->scope_count - 1; i < state->scope_count; i--)
+-    {
+-        struct rb_entry *entry = rb_get(&state->scope_var_defs[i], var);
+-        struct copy_propagation_var_def *var_def;
+-        struct copy_propagation_value *value;
++    struct copy_propagation_var_def *var_def = var->copy_propagation_defs;
++    struct copy_propagation_value *value;
+ 
+-        if (!entry)
+-            continue;
+-        var_def = RB_ENTRY_VALUE(entry, struct copy_propagation_var_def, entry);
++    while ((var_def = copy_propagation_find_var_def(state, var_def)))
++    {
+         if ((value = copy_propagation_get_value_at_time(&var_def->traces[component], end)))
+             return value->timestamp > start;
++        var_def = var_def->outer;
+     }
+ 
+     return false;
+@@ -2927,22 +2930,24 @@
+ static struct copy_propagation_var_def *copy_propagation_create_var_def(struct hlsl_ctx *ctx,
+         struct copy_propagation_state *state, struct hlsl_ir_var *var)
+ {
+-    struct rb_tree *tree = &state->scope_var_defs[state->scope_count - 1];
+-    struct rb_entry *entry = rb_get(tree, var);
+-    struct copy_propagation_var_def *var_def;
+-    unsigned int component_count = hlsl_type_component_count(var->data_type);
+-    int res;
++    struct copy_propagation_var_def *var_def = var->copy_propagation_defs;
++    size_t scope = state->scope_count - 1;
++    unsigned int component_count;
+ 
+-    if (entry)
+-        return RB_ENTRY_VALUE(entry, struct copy_propagation_var_def, entry);
++    if (var_def && var_def->state == state && var_def->scope == scope)
++        return var_def;
+ 
++    component_count = hlsl_type_component_count(var->data_type);
+     if (!(var_def = hlsl_alloc(ctx, offsetof(struct copy_propagation_var_def, traces[component_count]))))
+         return NULL;
+ 
+     var_def->var = var;
+-
+-    res = rb_put(tree, var, &var_def->entry);
+-    VKD3D_ASSERT(!res);
++    var_def->state = state;
++    var_def->scope = scope;
++    var_def->outer = var->copy_propagation_defs;
++    var->copy_propagation_defs = var_def;
++    var_def->next = state->scopes[scope].var_defs;
++    state->scopes[scope].var_defs = var_def;
+ 
+     return var_def;
+ }
+@@ -4042,6 +4047,10 @@
+     if (a->op != b->op)
+         return false;
+ 
++    /* Casts of the same source may have different destination types. */
++    if (a->node.data_type->e.numeric.type != b->node.data_type->e.numeric.type)
++        return false;
++
+     for (size_t j = 0; j < HLSL_MAX_OPERANDS; ++j)
+     {
+         if (!a->operands[j].node)
+@@ -4800,6 +4809,14 @@
+                     "Expression for %s within \"%s\" cannot be resolved statically.",
+                     usage, deref->var->name);
+     }
++}
++
++/* Shader model 5.1 introduced dynamically indexed descriptor arrays. */
++static bool validate_static_resource_deref(struct hlsl_ctx *ctx, const struct hlsl_deref *deref)
++{
++    if (validate_component_index_range_from_deref(ctx, deref) != DEREF_VALIDATION_NOT_CONSTANT)
++        return true;
++    return hlsl_version_ge(ctx, 5, 1) && deref->var->is_uniform && deref->var->data_type->class == HLSL_CLASS_ARRAY;
+ }
+ 
+ static bool validate_dereferences(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr,
+@@ -4816,7 +4833,7 @@
+                 hlsl_error(ctx, &instr->loc, VKD3D_SHADER_ERROR_HLSL_NON_STATIC_OBJECT_REF,
+                         "Loaded resource must have a single uniform or groupshared source.");
+             }
+-            else if (validate_component_index_range_from_deref(ctx, &load->resource) == DEREF_VALIDATION_NOT_CONSTANT)
++            else if (!validate_static_resource_deref(ctx, &load->resource))
+             {
+                 hlsl_error(ctx, &instr->loc, VKD3D_SHADER_ERROR_HLSL_NON_STATIC_OBJECT_REF,
+                         "Loaded resource from \"%s\" must be determinable at compile time.",
+@@ -4831,7 +4848,7 @@
+                     hlsl_error(ctx, &instr->loc, VKD3D_SHADER_ERROR_HLSL_NON_STATIC_OBJECT_REF,
+                             "Resource load sampler must have a single uniform source.");
+                 }
+-                else if (validate_component_index_range_from_deref(ctx, &load->sampler) == DEREF_VALIDATION_NOT_CONSTANT)
++                else if (!validate_static_resource_deref(ctx, &load->sampler))
+                 {
+                     hlsl_error(ctx, &instr->loc, VKD3D_SHADER_ERROR_HLSL_NON_STATIC_OBJECT_REF,
+                             "Resource load sampler from \"%s\" must be determinable at compile time.",
+@@ -4850,7 +4867,7 @@
+                 hlsl_error(ctx, &instr->loc, VKD3D_SHADER_ERROR_HLSL_NON_STATIC_OBJECT_REF,
+                         "Accessed resource must have a single uniform or groupshared source.");
+             }
+-            else if (validate_component_index_range_from_deref(ctx, &store->resource) == DEREF_VALIDATION_NOT_CONSTANT)
++            else if (!validate_static_resource_deref(ctx, &store->resource))
+             {
+                 hlsl_error(ctx, &instr->loc, VKD3D_SHADER_ERROR_HLSL_NON_STATIC_OBJECT_REF,
+                         "Accessed resource from \"%s\" must be determinable at compile time.",
+@@ -4880,7 +4897,7 @@
+                 hlsl_error(ctx, &instr->loc, VKD3D_SHADER_ERROR_HLSL_NON_STATIC_OBJECT_REF,
+                         "Accessed resource must have a single uniform or groupshared source.");
+             }
+-            else if (validate_component_index_range_from_deref(ctx, &interlocked->dst) == DEREF_VALIDATION_NOT_CONSTANT)
++            else if (!validate_static_resource_deref(ctx, &interlocked->dst))
+             {
+                 hlsl_error(ctx, &instr->loc, VKD3D_SHADER_ERROR_HLSL_NON_STATIC_OBJECT_REF,
+                         "Accessed resource from \"%s\" must be determinable at compile time.",
+@@ -6378,6 +6395,66 @@
+ }
+ 
+ /* Lower SQRT to RSQ + RCP. */
++/* pow(x, n) is parsed as exp2(n * log2(x)), which is NaN if x is negative. The
++ * native compiler multiplies instead when n is a small integer known at compile
++ * time, and shaders depend on getting the right result for a negative x. */
++static struct hlsl_ir_node *lower_integral_pow(struct hlsl_ctx *ctx,
++        struct hlsl_ir_node *instr, struct hlsl_block *block)
++{
++    struct hlsl_ir_node *base = NULL, *factor, *ret = NULL, *arg;
++    const struct hlsl_ir_constant *exponent = NULL;
++    const struct hlsl_ir_expr *expr, *mul;
++    float f;
++
++    if (instr->type != HLSL_IR_EXPR)
++        return NULL;
++    expr = hlsl_ir_expr(instr);
++    if (expr->op != HLSL_OP1_EXP2 || expr->operands[0].node->type != HLSL_IR_EXPR)
++        return NULL;
++    if (instr->data_type->e.numeric.type != HLSL_TYPE_FLOAT && instr->data_type->e.numeric.type != HLSL_TYPE_HALF)
++        return NULL;
++    mul = hlsl_ir_expr(expr->operands[0].node);
++
++    /* n * log2(x) has already been simplified if n is 1. */
++    if (mul->op == HLSL_OP1_LOG2)
++        return mul->operands[0].node;
++    if (mul->op != HLSL_OP2_MUL)
++        return NULL;
++
++    for (unsigned int i = 0; i < 2; ++i)
++    {
++        arg = mul->operands[i].node;
++        if (arg->type == HLSL_IR_CONSTANT)
++            exponent = hlsl_ir_constant(arg);
++        else if (arg->type == HLSL_IR_EXPR && hlsl_ir_expr(arg)->op == HLSL_OP1_LOG2)
++            base = hlsl_ir_expr(arg)->operands[0].node;
++    }
++    if (!base || !exponent)
++        return NULL;
++
++    f = exponent->value.u[0].f;
++    for (unsigned int i = 1; i < exponent->node.data_type->e.numeric.dimx; ++i)
++    {
++        /* FIXME: Handle vectors of different integers. */
++        if (exponent->value.u[i].f != f)
++            return NULL;
++    }
++    if (!(f >= 1.0f && f <= 32.0f) || f != (unsigned int)f)
++        return NULL;
++
++    factor = base;
++    for (unsigned int n = f;;)
++    {
++        if (n & 1)
++            ret = ret ? hlsl_block_add_binary_expr(ctx, block, HLSL_OP2_MUL, ret, factor) : factor;
++        if (!(n >>= 1))
++            break;
++        factor = hlsl_block_add_binary_expr(ctx, block, HLSL_OP2_MUL, factor, factor);
++    }
++
++    return ret;
++}
++
+ static struct hlsl_ir_node *lower_sqrt(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, struct hlsl_block *block)
+ {
+     struct hlsl_ir_expr *expr;
+@@ -7830,6 +7907,13 @@
+     var->objects_usage[regset][index].sampler_dim = load->sampling_dim;
+ 
+     return false;
++}
++
++/* From shader model 5.1 on, a resource array is a single object. Its usage is stored in the first element. */
++static bool is_single_resource_array(const struct hlsl_ctx *ctx, const struct hlsl_ir_var *var, enum hlsl_regset regset)
++{
++    return hlsl_version_ge(ctx, 5, 1) && regset <= HLSL_REGSET_LAST_OBJECT
++            && var->data_type->class == HLSL_CLASS_ARRAY && hlsl_type_is_resource(var->data_type);
+ }
+ 
+ static void register_deref_usage(struct hlsl_ctx *ctx, const struct hlsl_deref *deref)
+@@ -7857,6 +7941,12 @@
+ 
+     if (regset <= HLSL_REGSET_LAST_OBJECT)
+     {
++        if (is_single_resource_array(ctx, var, regset))
++        {
++            var->objects_usage[regset][0].used = true;
++            var->bind_count[regset] = var->data_type->reg_size[regset];
++            return;
++        }
+         var->objects_usage[regset][index].used = true;
+         var->bind_count[regset] = max(var->bind_count[regset], index + 1);
+     }
+@@ -7907,6 +7997,8 @@
+                 unsigned int index;
+ 
+                 hlsl_regset_index_from_deref(ctx, &load->resource, HLSL_REGSET_UAVS, &index);
++                if (is_single_resource_array(ctx, load->resource.var, HLSL_REGSET_UAVS))
++                    index = 0;
+                 load->resource.var->objects_usage[HLSL_REGSET_UAVS][index].uav_read = true;
+             }
+             break;
+@@ -7927,6 +8019,8 @@
+                 unsigned int index;
+ 
+                 hlsl_regset_index_from_deref(ctx, &interlocked->dst, HLSL_REGSET_UAVS, &index);
++                if (is_single_resource_array(ctx, interlocked->dst.var, HLSL_REGSET_UAVS))
++                    index = 0;
+                 interlocked->dst.var->objects_usage[HLSL_REGSET_UAVS][index].uav_read = true;
+                 interlocked->dst.var->objects_usage[HLSL_REGSET_UAVS][index].uav_atomics = true;
+             }
+@@ -10590,6 +10684,19 @@
+     *writemask = 0xf & (0xf << (offset_const_deref % 4));
+     if (var->regs[HLSL_REGSET_NUMERIC].writemask)
+         *writemask = hlsl_combine_writemasks(var->regs[HLSL_REGSET_NUMERIC].writemask, *writemask);
++    return true;
++}
++
++static bool sm4_generate_vsir_resource_index_from_deref(struct hlsl_ctx *ctx, struct vsir_program *program,
++        struct vsir_register_index *idx, const struct hlsl_deref *deref)
++{
++    if (deref->rel_offset.node && hlsl_version_ge(ctx, 5, 1))
++    {
++        idx->offset += deref->const_offset;
++        return !!(idx->rel_addr = sm4_generate_vsir_new_idx_src(ctx, program, deref->rel_offset.node));
++    }
++
++    idx->offset += hlsl_offset_from_deref_safe(ctx, deref);
+     return true;
+ }
+ 
+@@ -10614,7 +10721,8 @@
+             if (vkd3d_shader_ver_le(version, 5, 0))
+                 reg->idx[0].offset += hlsl_offset_from_deref_safe(ctx, deref);
+             reg->idx[1].offset = var->regs[HLSL_REGSET_TEXTURES].index;
+-            reg->idx[1].offset += hlsl_offset_from_deref_safe(ctx, deref);
++            if (!sm4_generate_vsir_resource_index_from_deref(ctx, program, &reg->idx[1], deref))
++                return false;
+             reg->idx_count = 2;
+             VKD3D_ASSERT(regset == HLSL_REGSET_TEXTURES);
+             *writemask = VKD3DSP_WRITEMASK_ALL;
+@@ -10627,7 +10735,8 @@
+             if (vkd3d_shader_ver_le(version, 5, 0))
+                 reg->idx[0].offset += hlsl_offset_from_deref_safe(ctx, deref);
+             reg->idx[1].offset = var->regs[HLSL_REGSET_UAVS].index;
+-            reg->idx[1].offset += hlsl_offset_from_deref_safe(ctx, deref);
++            if (!sm4_generate_vsir_resource_index_from_deref(ctx, program, &reg->idx[1], deref))
++                return false;
+             reg->idx_count = 2;
+             VKD3D_ASSERT(regset == HLSL_REGSET_UAVS);
+             *writemask = VKD3DSP_WRITEMASK_ALL;
+@@ -10640,7 +10749,8 @@
+             if (vkd3d_shader_ver_le(version, 5, 0))
+                 reg->idx[0].offset += hlsl_offset_from_deref_safe(ctx, deref);
+             reg->idx[1].offset = var->regs[HLSL_REGSET_SAMPLERS].index;
+-            reg->idx[1].offset += hlsl_offset_from_deref_safe(ctx, deref);
++            if (!sm4_generate_vsir_resource_index_from_deref(ctx, program, &reg->idx[1], deref))
++                return false;
+             reg->idx_count = 2;
+             VKD3D_ASSERT(regset == HLSL_REGSET_SAMPLERS);
+             *writemask = VKD3DSP_WRITEMASK_ALL;
+@@ -12745,6 +12855,12 @@
+         case HLSL_OP1_COS:
+             VKD3D_ASSERT(type_is_float(dst_type));
+             sm4_generate_vsir_expr_with_two_destinations(ctx, program, VSIR_OP_SINCOS, expr, 1);
++            return true;
++
++        case HLSL_OP1_BFREV:
++            VKD3D_ASSERT(hlsl_type_is_integer(dst_type));
++            VKD3D_ASSERT(hlsl_version_ge(ctx, 5, 0));
++            generate_vsir_instr_expr_single_instr_op(ctx, program, expr, VSIR_OP_BFREV, 0, 0, true);
+             return true;
+ 
+         case HLSL_OP1_COUNTBITS:
+@@ -14433,6 +14549,23 @@
+     src->reg.idx[2].offset = array_last;
+     src->reg.dimension = VSIR_DIMENSION_VEC4;
+     src->swizzle = VKD3D_SHADER_NO_SWIZZLE;
++}
++
++/* Before shader model 5.1 every used element of an array is declared on its own. */
++static unsigned int extern_resource_get_declaration_count(const struct hlsl_ctx *ctx,
++        const struct extern_resource *resource)
++{
++    return hlsl_version_ge(ctx, 5, 1) ? 1 : resource->bind_count;
++}
++
++static unsigned int get_resource_array_last(const struct hlsl_ctx *ctx,
++        const struct hlsl_ir_var *var, enum hlsl_regset regset, unsigned int first)
++{
++    if (!var || !is_single_resource_array(ctx, var, regset))
++        return first;
++    if (var->data_type->e.array.unbounded)
++        return ~0u;
++    return first + var->data_type->reg_size[regset] - 1;
+ }
+ 
+ static void sm4_generate_vsir_add_dcl_sampler(struct hlsl_ctx *ctx,
+@@ -14443,12 +14576,11 @@
+     unsigned int i;
+ 
+     VKD3D_ASSERT(resource->regset == HLSL_REGSET_SAMPLERS);
+-    VKD3D_ASSERT(hlsl_version_lt(ctx, 5, 1) || resource->bind_count == 1);
+ 
+-    for (i = 0; i < resource->bind_count; ++i)
++    for (i = 0; i < extern_resource_get_declaration_count(ctx, resource); ++i)
+     {
+         unsigned int array_first = resource->index + i;
+-        unsigned int array_last = resource->index + i; /* FIXME: array end. */
++        unsigned int array_last = get_resource_array_last(ctx, resource->var, resource->regset, array_first);
+ 
+         if (resource->var && !resource->var->objects_usage[HLSL_REGSET_SAMPLERS][i].used)
+             continue;
+@@ -14549,14 +14681,13 @@
+     unsigned int i;
+ 
+     VKD3D_ASSERT(resource->regset == regset);
+-    VKD3D_ASSERT(hlsl_version_lt(ctx, 5, 1) || resource->bind_count == 1);
+ 
+     component_type = resource->component_type;
+ 
+-    for (i = 0; i < resource->bind_count; ++i)
++    for (i = 0; i < extern_resource_get_declaration_count(ctx, resource); ++i)
+     {
+         unsigned int array_first = resource->index + i;
+-        unsigned int array_last = resource->index + i; /* FIXME: array end. */
++        unsigned int array_last = get_resource_array_last(ctx, resource->var, resource->regset, array_first);
+         struct vkd3d_shader_resource *vsir_resource;
+ 
+         if (resource->var && !resource->var->objects_usage[regset][i].used)
+@@ -14816,6 +14947,9 @@
+         const struct hlsl_ir_var *var, enum hlsl_regset r, enum vkd3d_shader_descriptor_type type)
+ {
+     unsigned int component_count = hlsl_type_component_count(var->data_type);
++
++    if (is_single_resource_array(ctx, var, r))
++        component_count = 1;
+ 
+     for (unsigned int k = 0; k < component_count; ++k)
+     {
+@@ -14840,8 +14974,7 @@
+         id = var->regs[r].id + regset_offset;
+         range.space = var->regs[r].space;
+         range.first = var->regs[r].index + regset_offset;
+-        /* FIXME: 5.1 arrays. */
+-        range.last = var->regs[r].index + regset_offset;
++        range.last = get_resource_array_last(ctx, var, r, range.first);
+ 
+         if (type == VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER)
+         {
+@@ -15402,7 +15535,10 @@
+             put_u32(buffer, 0);
+         }
+         put_u32(buffer, resource->index);
+-        put_u32(buffer, resource->bind_count);
++        if (resource->var && get_resource_array_last(ctx, resource->var, resource->regset, resource->index) == ~0u)
++            put_u32(buffer, 0);
++        else
++            put_u32(buffer, resource->bind_count);
+         put_u32(buffer, flags);
+ 
+         if (hlsl_version_ge(ctx, 5, 1))
+@@ -15962,13 +16098,29 @@
+ 
+     return hlsl_ir_constant(v->node)->value.u[0].u;
+ }
++
++/* Unrolling nested loops multiplies the size of the program, so that a few of
++ * them are enough to take minutes and gigabytes to compile. Keep a loop as it
++ * is, unless unrolling it was asked for, when the result would be too large. */
++#define MAX_IMPLICIT_UNROLL_INSTRUCTION_COUNT 65536
++#define MAX_IMPLICIT_UNROLL_PROGRAM_INSTRUCTION_COUNT 131072
+ 
++static bool loop_unrolling_is_too_large(const struct hlsl_ctx *ctx, const struct hlsl_ir_loop *loop,
++        unsigned int program_size, unsigned int unrolled_size)
++{
++    if (hlsl_version_lt(ctx, 4, 0) || loop->unroll_type != HLSL_LOOP_UNROLL)
++        return false;
++
++    return unrolled_size > MAX_IMPLICIT_UNROLL_INSTRUCTION_COUNT
++            || program_size + unrolled_size > MAX_IMPLICIT_UNROLL_PROGRAM_INSTRUCTION_COUNT;
++}
++
+ static bool loop_unrolling_unroll_loop(struct hlsl_ctx *ctx, struct hlsl_block *block,
+         struct hlsl_ir_loop *loop, unsigned int unroll_limit, bool identify_limiter)
+ {
+     struct hlsl_block draft, tmp_dst, loop_body;
+     struct hlsl_ir_var *broken, *continued;
+-    unsigned int max_iterations, i, index;
++    unsigned int max_iterations, i, index, program_size;
+     struct copy_propagation_state state;
+     struct hlsl_ir_if *target_if;
+ 
+@@ -15989,7 +16141,7 @@
+         goto fail;
+ 
+     state.stop = &loop->node;
+-    index_instructions(block, 2);
++    program_size = index_instructions(block, 2);
+     copy_propagation_transform_block(ctx, block, &state);
+     state.stopped = false;
+     index = loop->node.index;
+@@ -16027,6 +16179,9 @@
+         hlsl_block_add_block(&target_if->then_block, &tmp_dst);
+ 
+         loop_unrolling_simplify(ctx, &target_if->then_block, &state, &index);
++
++        if (loop_unrolling_is_too_large(ctx, loop, program_size, index - loop->node.index))
++            goto fail;
+ 
+         if (identify_limiter)
+         {
+@@ -16937,6 +17092,7 @@
+     replace_ir(ctx, lower_vector_derefs, body);
+     replace_ir(ctx, lower_casts_to_bool, body);
+     replace_ir(ctx, lower_int_dot, body);
++    replace_ir(ctx, lower_integral_pow, body);
+ 
+     if (hlsl_version_lt(ctx, 4, 0))
+         hlsl_transform_ir(ctx, lower_separate_samples, body, NULL);
+--- a/libs/vkd3d/libs/vkd3d-shader/tpf.c
++++ b/libs/vkd3d/libs/vkd3d-shader/tpf.c
+@@ -4284,6 +4284,7 @@
+         case VSIR_OP_BREAK:
+         case VSIR_OP_CASE:
+         case VSIR_OP_CONTINUE:
++        case VSIR_OP_BFREV:
+         case VSIR_OP_COUNTBITS:
+         case VSIR_OP_CUT:
+         case VSIR_OP_CUT_STREAM:

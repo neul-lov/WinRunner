@@ -74,6 +74,11 @@ for fix in win32u-menu-lock ntdll-msync-signaled-first ntdll-mui kernelbase-dire
   win32u-scaled-cursor-present winebus-playstation-xinput winecoreaudio-small-io; do
   patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
 done
+# 무료 게임 네 개에서 찾은 것: OpenGL 게임이 켤 때 멈춤, 셰이더 번역(DirectX 9~12)의 빠진 기능과 틀린 계산과 느린 속도,
+# 전체 화면 확장이 없다고 꺼지는 Vulkan 프로그램. 시험은 engine/tests/glswitch.cpp, dx7.cpp.
+for fix in winemac-opengl-start-hang vkd3d-shader-hlsl winevulkan-full-screen-exclusive; do
+  patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
+done
 mkdir -p "$work/inotify/sys"
 cp "$downloads/libinotify-20240724.h" "$work/inotify/sys/inotify.h"
 ln -s "$base/Wine Devel.app/Contents/Resources/wine/lib/libinotify.0.dylib" "$work/inotify/libinotify.dylib"
@@ -102,6 +107,8 @@ arch -x86_64 /usr/bin/make -j8 dlls/winemac.drv/winemac.so dlls/winecoreaudio.dr
   dlls/dwrite/x86_64-windows/dwrite.dll dlls/dwrite/i386-windows/dwrite.dll \
   dlls/kernelbase/x86_64-windows/kernelbase.dll dlls/kernelbase/i386-windows/kernelbase.dll \
   dlls/kernel32/x86_64-windows/kernel32.dll dlls/kernel32/i386-windows/kernel32.dll \
+  dlls/wined3d/x86_64-windows/wined3d.dll dlls/wined3d/i386-windows/wined3d.dll \
+  dlls/winevulkan/x86_64-windows/winevulkan.dll dlls/winevulkan/i386-windows/winevulkan.dll \
   dlls/winhttp/x86_64-windows/winhttp.dll dlls/winhttp/i386-windows/winhttp.dll > make.log 2>&1
 strings - dlls/win32u/win32u.so | grep -q libfreetype.6 || { echo "win32u.so에 글꼴 설정이 빠졌습니다." >&2; exit 1; }
 
@@ -143,6 +150,8 @@ for arch in x86_64 i386; do
   # 한국어 윈도우에서 Inno Setup 7으로 만든 설치 프로그램이 켜지자마자 죽지 않게 한다.
   cp dlls/kernelbase/$arch-windows/kernelbase.dll dlls/ntdll/$arch-windows/ntdll.dll "$lib/$arch-windows/"
   cp dlls/kernel32/$arch-windows/kernel32.dll "$lib/$arch-windows/"
+  # 셰이더 번역기(d3dcompiler)는 wined3d.dll 안에 있다.
+  cp dlls/wined3d/$arch-windows/wined3d.dll dlls/winevulkan/$arch-windows/winevulkan.dll "$lib/$arch-windows/"
 done
 cp "$app/engine/fonts/TwemojiMozilla.ttf" "$wine/share/wine/fonts/"
 cp "$app/engine/fonts/LICENSE.md" "$wine/share/wine/fonts/TwemojiMozilla-LICENSE.md"

@@ -1,0 +1,46 @@
+--- a/dlls/winemac.drv/cocoa_opengl.h
++++ b/dlls/winemac.drv/cocoa_opengl.h
+@@ -33,4 +33,6 @@
+ @property BOOL needsUpdate;
+ @property BOOL needsReattach;
+ 
++- (BOOL) isAttachedOrLatentTo:(NSView*)aView;
++
+ @end
+--- a/dlls/winemac.drv/cocoa_opengl.m
++++ b/dlls/winemac.drv/cocoa_opengl.m
+@@ -172,6 +172,11 @@
+         [self clearDrawable];
+     }
+ 
++    - (BOOL) isAttachedOrLatentTo:(NSView*)aView
++    {
++        return [self latentView] == aView || [self view] == aView;
++    }
++
+     - (void) removeFromViews:(BOOL)removeViews
+     {
+         if ([self view])
+@@ -308,6 +313,8 @@
+                 [context clearDrawableLeavingSurfaceOnScreen];
+                 context.view = view;
+             }
++            else if ([NSThread isMainThread])
++                [context update]; /* waiting for ourselves would never end */
+             else OnMainThread(^{
+                 [context update];
+             });
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -473,7 +473,10 @@
+         for (WineOpenGLContext* context in pendingGlContexts)
+         {
+             context.needsUpdate = TRUE;
+-            macdrv_update_opengl_context(context);
++            /* The thread which is adding the context may not have set its view yet. It then
++               attaches the context itself, because it finds needsUpdate set. */
++            if ([context isAttachedOrLatentTo:self])
++                macdrv_update_opengl_context(context);
+         }
+         [glContexts addObjectsFromArray:pendingGlContexts];
+         [pendingGlContexts removeAllObjects];

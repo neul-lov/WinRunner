@@ -1,0 +1,173 @@
+--- a/dlls/winevulkan/loader.c
++++ b/dlls/winevulkan/loader.c
+@@ -28,6 +28,21 @@
+  */
+ #define WINE_VULKAN_ICD_VERSION 4
+ 
++/* VK_EXT_full_screen_exclusive only exists on Windows, and hosts don't have it. Some applications
++ * require it although they work fine without exclusive access. The extension lets an implementation
++ * report that a surface doesn't support exclusive access, which is what we do, so it can be
++ * implemented here without help from the host. */
++#define FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME "VK_EXT_full_screen_exclusive"
++#define FULL_SCREEN_EXCLUSIVE_SPEC_VERSION 4
++#define STRUCTURE_TYPE_SURFACE_CAPABILITIES_FULL_SCREEN_EXCLUSIVE_EXT ((VkStructureType)1000255002)
++
++struct surface_capabilities_full_screen_exclusive
++{
++    VkStructureType sType;
++    void *pNext;
++    VkBool32 fullScreenExclusiveSupported;
++};
++
+ static HINSTANCE hinstance;
+ static BOOL get_device_proc_addr_instance_procs = FALSE;
+ static struct vulkan_instance_extensions instance_extensions; /* supported client instance extensions */
+@@ -65,6 +80,67 @@
+     return NULL;
+ }
+ 
++static VkResult WINAPI wine_vkAcquireFullScreenExclusiveModeEXT(VkDevice device, VkSwapchainKHR swapchain)
++{
++    WARN("%p, 0x%s: exclusive access is not supported.\n", device, wine_dbgstr_longlong(swapchain));
++    return VK_ERROR_INITIALIZATION_FAILED;
++}
++
++static VkResult WINAPI wine_vkReleaseFullScreenExclusiveModeEXT(VkDevice device, VkSwapchainKHR swapchain)
++{
++    TRACE("%p, 0x%s\n", device, wine_dbgstr_longlong(swapchain));
++    return VK_SUCCESS;
++}
++
++static VkResult WINAPI wine_vkGetDeviceGroupSurfacePresentModes2EXT(VkDevice device,
++        const VkPhysicalDeviceSurfaceInfo2KHR *surface_info, VkDeviceGroupPresentModeFlagsKHR *modes)
++{
++    return vkGetDeviceGroupSurfacePresentModesKHR(device, surface_info->surface, modes);
++}
++
++static VkResult WINAPI wine_vkGetPhysicalDeviceSurfacePresentModes2EXT(VkPhysicalDevice physical_device,
++        const VkPhysicalDeviceSurfaceInfo2KHR *surface_info, uint32_t *count, VkPresentModeKHR *modes)
++{
++    return vkGetPhysicalDeviceSurfacePresentModesKHR(physical_device, surface_info->surface, count, modes);
++}
++
++static const struct vulkan_func full_screen_exclusive_device_funcs[] =
++{
++    {"vkAcquireFullScreenExclusiveModeEXT", &wine_vkAcquireFullScreenExclusiveModeEXT},
++    {"vkGetDeviceGroupSurfacePresentModes2EXT", &wine_vkGetDeviceGroupSurfacePresentModes2EXT},
++    {"vkReleaseFullScreenExclusiveModeEXT", &wine_vkReleaseFullScreenExclusiveModeEXT},
++};
++
++static void *get_full_screen_exclusive_device_func(const char *name)
++{
++    for (unsigned int i = 0; i < ARRAY_SIZE(full_screen_exclusive_device_funcs); i++)
++    {
++        if (!strcmp(name, full_screen_exclusive_device_funcs[i].name))
++            return full_screen_exclusive_device_funcs[i].func;
++    }
++    return NULL;
++}
++
++VkResult WINAPI vkGetPhysicalDeviceSurfaceCapabilities2KHR(VkPhysicalDevice physical_device,
++        const VkPhysicalDeviceSurfaceInfo2KHR *surface_info, VkSurfaceCapabilities2KHR *capabilities)
++{
++    struct vkGetPhysicalDeviceSurfaceCapabilities2KHR_params params;
++    VkBaseOutStructure *header;
++
++    params.physicalDevice = physical_device;
++    params.pSurfaceInfo = surface_info;
++    params.pSurfaceCapabilities = capabilities;
++    UNIX_CALL_CHECKED(vkGetPhysicalDeviceSurfaceCapabilities2KHR, &params);
++
++    for (header = capabilities->pNext; header; header = header->pNext)
++    {
++        if (header->sType == STRUCTURE_TYPE_SURFACE_CAPABILITIES_FULL_SCREEN_EXCLUSIVE_EXT)
++            ((struct surface_capabilities_full_screen_exclusive *)header)->fullScreenExclusiveSupported = VK_FALSE;
++    }
++
++    return params.result;
++}
++
+ static BOOL is_available_instance_function(VkInstance instance, const char *name)
+ {
+     struct is_available_instance_function_params params = { .instance = instance, .name = name };
+@@ -113,6 +189,10 @@
+             return (PFN_vkVoidFunction)vkCreateWin32SurfaceKHR;
+         if (!strcmp(name, "vkGetPhysicalDeviceWin32PresentationSupportKHR"))
+             return (PFN_vkVoidFunction)vkGetPhysicalDeviceWin32PresentationSupportKHR;
++        if (!strcmp(name, "vkGetPhysicalDeviceSurfacePresentModes2EXT"))
++            return (PFN_vkVoidFunction)wine_vkGetPhysicalDeviceSurfacePresentModes2EXT;
++        if ((func = get_full_screen_exclusive_device_func(name)))
++            return func;
+     }
+ 
+     if (!is_available_instance_function(instance, name))
+@@ -137,6 +217,9 @@
+     /* The spec leaves return value undefined for a NULL device, let's just return NULL. */
+     if (!device || !name)
+         return NULL;
++
++    if (device->extensions.has_VK_KHR_swapchain && (func = get_full_screen_exclusive_device_func(name)))
++        return func;
+ 
+     if (device->extensions.has_VK_KHR_external_memory_win32)
+     {
+@@ -199,6 +282,9 @@
+ {
+     TRACE("%p, %s\n", instance, debugstr_a(name));
+ 
++    if (instance->extensions.has_VK_KHR_win32_surface && !strcmp(name, "vkGetPhysicalDeviceSurfacePresentModes2EXT"))
++        return wine_vkGetPhysicalDeviceSurfacePresentModes2EXT;
++
+     if (!is_available_instance_function(instance, name))
+         return NULL;
+ 
+@@ -364,6 +450,7 @@
+ #define USE_VK_EXT(x) if (!strcmp(extension, #x)) return (extensions->has_ ## x = physical_device->extensions.has_ ## x);
+     ALL_VK_CLIENT_DEVICE_EXTS
+ #undef USE_VK_EXT
++    if (!strcmp(extension, FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME)) return physical_device->extensions.has_VK_KHR_swapchain;
+     WARN("Extension %s is not supported.\n", debugstr_a(extension));
+     return FALSE;
+ }
+@@ -588,6 +675,12 @@
+         static const VkExtensionProperties VK_KHR_win32_keyed_mutex = {VK_KHR_WIN32_KEYED_MUTEX_EXTENSION_NAME, VK_KHR_WIN32_KEYED_MUTEX_SPEC_VERSION};
+         TRACE("  - VK_KHR_win32_keyed_mutex\n");
+         if (len++ < capacity && properties) properties[len - 1] = VK_KHR_win32_keyed_mutex;
++    }
++    if (physical_device->extensions.has_VK_KHR_swapchain)
++    {
++        static const VkExtensionProperties VK_EXT_full_screen_exclusive = {FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME, FULL_SCREEN_EXCLUSIVE_SPEC_VERSION};
++        TRACE("  - VK_EXT_full_screen_exclusive\n");
++        if (len++ < capacity && properties) properties[len - 1] = VK_EXT_full_screen_exclusive;
+     }
+     res = len > capacity ? VK_INCOMPLETE : VK_SUCCESS;
+     *count = min(len, capacity);
+--- a/dlls/winevulkan/loader_thunks.c
++++ b/dlls/winevulkan/loader_thunks.c
+@@ -5792,16 +5792,6 @@
+     params.pCombinationCount = pCombinationCount;
+     params.pCombinations = pCombinations;
+     UNIX_CALL_CHECKED(vkGetPhysicalDeviceSupportedFramebufferMixedSamplesCombinationsNV, &params);
+-    return params.result;
+-}
+-
+-VkResult WINAPI vkGetPhysicalDeviceSurfaceCapabilities2KHR(VkPhysicalDevice physicalDevice, const VkPhysicalDeviceSurfaceInfo2KHR *pSurfaceInfo, VkSurfaceCapabilities2KHR *pSurfaceCapabilities)
+-{
+-    struct vkGetPhysicalDeviceSurfaceCapabilities2KHR_params params;
+-    params.physicalDevice = physicalDevice;
+-    params.pSurfaceInfo = pSurfaceInfo;
+-    params.pSurfaceCapabilities = pSurfaceCapabilities;
+-    UNIX_CALL_CHECKED(vkGetPhysicalDeviceSurfaceCapabilities2KHR, &params);
+     return params.result;
+ }
+ 
+--- a/dlls/winevulkan/make_vulkan
++++ b/dlls/winevulkan/make_vulkan
+@@ -295,6 +295,7 @@
+     "vkEnumerateInstanceExtensionProperties",
+     "vkEnumerateInstanceVersion",
+     "vkFreeCommandBuffers",
++    "vkGetPhysicalDeviceSurfaceCapabilities2KHR",
+ }
+ 
+ # Force making copies of structs even without chains
