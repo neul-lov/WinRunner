@@ -1,0 +1,231 @@
+화면을 키우거나 줄여 놓은 크기(EmulateModeset)에서 커서가 어긋나던 것을 고친다.
+- 게임이 옮긴 자리를 그대로 돌려준다. 전에는 1920x1080에서 39%가 1픽셀 달라, 커서를 가운데로 되돌리는 게임이 움직임으로 볼 수 있었다.
+- 커서가 화면의 맨 끝 줄까지 닿고(끝으로 밀어 화면을 움직이는 게임), 검은 띠로 나간 자리는 끝으로 본다.
+- 1픽셀에 가두기가 크기 0이 되지 않는다.
+KosmicKrisp(새 DirectX 9)는 키운 화면에서 매 프레임 "알맞지 않다"고 답해, DXVK가 프레임마다 화면 버퍼를 새로 만들고 끝내 멈췄다. 프로그램이 할 수 있는 일이 없으므로 성공으로 알린다.
+win32u-emulate-modes.patch 다음에 적용한다.
+
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -191,6 +191,8 @@
+ extern HRGN map_dpi_region( HRGN region, UINT dpi_from, UINT dpi_to );
+ extern struct window_rects map_dpi_window_rects( struct window_rects rects, UINT dpi_from, UINT dpi_to );
+ extern RECT map_rect_raw_to_virt( RECT rect, UINT dpi_to );
++extern POINT map_cursor_raw_to_virt( POINT pt, UINT dpi_to );
++extern void remember_cursor_pos( POINT raw, POINT virt, UINT dpi );
+ extern RECT map_rect_virt_to_raw( RECT rect, UINT dpi_from );
+ extern struct window_rects map_window_rects_virt_to_raw( struct window_rects rects, UINT dpi_from );
+ extern POINT point_phys_to_win_dpi( HWND hwnd, POINT pt );
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -3214,6 +3214,70 @@
+     unlock_display_devices();
+ 
+     return rect;
++}
++
++static pthread_mutex_t cursor_pos_lock = PTHREAD_MUTEX_INITIALIZER;
++static struct { POINT raw, virt; UINT dpi; } last_cursor_pos; /* where this process last put the cursor */
++
++void remember_cursor_pos( POINT raw, POINT virt, UINT dpi )
++{
++    RECT pos = {raw.x, raw.y, raw.x, raw.y};
++    struct monitor *monitor;
++    struct ratio x, y;
++
++    if (!dpi && lock_display_devices( FALSE ))
++    {
++        if ((monitor = get_monitor_from_rect( pos, MONITOR_DEFAULTTONEAREST, 0, MDT_RAW_DPI )))
++            dpi = monitor_get_dpi( monitor, &x, &y );
++        unlock_display_devices();
++    }
++    pthread_mutex_lock( &cursor_pos_lock );
++    last_cursor_pos.raw = raw;
++    last_cursor_pos.virt = virt;
++    last_cursor_pos.dpi = dpi;
++    pthread_mutex_unlock( &cursor_pos_lock );
++}
++
++/* map the cursor position from MDT_RAW_DPI to MDT_DEFAULT coordinates. Several positions of a scaled mode can share
++ * a raw one, so return exactly what the program asked for if the cursor is still there: games that keep centering the
++ * cursor would take the difference for movement. The edges of the mode can always be reached, and nothing beyond them. */
++POINT map_cursor_raw_to_virt( POINT pt, UINT dpi_to )
++{
++    RECT pos = {pt.x, pt.y, pt.x, pt.y}, virt, raw, rect = pos;
++    struct monitor *monitor;
++    struct ratio x, y;
++    POINT ret;
++
++    if (!lock_display_devices( FALSE )) return pt;
++    if ((monitor = get_monitor_from_rect( pos, MONITOR_DEFAULTTONEAREST, 0, MDT_RAW_DPI )))
++    {
++        rect = map_monitor_rect_raw_to_virt( monitor, pos, dpi_to );
++        virt = monitor_get_rect( monitor, dpi_to, MDT_DEFAULT );
++        raw = map_monitor_rect_virt_to_raw( monitor, virt, dpi_to );
++        if (raw.right - raw.left != virt.right - virt.left || raw.bottom - raw.top != virt.bottom - virt.top)
++        {
++            if (pt.x <= raw.left) rect.left = virt.left;
++            else if (pt.x >= raw.right - 1) rect.left = virt.right - 1;
++            if (pt.y <= raw.top) rect.top = virt.top;
++            else if (pt.y >= raw.bottom - 1) rect.top = virt.bottom - 1;
++        }
++    }
++    ret.x = rect.left;
++    ret.y = rect.top;
++
++    if (monitor)
++    {
++        if (!dpi_to) dpi_to = monitor_get_dpi( monitor, &x, &y );
++        pthread_mutex_lock( &cursor_pos_lock );
++        if (last_cursor_pos.raw.x == pt.x && last_cursor_pos.raw.y == pt.y && last_cursor_pos.dpi == dpi_to &&
++            abs( last_cursor_pos.virt.x - ret.x ) <= 2 && abs( last_cursor_pos.virt.y - ret.y ) <= 2 &&
++            last_cursor_pos.virt.x >= virt.left && last_cursor_pos.virt.x < virt.right &&
++            last_cursor_pos.virt.y >= virt.top && last_cursor_pos.virt.y < virt.bottom)
++            ret = last_cursor_pos.virt;
++        pthread_mutex_unlock( &cursor_pos_lock );
++    }
++    unlock_display_devices();
++    return ret;
+ }
+ 
+ /* map a monitor rect from MDT_DEFAULT to MDT_RAW_DPI coordinates */
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -828,6 +828,11 @@
+         }
+     }
+     SERVER_END_REQ;
++    if (ret && new_x == rect.left && new_y == rect.top)
++    {
++        POINT raw = {new_x, new_y}, virt = {x, y};
++        remember_cursor_pos( raw, virt, get_thread_dpi() );
++    }
+     if (ret && (prev_x != new_x || prev_y != new_y)) user_driver->pSetCursorPos( new_x, new_y );
+     return ret;
+ }
+@@ -842,7 +847,6 @@
+     BOOL ret = TRUE;
+     DWORD last_change = 0;
+     NTSTATUS status;
+-    RECT rect;
+ 
+     if (!pt) return FALSE;
+ 
+@@ -858,9 +862,7 @@
+     if (NtGetTickCount() - last_change > 100) ret = user_driver->pGetCursorPos( pt );
+     if (!ret) return FALSE;
+ 
+-    SetRect( &rect, pt->x, pt->y, pt->x, pt->y );
+-    rect = map_rect_raw_to_virt( rect, get_thread_dpi() );
+-    *pt = *(POINT *)&rect.left;
++    *pt = map_cursor_raw_to_virt( *pt, get_thread_dpi() );
+     return ret;
+ }
+ 
+@@ -2914,7 +2916,11 @@
+             rect = &new_rect;
+         }
+         if (rect->left > rect->right || rect->top > rect->bottom) return FALSE;
++        BOOL empty_x = rect->left == rect->right, empty_y = rect->top == rect->bottom;
+         new_rect = map_rect_virt_to_raw( *rect, dpi );
++        /* a small area must not vanish in a scaled mode */
++        if (!empty_x && new_rect.right == new_rect.left) new_rect.right++;
++        if (!empty_y && new_rect.bottom == new_rect.top) new_rect.bottom++;
+         rect = &new_rect;
+     }
+ 
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2883,7 +2883,6 @@
+ {
+     struct user_thread_info *thread_info = get_user_thread_info();
+     INPUT_MESSAGE_SOURCE prev_source;
+-    RECT rect = {msg->pt.x, msg->pt.y, msg->pt.x, msg->pt.y};
+     UINT context;
+     BOOL ret = FALSE;
+ 
+@@ -2894,9 +2893,7 @@
+ 
+     /* hardware messages are always in raw physical coords */
+     context = set_thread_dpi_awareness_context( NTUSER_DPI_PER_MONITOR_AWARE );
+-    rect = map_rect_raw_to_virt( rect, get_thread_dpi() );
+-    msg->pt.x = rect.left;
+-    msg->pt.y = rect.top;
++    msg->pt = map_cursor_raw_to_virt( msg->pt, get_thread_dpi() );
+ 
+     if (msg->message == WM_INPUT || msg->message == WM_INPUT_DEVICE_CHANGE)
+         ret = process_rawinput_message( msg, hw_id, msg_data );
+@@ -3126,12 +3123,9 @@
+             }
+             else if (info.msg.message == WH_MOUSE_LL && size >= sizeof(msg_data->hardware))
+             {
+-                RECT rect = {info.msg.pt.x, info.msg.pt.y, info.msg.pt.x, info.msg.pt.y};
+                 MSLLHOOKSTRUCT hook;
+ 
+-                rect = map_rect_raw_to_virt( rect, 0 );
+-                info.msg.pt.x = rect.left;
+-                info.msg.pt.y = rect.top;
++                info.msg.pt = map_cursor_raw_to_virt( info.msg.pt, 0 );
+ 
+                 hook.pt          = info.msg.pt;
+                 hook.mouseData   = info.msg.lParam;
+--- a/dlls/win32u/vulkan.c
++++ b/dlls/win32u/vulkan.c
+@@ -1858,6 +1858,17 @@
+ static BOOL extents_equals( const VkExtent2D *extents, const RECT *rect )
+ {
+     return extents->width == rect->right - rect->left && extents->height == rect->bottom - rect->top;
++}
++
++/* Host drivers without present scaling (KosmicKrisp) report every present of an emulated display mode as suboptimal, as
++ * the images are smaller or larger than what is on the screen. The images have the size that the program sees, so it can do
++ * no better: don't let it create a new swapchain for every frame. */
++static BOOL is_scaled_swapchain( struct swapchain *swapchain, const RECT *client_rect )
++{
++    RECT raw_rect;
++
++    return extents_equals( &swapchain->extents, client_rect ) &&
++           get_surface_rect( swapchain->surface->hwnd, &raw_rect, TRUE ) && !extents_equals( &swapchain->extents, &raw_rect );
+ }
+ 
+ static VkSurfaceFormatKHR *get_physical_device_surface_formats( struct vulkan_physical_device *physical_device,
+@@ -1936,6 +1947,7 @@
+         physical_device->extensions.has_VK_KHR_swapchain_maintenance1)
+     {
+         scaling.scalingBehavior = VK_PRESENT_SCALING_STRETCH_BIT_EXT;
++        scaling.pNext = create_info->pNext;
+         create_info_host.pNext = &scaling;
+     }
+ 
+@@ -1989,6 +2001,9 @@
+     acquire_info_host.fence = fence ? fence->host.fence : 0;
+     res = device->p_vkAcquireNextImage2KHR( device->host.device, &acquire_info_host, image_index );
+ 
++    if (res == VK_SUBOPTIMAL_KHR && get_surface_rect( surface->hwnd, &client_rect, FALSE ) &&
++        is_scaled_swapchain( swapchain, &client_rect )) res = VK_SUCCESS;
++
+     if (!res && get_surface_rect( surface->hwnd, &client_rect, FALSE ) &&
+         !extents_equals( &swapchain->extents, &client_rect ))
+     {
+@@ -2015,6 +2030,9 @@
+                                               semaphore ? semaphore->host.semaphore : 0, fence ? fence->host.fence : 0,
+                                               image_index );
+ 
++    if (res == VK_SUBOPTIMAL_KHR && get_surface_rect( surface->hwnd, &client_rect, FALSE ) &&
++        is_scaled_swapchain( swapchain, &client_rect )) res = VK_SUCCESS;
++
+     if (!res && get_surface_rect( surface->hwnd, &client_rect, FALSE ) &&
+         !extents_equals( &swapchain->extents, &client_rect ))
+     {
+@@ -2082,6 +2100,11 @@
+             if (present_info->pResults) present_info->pResults[i] = VK_ERROR_OUT_OF_DATE_KHR;
+             if (res >= VK_SUCCESS) res = VK_ERROR_OUT_OF_DATE_KHR;
+         }
++        else if (swapchain_res == VK_SUBOPTIMAL_KHR && is_scaled_swapchain( swapchain, &client_rect ))
++        {
++            if (present_info->pResults) present_info->pResults[i] = VK_SUCCESS;
++            if (res == VK_SUBOPTIMAL_KHR && present_info->swapchainCount == 1) res = VK_SUCCESS;
++        }
+         else if (swapchain_res)
+             WARN( "Present returned status %d for swapchain %p\n", swapchain_res, swapchain );
+         else if (!extents_equals( &swapchain->extents, &client_rect ))

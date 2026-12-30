@@ -1,0 +1,32 @@
+PS4와 PS5 패드를 기본으로 엑스박스 패드(XInput)처럼 보이게 한다. 전에는 원래 신호로만 넘겨, XInput만 아는 대부분의 게임에서 패드가 없는 것이 되었다.
+PS 패드를 직접 지원하는 게임에 원래 신호를 주려면: HKLM\System\CurrentControlSet\Services\WineBus\Devices\054c/0ce6 의 hidraw(DWORD)=1. DisableSDL이면 전과 같다.
+
+--- a/dlls/winebus.sys/main.c
++++ b/dlls/winebus.sys/main.c
+@@ -532,8 +532,9 @@
+     if (usages->Usage != HID_USAGE_GENERIC_GAMEPAD && usages->Usage != HID_USAGE_GENERIC_JOYSTICK) return TRUE;
+ 
+     if (options.disable_sdl && options.disable_input) prefer_hidraw = TRUE;
+-    if (is_dualshock4_gamepad(vid, pid)) prefer_hidraw = TRUE;
+-    if (is_dualsense_gamepad(vid, pid)) prefer_hidraw = TRUE;
++    /* SDL maps the PlayStation pads to XInput, the only thing most games know. Without SDL they can only be raw devices.
++     * Raw reports for the games that support these pads themselves: Devices\\054c/0ce6, hidraw=1 */
++    if (options.disable_sdl && (is_dualshock4_gamepad(vid, pid) || is_dualsense_gamepad(vid, pid))) prefer_hidraw = TRUE;
+ 
+     switch (vid)
+     {
+@@ -1018,6 +1019,14 @@
+             TRACE("creating %shidraw device %04x:%04x with usages %04x:%04x\n", desc.is_hidraw ? "" : "non-",
+                   desc.vid, desc.pid, usages.UsagePage, usages.Usage);
+ 
++            /* a mapped PlayStation pad doesn't send the reports that programs expect from its ids, so give it those of the pad it acts as */
++            if (!desc.is_hidraw && desc.is_gamepad &&
++                (is_dualshock4_gamepad(desc.vid, desc.pid) || is_dualsense_gamepad(desc.vid, desc.pid)))
++            {
++                event->device_created.desc.vid = 0x045e;
++                event->device_created.desc.pid = 0x028e;
++            }
++
+             device = bus_create_hid_device(&event->device_created.desc, event->device);
+             if (device) IoInvalidateDeviceRelations(bus_pdo, BusRelations);
+             else

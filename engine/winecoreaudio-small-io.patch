@@ -1,0 +1,57 @@
+함께 쓰는 소리를 맥에 넘기는 단위를 512에서 128로 줄여, 게임이 채우는 양은 그대로 두고 약 8ms 빨리 들리게 한다.
+winecoreaudio-follow-default.patch 다음에 적용한다.
+
+--- a/dlls/winecoreaudio.drv/coreaudio.c
++++ b/dlls/winecoreaudio.drv/coreaudio.c
+@@ -614,6 +614,12 @@
+ 
+     return unit;
+ }
++
++/* How much a shared stream hands to macOS at once. macOS asks for a piece one and a bit of its length before it is heard, so
++ * with a whole period (512) the sound is 8 ms later than with this. What the program has to keep filled stays the same, and
++ * less of it is gone at once, so it has more time to fill it again. */
++#define SHARED_IO_FRAMES 128
++#define DEFAULT_IO_FRAMES 512 /* what macOS uses if nobody asks for anything else */
+ 
+ /* Shared streams opened on the default output device follow it when it changes.  Otherwise AUHAL
+  * moves a stream to another device when its own disappears, for example when headphones are
+@@ -660,7 +666,7 @@
+             current = kAudioObjectUnknown;
+ 
+         if(current != id){
+-            frames = stream->period_frames;
++            frames = min(stream->period_frames, SHARED_IO_FRAMES);
+             AudioObjectSetPropertyData(id, &addr, 0, NULL, sizeof(frames), &frames);
+             if(AudioUnitSetProperty(stream->unit, kAudioOutputUnitProperty_CurrentDevice,
+                                     kAudioUnitScope_Global, 0, &id, sizeof(id)) != noErr)
+@@ -1348,7 +1354,7 @@
+ static NTSTATUS unix_create_stream(void *args)
+ {
+     struct create_stream_params *params = args;
+-    unsigned int min_period_frames, max_period_frames;
++    unsigned int min_period_frames, max_period_frames, io_frames;
+     struct coreaudio_stream *stream;
+     AURenderCallbackStruct input;
+     OSStatus sc;
+@@ -1386,7 +1392,10 @@
+ 
+     stream->period_frames = max(min_period_frames, min(stream->period_frames, max_period_frames));
+     stream->period = muldiv(stream->period_frames, 10000000, stream->fmt->nSamplesPerSec);
+-    if (FAILED(params->result = set_device_period_frame_size(stream->dev_id, stream->flow, stream->period_frames)))
++    io_frames = stream->period_frames;
++    if (stream->flow == eRender && stream->share == AUDCLNT_SHAREMODE_SHARED)
++        io_frames = max(min_period_frames, min(io_frames, SHARED_IO_FRAMES));
++    if (FAILED(params->result = set_device_period_frame_size(stream->dev_id, stream->flow, io_frames)))
+         goto end;
+ 
+     stream->bufsize_frames = muldiv(params->duration, stream->fmt->nSamplesPerSec, 10000000);
+@@ -1574,6 +1583,8 @@
+         if (FAILED(params->result = get_device_period_frame_size(dev_id, params->flow, &period_frames)))
+             return STATUS_SUCCESS;
+ 
++        /* not the smaller size that our own streams have set */
++        if (params->flow == eRender) period_frames = max(period_frames, DEFAULT_IO_FRAMES);
+         *params->def_period = muldiv(period_frames, 10000000, n_samples_per_sec);
+     }
+ 

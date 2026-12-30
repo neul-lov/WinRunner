@@ -19,6 +19,7 @@ plist="$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy \
   -c "Add :CFBundleExecutable string WinRunner" \
   -c "Add :CFBundleIdentifier string $id" \
+  -c "Add :NSMicrophoneUsageDescription string 게임과 프로그램의 음성 대화에 마이크를 씁니다." \
   -c "Add :CFBundleName string WinRunner" \
   -c "Add :CFBundlePackageType string APPL" \
   -c "Add :CFBundleShortVersionString string 0.1" \

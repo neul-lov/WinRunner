@@ -69,7 +69,9 @@ for fix in wineserver-background-save mmdevapi-app-period ntdll-fast-clock ntdll
   patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
 done
 # MPC-HC, ShareX, Notepad3, Rainmeter가 켜지자마자 꺼지던 것을 고친다. 위의 것들 다음에 넣어야 한다.
-for fix in win32u-menu-lock ntdll-msync-signaled-first ntdll-mui kernelbase-directory-changes-ex; do
+# 키운 전체 화면의 커서 자리, PS 패드, 소리 지연도 여기서 고친다.
+for fix in win32u-menu-lock ntdll-msync-signaled-first ntdll-mui kernelbase-directory-changes-ex \
+  win32u-scaled-cursor-present winebus-playstation-xinput winecoreaudio-small-io; do
   patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
 done
 mkdir -p "$work/inotify/sys"
@@ -92,7 +94,7 @@ sed -i '' -e 's|/\* #undef HAVE_FT2BUILD_H \*/|#define HAVE_FT2BUILD_H 1|' \
 export C_INCLUDE_PATH="$brew/opt/freetype/include/freetype2"
 arch -x86_64 /usr/bin/make -j8 dlls/winemac.drv/winemac.so dlls/winecoreaudio.drv/winecoreaudio.so programs/notepad/x86_64-windows/notepad.exe \
   dlls/win32u/win32u.so dlls/ntdll/x86_64-windows/ntdll.dll dlls/ntdll/i386-windows/ntdll.dll \
-  dlls/mmdevapi/x86_64-windows/mmdevapi.dll \
+  dlls/mmdevapi/x86_64-windows/mmdevapi.dll dlls/winebus.sys/x86_64-windows/winebus.sys \
   dlls/ntdll/ntdll.so server/wineserver dlls/wow64cpu/x86_64-windows/wow64cpu.dll \
   dlls/mfreadwrite/x86_64-windows/mfreadwrite.dll dlls/msvproc/x86_64-windows/msvproc.dll \
   dlls/winegstreamer/x86_64-windows/winegstreamer.dll \
@@ -126,7 +128,7 @@ cp "$work"/dxmt/i386-windows/*.dll "$lib/i386-windows/"
 wine="$new/Wine Devel.app/Contents/Resources/wine"
 # Rosetta에서 다른 스레드가 멈춰 세운 순간 스레드가 끝없이 도는 오류도 고쳤다(스팀이 코어 하나를 계속 쓰던 것). 시험은 engine/tests/suspend-spin.c.
 cp dlls/ntdll/ntdll.so dlls/win32u/win32u.so "$lib/x86_64-unix/"
-cp dlls/mmdevapi/x86_64-windows/mmdevapi.dll "$lib/x86_64-windows/"
+cp dlls/mmdevapi/x86_64-windows/mmdevapi.dll dlls/winebus.sys/x86_64-windows/winebus.sys "$lib/x86_64-windows/"
 # Rosetta에서 32비트 프로그램이 64비트 코드로 넘어갈 때 잘못된 모드로 이어져 무한 반복하는 오류를 막는다.
 cp dlls/wow64cpu/x86_64-windows/wow64cpu.dll "$lib/x86_64-windows/"
 # Unity 게임의 영상이 까맣게 나오거나 색이 번지지 않게 한다. 64비트 게임에만 적용된다.
