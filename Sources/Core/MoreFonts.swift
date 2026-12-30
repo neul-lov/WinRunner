@@ -4,7 +4,7 @@ enum MoreFonts {
     static let replacements: [(windows: [String], mac: String)] = [
         (["Segoe UI Light", "Segoe UI Semilight", "Segoe UI Semibold", "Segoe UI Black"], "Apple SD Gothic Neo"),
         (["Segoe UI Symbol", "Segoe MDL2 Assets", "Segoe Fluent Icons"], "Apple Symbols"),
-        (["Segoe UI Emoji"], "Apple Color Emoji"),
+        (["Segoe UI Emoji"], "Twemoji Mozilla"),
         (["Cascadia Mono", "Cascadia Code", "Lucida Sans Typewriter"], "Menlo"),
         (["Cambria", "Constantia"], "Times New Roman"),
         (["MS Gothic", "MS PGothic", "MS UI Gothic", "Meiryo", "Meiryo UI", "Yu Gothic", "Yu Gothic UI",
@@ -24,7 +24,9 @@ enum MoreFonts {
     /// Wine은 이 글꼴들의 위치를 z: 드라이브나 윈도우에 없는 꼴로 적어, 크롬 기반 프로그램이 Arial 보통체 대신 기울임꼴을 쓰고
     /// WPF 프로그램이 죽는다. KoreanFonts가 만든 링크를 지나는 경로로 바로잡는다.
     private static let files = [("Arial", "arial.ttf"), ("Arial Unicode MS", "ARIALUNI.TTF"),
-                                ("Marlett", "marlett.ttf"), ("Symbol", "symbol.ttf")]
+                                ("Marlett", "marlett.ttf"), ("Symbol", "symbol.ttf"),
+                                // 맥의 이모지는 윈도우 프로그램이 읽지 못하는 방식이라 네모가 된다. 엔진에 든 것을 쓴다(engine/fonts).
+                                ("Twemoji Mozilla", "TwemojiMozilla.ttf")]
 
     static var registry: String {
         let paths = files.map { "\"\($0.0) (TrueType)\"=\"C:\\\\windows\\\\Fonts\\\\\($0.1)\"" }.joined(separator: "\n")

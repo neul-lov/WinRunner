@@ -59,7 +59,7 @@ patch -d "$work/wine-11.23" -p1 < "$app/engine/winecoreaudio-follow-default.patc
 patch -d "$work/wine-11.23" -p1 < "$app/engine/rtworkq-io-threads.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/winhttp-local-wpad.patch"
 # 고치지 않은 윈도우 프로그램이 그대로 돌아가게 하는 것들. 이유는 각 파일의 앞부분에 있다.
-for fix in winemac-remote-layer kernelbase-korean-era wineserver-empty-relocs ntdll-writecopy ntdll-font-paths; do
+for fix in winemac-remote-layer dwrite-names-and-emoji kernelbase-korean-era wineserver-empty-relocs ntdll-writecopy ntdll-font-paths; do
   patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
 done
 # 레지스트리 저장 때 멈추지 않게, 소리 지연을 게임별로 줄일 수 있게, 파일과 기다림과 시작을 빠르게,
@@ -93,6 +93,7 @@ arch -x86_64 /usr/bin/make -j8 dlls/winemac.drv/winemac.so dlls/winecoreaudio.dr
   dlls/mfreadwrite/x86_64-windows/mfreadwrite.dll dlls/msvproc/x86_64-windows/msvproc.dll \
   dlls/winegstreamer/x86_64-windows/winegstreamer.dll \
   dlls/rtworkq/x86_64-windows/rtworkq.dll dlls/rtworkq/i386-windows/rtworkq.dll \
+  dlls/dwrite/x86_64-windows/dwrite.dll dlls/dwrite/i386-windows/dwrite.dll \
   dlls/kernelbase/x86_64-windows/kernelbase.dll dlls/kernelbase/i386-windows/kernelbase.dll \
   dlls/winhttp/x86_64-windows/winhttp.dll dlls/winhttp/i386-windows/winhttp.dll > make.log 2>&1
 strings - dlls/win32u/win32u.so | grep -q libfreetype.6 || { echo "win32u.so에 글꼴 설정이 빠졌습니다." >&2; exit 1; }
@@ -130,9 +131,13 @@ cp dlls/winegstreamer/x86_64-windows/winegstreamer.dll "$lib/x86_64-windows/"
 # 영상 여러 개를 동시에 열 때와, 스팀이 켜지며 없는 주소를 찾을 때 멈추지 않게 한다.
 for arch in x86_64 i386; do
   cp dlls/rtworkq/$arch-windows/rtworkq.dll dlls/winhttp/$arch-windows/winhttp.dll "$lib/$arch-windows/"
+  # 크롬 기반 프로그램에서 이모지가 네모로, Consolas나 맑은 고딕이 Arial로 나오지 않게 한다.
+  cp dlls/dwrite/$arch-windows/dwrite.dll "$lib/$arch-windows/"
   # 한국어 윈도우에서 Inno Setup 7으로 만든 설치 프로그램이 켜지자마자 죽지 않게 한다.
   cp dlls/kernelbase/$arch-windows/kernelbase.dll dlls/ntdll/$arch-windows/ntdll.dll "$lib/$arch-windows/"
 done
+cp "$app/engine/fonts/TwemojiMozilla.ttf" "$wine/share/wine/fonts/"
+cp "$app/engine/fonts/LICENSE.md" "$wine/share/wine/fonts/TwemojiMozilla-LICENSE.md"
 cp server/wineserver "$wine/bin/"
 # 공식 빌드처럼 엔진에 든 라이브러리를 찾게 한다.
 install_name_tool -add_rpath @loader_path/../../ "$lib/x86_64-unix/ntdll.so"

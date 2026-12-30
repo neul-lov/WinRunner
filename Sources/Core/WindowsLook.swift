@@ -4,7 +4,7 @@ import Foundation
 /// Wine 기본값은 윈도우 2000 시절의 색과 각진 Tahoma 글꼴이다. 글꼴 파일은 넣지 않고 맥에 있는 것으로 잇는다.
 enum WindowsLook {
     /// 내용을 바꾸면 올린다. 보틀마다 한 번만 적용한다.
-    static let version = 5
+    static let version = 6
 
     private static var font: String {
         // LOGFONTW: 높이 -12(9포인트), 굵기 400, 한글 문자 집합(129), ClearType(5)
@@ -55,6 +55,11 @@ enum WindowsLook {
         ; WPF가 그래픽 카드로 그리면 창이 검게 나온다. 윈도우가 정식으로 지원하는 설정으로 직접 그리게 한다.
         [HKEY_CURRENT_USER\\Software\\Microsoft\\Avalon.Graphics]
         "DisableHWAcceleration"=dword:00000001
+
+        ; WebView2로 화면을 그리는 프로그램은 윈도우 8부터 DirectComposition을 쓰는데 Wine에는 없어서 창이 검게 나온다.
+        ; 윈도우 7이라고 알려 주면 창에 바로 그린다. 이 한 파일에만 적용된다.
+        [HKEY_CURRENT_USER\\Software\\Wine\\AppDefaults\\msedgewebview2.exe]
+        "Version"="win7"
 
         [HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\FontLink\\SystemLink]
         \(fontsWithoutKorean.map { "\"\($0)\"=\(koreanLink)" }.joined(separator: "\n"))

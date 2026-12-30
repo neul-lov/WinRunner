@@ -1,0 +1,145 @@
+크롬 기반 프로그램(Electron, NW.js, WebView2)의 글꼴을 고친다.
+1. 글꼴에 없는 글자를 대신 그릴 표에 이모지가 없어 네모로 나왔다. Segoe UI Emoji에서 찾게 한다.
+2. Wine이 다른 글꼴로 이어 준 이름(Consolas에서 Menlo 등)을 크롬이 버리고 Arial을 썼다. 크롬은 글꼴 파일을 따로 읽어
+   이름이 맞는지 보기 때문이다. 이어 준 글꼴이 대신하는 이름도 함께 알려 준다.
+--- a/dlls/dwrite/analyzer.c
++++ b/dlls/dwrite/analyzer.c
+@@ -318,15 +318,24 @@
+     { "2190-21FF",              L"Noto Sans Symbols" },
+ 
+     /* Miscellaneous Symbols - 2600-26FF */
+-    { "2600-26FF",              L"Noto Sans Symbols2, Noto Sans Symbols 2, Noto Sans Symbols" },
++    { "2600-26FF",              L"Noto Sans Symbols2, Noto Sans Symbols 2, Noto Sans Symbols, Segoe UI Emoji" },
+ 
+     /* Dingbats - 2700-27BF */
+-    { "2700-27BF",              L"Noto Sans Symbols2, Noto Sans Symbols 2" },
++    { "2700-27BF",              L"Noto Sans Symbols2, Noto Sans Symbols 2, Segoe UI Emoji" },
+ 
+     /* Misc Symbols and Arrows - 2B00-2BFF
+        Supplemental Arrows-C   - 1F800-1F8FF */
+-    { "2B00-2BFF, 1F800-1F8FF", L"Noto Sans Symbols2, Noto Sans Symbols 2" },
++    { "2B00-2BFF, 1F800-1F8FF", L"Noto Sans Symbols2, Noto Sans Symbols 2, Segoe UI Emoji" },
+ 
++    /* Combining Enclosing Keycap - 20E3
++       Miscellaneous Technical    - 2300-23FF
++       Variation Selectors        - FE0E-FE0F
++       Emoji and pictographs      - 1F000-1F7FF, 1F900-1FAFF
++       Tag characters (flags)     - E0020-E007F */
++    { "20E3, 2300-23FF, FE0E-FE0F, "
++      "1F000-1F7FF, 1F900-1FAFF, "
++      "E0020-E007F",            L"Segoe UI Emoji, Noto Sans Symbols2, Noto Sans Symbols" },
++
+     { "2C80-2CFF",              L"Noto Sans Coptic" },
+     { "2D30-2D7F",              L"Noto Sans Tifinagh" },
+ 
+@@ -2550,7 +2559,9 @@
+     mapped = text_source_get_char_length(&context);
+     while (!text_source_get_next_u32_char(&context))
+     {
+-        if (find_fallback_mapping(data, locale, context.ch) != mapping) break;
++        /* Joiners and variation selectors belong to the character before them. */
++        if (context.ch != 0x200d && context.ch != 0xfe0e && context.ch != 0xfe0f
++                && find_fallback_mapping(data, locale, context.ch) != mapping) break;
+         mapped += text_source_get_char_length(&context);
+     }
+ 
+--- a/dlls/dwrite/dwrite_private.h
++++ b/dlls/dwrite/dwrite_private.h
+@@ -205,6 +205,7 @@
+     FONTFACE_NO_KERNING_PAIRS     = 0x00000010,
+     FONTFACE_VERTICAL_VARIANTS    = 0x00000020,
+     FONTFACE_NO_VERTICAL_VARIANTS = 0x00000040,
++    FONT_REPLACES_NAMES           = 0x00000080, /* stands in for fonts with other names */
+ };
+ 
+ struct dwrite_cmap;
+--- a/dlls/dwrite/font.c
++++ b/dlls/dwrite/font.c
+@@ -1068,6 +1068,16 @@
+ 
+     TRACE("%p, %s, %p, %p, %p, %p.\n", iface, debugstr_fourcc(table_tag), table_data, table_size, context, exists);
+ 
++    /* Skia prefers this table to the names of the family. Hide it, it lacks the replaced names. */
++    if (table_tag == DWRITE_MAKE_OPENTYPE_TAG('n','a','m','e') && (fontface->flags & FONT_REPLACES_NAMES))
++    {
++        *table_data = NULL;
++        *table_size = 0;
++        *context = NULL;
++        *exists = FALSE;
++        return S_OK;
++    }
++
+     stream_desc.stream = fontface->stream;
+     stream_desc.face_type = fontface->type;
+     stream_desc.face_index = fontface->index;
+@@ -4767,6 +4777,52 @@
+         release_font_data(font_data);
+ 
+     return hr;
++}
++
++/* Programs that load the files of a system family into a collection of their own (Chromium does)
++ * compare its family name with the requested one. Files of a replacement font only know their own name,
++ * so list the names they stand in for as well. */
++static void fontcollection_add_replaced_names(struct dwrite_fontcollection *collection)
++{
++    WCHAR name[LF_FACESIZE], data[LF_FACESIZE], locale[16];
++    DWORD i, type, namelen, datalen;
++    IDWriteLocalizedStrings *names;
++    UINT32 index;
++    size_t j;
++    HKEY hkey;
++
++    if (RegOpenKeyA(HKEY_CURRENT_USER, "Software\\Wine\\Fonts\\Replacements", &hkey))
++        return;
++
++    for (i = 0;; ++i)
++    {
++        LSTATUS ret;
++
++        namelen = ARRAY_SIZE(name);
++        datalen = sizeof(data) - sizeof(WCHAR);
++        ret = RegEnumValueW(hkey, i, name, &namelen, NULL, &type, (BYTE *)data, &datalen);
++        if (ret == ERROR_MORE_DATA) continue;
++        if (ret) break;
++        if (type != REG_SZ) continue;
++        data[datalen / sizeof(WCHAR)] = 0;
++
++        if (collection_find_family(collection, name) != ~0u) continue;
++        if ((index = collection_find_family(collection, data)) == ~0u) continue;
++
++        if (FAILED(clone_localizedstrings(collection->family_data[index]->familyname, &names))) continue;
++        swprintf(locale, ARRAY_SIZE(locale), L"x-wine-%lu", i);
++        if (SUCCEEDED(add_localizedstring(names, locale, name)))
++        {
++            IDWriteLocalizedStrings_Release(collection->family_data[index]->familyname);
++            collection->family_data[index]->familyname = names;
++            for (j = 0; j < collection->family_data[index]->count; ++j)
++                collection->family_data[index]->fonts[j]->flags |= FONT_REPLACES_NAMES;
++        }
++        else
++            IDWriteLocalizedStrings_Release(names);
++    }
++
++    RegCloseKey(hkey);
+ }
+ 
+ HRESULT create_font_collection_from_set(IDWriteFactory7 *factory, IDWriteFontSet *fontset,
+@@ -4830,6 +4886,8 @@
+ 
+     if (set->is_system)
+         fontcollection_add_replacements(collection);
++    else
++        fontcollection_add_replaced_names(collection);
+ 
+     hr = IDWriteFontCollection3_QueryInterface(&collection->IDWriteFontCollection3_iface, riid, ret);
+     IDWriteFontCollection3_Release(&collection->IDWriteFontCollection3_iface);
+@@ -5277,7 +5335,7 @@
+     fontface->panose = font_data->panose;
+     fontface->fontsig = font_data->fontsig;
+     fontface->lf = font_data->lf;
+-    fontface->flags |= font_data->flags & (FONT_IS_SYMBOL | FONT_IS_MONOSPACED | FONT_IS_COLORED);
++    fontface->flags |= font_data->flags & (FONT_IS_SYMBOL | FONT_IS_MONOSPACED | FONT_IS_COLORED | FONT_REPLACES_NAMES);
+     fontface->names = font_data->names;
+     if (fontface->names)
+         IDWriteLocalizedStrings_AddRef(fontface->names);

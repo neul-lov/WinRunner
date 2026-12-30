@@ -26,7 +26,8 @@ enum KoreanFonts {
                                ("mac-shared", "/Library/Fonts"),
                                // 창 단추 모양과 기호가 든 Wine의 글꼴. 엔진을 바꾸면 위치도 바뀐다.
                                ("marlett.ttf", data.appending(path: "fonts/marlett.ttf").path),
-                               ("symbol.ttf", data.appending(path: "fonts/symbol.ttf").path)] {
+                               ("symbol.ttf", data.appending(path: "fonts/symbol.ttf").path),
+                               ("TwemojiMozilla.ttf", data.appending(path: "fonts/TwemojiMozilla.ttf").path)] {
             let link = folder.appending(path: name).path
             if let old = try? fm.destinationOfSymbolicLink(atPath: link) {
                 if old == target { continue }
