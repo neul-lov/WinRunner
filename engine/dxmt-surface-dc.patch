@@ -1,0 +1,190 @@
+Give GDI access to a texture (IDXGISurface1::GetDC and ReleaseDC), and do not ask MetalFX for a scaler of size 0.
+
+Rainmeter 5 showed empty white widgets, and a window without a size printed a failed Metal assertion.
+Test: tests/surface-dc.cpp
+
+diff --git a/src/d3d11/d3d11_surface.cpp b/src/d3d11/d3d11_surface.cpp
+index b2ddcb6..336c735 100644
+--- a/src/d3d11/d3d11_surface.cpp
++++ b/src/d3d11/d3d11_surface.cpp
+@@ -31,6 +31,14 @@ D3D11DXGISurface::D3D11DXGISurface(ID3D11Resource *pParentResource, UINT Subreso
+     subresource_(Subresource),
+     surface_from_subresource_(true) {}
+ 
++D3D11DXGISurface::~D3D11DXGISurface() {
++  if (dc_) {
++    SelectObject(dc_, previous_bitmap_);
++    DeleteObject(bitmap_);
++    DeleteDC(dc_);
++  }
++}
++
+ ULONG STDMETHODCALLTYPE
+ D3D11DXGISurface::AddRef() {
+   return resource_->AddRef();
+@@ -224,14 +232,111 @@ D3D11DXGISurface::Unmap() {
+ 
+ HRESULT STDMETHODCALLTYPE
+ D3D11DXGISurface::GetDC(BOOL Discard, HDC *phdc) {
+-  // TODO(gdi-surface)
+-  return DXGI_ERROR_INVALID_CALL;
++  DXGI_SURFACE_DESC desc;
++
++  if (!phdc)
++    return E_INVALIDARG;
++  *phdc = nullptr;
++
++  if (dc_in_use_ || FAILED(GetDesc(&desc)))
++    return DXGI_ERROR_INVALID_CALL;
++
++  switch (desc.Format) {
++  case DXGI_FORMAT_B8G8R8A8_UNORM:
++  case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
++  case DXGI_FORMAT_B8G8R8A8_TYPELESS:
++  case DXGI_FORMAT_B8G8R8X8_UNORM:
++    break;
++  default:
++    return DXGI_ERROR_INVALID_CALL;
++  }
++  if (desc.SampleDesc.Count > 1)
++    return DXGI_ERROR_INVALID_CALL;
++
++  if (!dc_) {
++    BITMAPINFO info = {};
++    info.bmiHeader.biSize = sizeof(info.bmiHeader);
++    info.bmiHeader.biWidth = desc.Width;
++    info.bmiHeader.biHeight = -(LONG)desc.Height;
++    info.bmiHeader.biPlanes = 1;
++    info.bmiHeader.biBitCount = 32;
++    info.bmiHeader.biCompression = BI_RGB;
++
++    if (!(dc_ = CreateCompatibleDC(nullptr)))
++      return E_OUTOFMEMORY;
++    if (!(bitmap_ = CreateDIBSection(dc_, &info, DIB_RGB_COLORS, &bits_, nullptr, 0))) {
++      DeleteDC(dc_);
++      dc_ = nullptr;
++      return E_OUTOFMEMORY;
++    }
++    previous_bitmap_ = SelectObject(dc_, bitmap_);
++    dc_width_ = desc.Width;
++    dc_height_ = desc.Height;
++  }
++
++  if (!Discard) {
++    Com<ID3D11Device> device;
++    Com<ID3D11DeviceContext> context;
++    Com<ID3D11Texture2D> staging;
++    D3D11_MAPPED_SUBRESOURCE mapped;
++    D3D11_TEXTURE2D_DESC staging_desc = {};
++
++    staging_desc.Width = dc_width_;
++    staging_desc.Height = dc_height_;
++    staging_desc.MipLevels = 1;
++    staging_desc.ArraySize = 1;
++    staging_desc.Format = desc.Format;
++    staging_desc.SampleDesc = {1, 0};
++    staging_desc.Usage = D3D11_USAGE_STAGING;
++    staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
++
++    resource_->GetDevice(&device);
++    device->GetImmediateContext(&context);
++
++    HRESULT hr = device->CreateTexture2D(&staging_desc, nullptr, &staging);
++    if (FAILED(hr))
++      return hr;
++    context->CopySubresourceRegion(staging.ptr(), 0, 0, 0, 0, resource_, subresource_, nullptr);
++    if (FAILED(hr = context->Map(staging.ptr(), 0, D3D11_MAP_READ, 0, &mapped)))
++      return hr;
++    GdiFlush();
++    for (UINT y = 0; y < dc_height_; y++)
++      memcpy((char *)bits_ + (size_t)y * dc_width_ * 4, (const char *)mapped.pData + (size_t)y * mapped.RowPitch,
++             (size_t)dc_width_ * 4);
++    context->Unmap(staging.ptr(), 0);
++  }
++
++  dc_in_use_ = true;
++  *phdc = dc_;
++  return S_OK;
+ }
+ 
+ HRESULT STDMETHODCALLTYPE
+ D3D11DXGISurface::ReleaseDC(RECT *pDirtyRect) {
+-  // TODO(gdi-surface)
+-  return DXGI_ERROR_INVALID_CALL;
++  if (!dc_in_use_)
++    return DXGI_ERROR_INVALID_CALL;
++  dc_in_use_ = false;
++
++  D3D11_BOX box = {0, 0, 0, dc_width_, dc_height_, 1};
++  if (pDirtyRect) {
++    /* An empty rectangle means that nothing was drawn. */
++    LONG left = std::max<LONG>(pDirtyRect->left, 0), top = std::max<LONG>(pDirtyRect->top, 0);
++    LONG right = std::min<LONG>(pDirtyRect->right, dc_width_), bottom = std::min<LONG>(pDirtyRect->bottom, dc_height_);
++    if (left >= right || top >= bottom)
++      return S_OK;
++    box = {(UINT)left, (UINT)top, 0, (UINT)right, (UINT)bottom, 1};
++  }
++
++  Com<ID3D11Device> device;
++  Com<ID3D11DeviceContext> context;
++  resource_->GetDevice(&device);
++  device->GetImmediateContext(&context);
++
++  GdiFlush();
++  context->UpdateSubresource(
++      resource_, subresource_, &box, (const char *)bits_ + ((size_t)box.top * dc_width_ + box.left) * 4, dc_width_ * 4, 0
++  );
++  return S_OK;
+ }
+ 
+ HRESULT STDMETHODCALLTYPE
+diff --git a/src/d3d11/d3d11_surface.hpp b/src/d3d11/d3d11_surface.hpp
+index 4a5193a..7361c61 100644
+--- a/src/d3d11/d3d11_surface.hpp
++++ b/src/d3d11/d3d11_surface.hpp
+@@ -14,6 +14,8 @@ public:
+ 
+   ULONG STDMETHODCALLTYPE Release();
+ 
++  ~D3D11DXGISurface();
++
+   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppvObject);
+ 
+   HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID Name, UINT *pDataSize, void *pData);
+@@ -42,6 +44,15 @@ private:
+   ID3D11Resource *resource_;
+   UINT subresource_;
+   bool surface_from_subresource_;
++
++  /* GDI access: a memory DC over a copy of the texture */
++  HDC dc_ = nullptr;
++  HBITMAP bitmap_ = nullptr;
++  HGDIOBJ previous_bitmap_ = nullptr;
++  void *bits_ = nullptr;
++  UINT dc_width_ = 0;
++  UINT dc_height_ = 0;
++  bool dc_in_use_ = false;
+ };
+ 
+ } // namespace dxmt
+\ No newline at end of file
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index 568db9f..7588178 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -522,10 +522,11 @@ public:
+         return E_FAIL;
+ 
+       WMTFXSpatialScalerInfo info;
+-      info.input_height = desc_.Height;
+-      info.input_width = desc_.Width;
+-      info.output_height = desc_.Height * scale_factor;
+-      info.output_width = desc_.Width * scale_factor;
++      /* same as the textures above: a window without a size still has a 1x1 back buffer */
++      info.input_height = backbuffer_desc_.Height;
++      info.input_width = backbuffer_desc_.Width;
++      info.output_height = upscaled_desc_.Height;
++      info.output_width = upscaled_desc_.Width;
+       info.color_format = backbuffer_->texture()->pixelFormat();
+       info.output_format =upscaled_backbuffer_->texture()->pixelFormat();
+       metalfx_scaler = new SpatialScaler(device_->GetMTLDevice(), info);

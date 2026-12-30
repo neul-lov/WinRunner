@@ -34,7 +34,9 @@ enum SharedRuntimes {
         var changed = false
         for (from, to) in copies(engine: data, prefix: prefix) {
             let marker = to.deletingLastPathComponent().appending(path: "winrunner-\(to.lastPathComponent)")
-            let version = from.lastPathComponent
+            // build-engine.sh가 고친 것은 폴더 이름이 그대로라서, 고친 내용의 이름도 함께 적어야 이미 있는 보틀에도 들어간다.
+            let fix = (try? String(contentsOf: from.appending(path: "winrunner-fix"), encoding: .utf8)) ?? ""
+            let version = from.lastPathComponent + fix
             if (try? String(contentsOf: marker, encoding: .utf8)) == version { continue }
             // 표시가 없는데 폴더가 있으면 사용자가 직접 설치한 것이다.
             if fm.fileExists(atPath: to.path), !fm.fileExists(atPath: marker.path) { continue }

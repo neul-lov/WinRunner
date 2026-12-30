@@ -1,0 +1,9 @@
+#include <windows.h>
+#include <stdio.h>
+typedef BOOL (WINAPI*EX)(HANDLE,void*,DWORD,BOOL,DWORD,DWORD*,OVERLAPPED*,void*,int);
+struct X{DWORD next,act;LARGE_INTEGER cr,mo,ch,ac,al,sz;DWORD at,tag;LARGE_INTEGER id,pid;DWORD nl;WCHAR n[1];};
+static DWORD WINAPI T(void*p){Sleep(200);HANDLE f=CreateFileW(L"C:\\rdc\\새 파일.txt",GENERIC_WRITE,0,0,CREATE_ALWAYS,0,0);DWORD w;WriteFile(f,"hello",5,&w,0);CloseHandle(f);Sleep(100);CreateDirectoryW(L"C:\\rdc\\dir",0);Sleep(100);DeleteFileW(L"C:\\rdc\\새 파일.txt");return 0;}
+int main(void){CreateDirectoryW(L"C:\\rdc",0);RemoveDirectoryW(L"C:\\rdc\\dir");EX ex=(EX)GetProcAddress(GetModuleHandleA("kernel32"),"ReadDirectoryChangesExW");printf("%d-bit ex %d\n",(int)sizeof(void*)*8,!!ex);
+HANDLE d=CreateFileW(L"C:\\rdc",FILE_LIST_DIRECTORY,7,0,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OVERLAPPED,0);static __declspec(align(8)) char b[65536];OVERLAPPED o={0};o.hEvent=CreateEventW(0,0,0,0);
+for(int c=2;c>=1;c--){CreateThread(0,0,T,0,0,0);for(int i=0;i<4;i++){DWORD n=0;BOOL r=ex(d,b,65536,TRUE,0x15f,0,&o,0,c);if(!r){printf("fail %ld\n",GetLastError());break;}if(WaitForSingleObject(o.hEvent,1500)){puts("timeout");CancelIo(d);GetOverlappedResult(d,&o,&n,TRUE);break;}GetOverlappedResult(d,&o,&n,FALSE);char*p=b;printf("class %d got %ld\n",c,n);while(n){if(c==2){struct X*x=(void*)p;char u[99];u[WideCharToMultiByte(65001,0,x->n,x->nl/2,u,98,0,0)]=0;printf("  act %ld size %lld attr %lx id %d pid %d time %d [%s]\n",x->act,x->sz.QuadPart,x->at,x->id.QuadPart!=0,x->pid.QuadPart!=0,x->mo.QuadPart!=0,u);if(!x->next)break;p+=x->next;}else{FILE_NOTIFY_INFORMATION*x=(void*)p;printf("  act %ld len %ld\n",x->Action,x->FileNameLength);if(!x->NextEntryOffset)break;p+=x->NextEntryOffset;}}}
+Sleep(300);RemoveDirectoryW(L"C:\\rdc\\dir");}printf("bad class %d %ld\n",ex(d,b,65536,TRUE,0x15f,0,&o,0,3),GetLastError());return 0;}

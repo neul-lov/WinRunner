@@ -1,0 +1,40 @@
+An alertable wait on an object that is already signaled returns that object, not STATUS_USER_APC.
+
+This is what Windows and the server do; fast synchronization ran a waiting APC first. A pipe read that had already
+finished then looked like it timed out, so ShareX thought that another copy of it was running, and quit.
+Test: tests/apc.c
+
+--- a/dlls/ntdll/unix/msync.c
++++ b/dlls/ntdll/unix/msync.c
+@@ -842,14 +842,17 @@
+ 
+     if (wait_any || count <= 1)
+     {
++        BOOL waited = FALSE;
++
+         while (1)
+         {
+             /* Try to grab anything. */
+ 
+-            if (alert_obj)
++            if (alert_obj && waited)
+             {
+-                /* We must check this first! The server may set an event that
+-                 * we're waiting on, but we need to return STATUS_USER_APC. */
++                /* After a wait we must check this first! The server may set an event that
++                 * we're waiting on, but we need to return STATUS_USER_APC.
++                 * Before it, an object that is already signaled wins, like on Windows and in the server. */
+                 if (__atomic_load_n( alert_obj_shm, __ATOMIC_SEQ_CST ))
+                     goto userapc;
+             }
+@@ -924,6 +927,10 @@
+             }
+ 
+             /* Looks like everything is contended, so wait. */
++
++            if (alert_obj && __atomic_load_n( alert_obj_shm, __ATOMIC_SEQ_CST ))
++                goto userapc;
++            waited = TRUE;
+ 
+             if (timeout && !timeout->QuadPart)
+             {

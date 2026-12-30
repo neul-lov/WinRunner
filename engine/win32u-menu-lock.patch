@@ -1,0 +1,55 @@
+Asking for the place of a menu bar item no longer stops the program with "BUG: holding USER lock".
+
+The menu bar may have to be measured first, and with owner drawn items that sends WM_MEASUREITEM to the program.
+That can't be done while holding the lock, so it is released and the item is looked up again. MPC-HC did not start.
+Test: tests/ownmenu.c
+
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -838,6 +838,7 @@
+     struct menu *menu;
+     UINT pos;
+     RECT window_rect;
++    HWND menu_hwnd;
+ 
+     TRACE( "(%p,%p,%d,%p)\n", hwnd, handle, item, rect );
+ 
+@@ -847,14 +848,16 @@
+     if (!(menu = find_menu_item( handle, item, MF_BYPOSITION, &pos )))
+         return FALSE;
+ 
+-    if (!hwnd) hwnd = menu->hWnd;
+-    if (!hwnd)
+-    {
+-        release_menu_ptr( menu );
++    menu_hwnd = menu->hWnd;
++    release_menu_ptr( menu );
++    if (!hwnd) hwnd = menu_hwnd;
++    if (!hwnd) return FALSE;
++
++    /* This may send WM_MEASUREITEM for owner drawn items, it can't be done while holding the lock. */
++    update_invalid_menu_bar_layout( menu, menu_hwnd );
++
++    if (!(menu = find_menu_item( handle, item, MF_BYPOSITION, &pos )))
+         return FALSE;
+-    }
+-
+-    update_invalid_menu_bar_layout( menu, menu->hWnd );
+ 
+     *rect = menu->items[pos].rect;
+     OffsetRect( rect, menu->items_rect.left, menu->items_rect.top );
+@@ -1598,7 +1601,14 @@
+ {
+     POINT pt = { .x = x, .y = y };
+     struct menu *menu;
++    HWND menu_hwnd;
+     UINT pos;
++
++    if (!(menu = grab_menu_ptr(handle))) return -1;
++    menu_hwnd = menu->hWnd;
++    release_menu_ptr( menu );
++    /* as in NtUserGetMenuItemRect, this can't be done while holding the lock */
++    update_invalid_menu_bar_layout( menu, menu_hwnd );
+ 
+     if (!(menu = grab_menu_ptr(handle))) return -1;
+     if (find_item_by_coords( menu, pt, &pos ) != ht_item) pos = -1;

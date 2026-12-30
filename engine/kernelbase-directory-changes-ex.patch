@@ -1,0 +1,285 @@
+Add ReadDirectoryChangesExW, with both kinds of information.
+
+Rainmeter 5 stopped when it called the missing function. Test: tests/rdc.c
+
+--- a/dlls/kernelbase/file.c
++++ b/dlls/kernelbase/file.c
+@@ -3571,6 +3571,49 @@
+     completion( RtlNtStatusToDosError( io->Status ), io->Information, (LPOVERLAPPED)io );
+ }
+ 
++static BOOL read_directory_changes( HANDLE handle, LPVOID buffer, DWORD len, BOOL subtree, DWORD filter,
++                                    LPDWORD returned, LPOVERLAPPED overlapped,
++                                    LPOVERLAPPED_COMPLETION_ROUTINE completion )
++{
++    OVERLAPPED ov, *pov;
++    IO_STATUS_BLOCK *ios;
++    NTSTATUS status;
++    LPVOID cvalue = NULL;
++
++    TRACE( "%p %p %08lx %d %08lx %p %p %p\n",
++           handle, buffer, len, subtree, filter, returned, overlapped, completion );
++
++    if (!overlapped)
++    {
++        memset( &ov, 0, sizeof ov );
++        ov.hEvent = CreateEventW( NULL, 0, 0, NULL );
++        pov = &ov;
++    }
++    else
++    {
++        pov = overlapped;
++        if (completion) cvalue = completion;
++        else if (((ULONG_PTR)overlapped->hEvent & 1) == 0) cvalue = overlapped;
++    }
++
++    ios = (PIO_STATUS_BLOCK)pov;
++    ios->Status = STATUS_PENDING;
++
++    status = NtNotifyChangeDirectoryFile( handle, completion && overlapped ? NULL : pov->hEvent,
++                                          completion && overlapped ? invoke_completion : NULL,
++                                          cvalue, ios, buffer, len, filter, subtree );
++    if (status == STATUS_PENDING)
++    {
++        if (overlapped) return TRUE;
++        WaitForSingleObjectEx( ov.hEvent, INFINITE, TRUE );
++        if (returned) *returned = ios->Information;
++        status = ios->Status;
++    }
++    if (!overlapped) CloseHandle( ov.hEvent );
++    return set_ntstatus( status );
++}
++
++
+ /****************************************************************************
+  *	ReadDirectoryChangesW   (kernelbase.@)
+  */
+@@ -3579,42 +3622,28 @@
+                                                      LPOVERLAPPED overlapped,
+                                                      LPOVERLAPPED_COMPLETION_ROUTINE completion )
+ {
+-    OVERLAPPED ov, *pov;
+-    IO_STATUS_BLOCK *ios;
+-    NTSTATUS status;
+-    LPVOID cvalue = NULL;
+-
+-    TRACE( "%p %p %08lx %d %08lx %p %p %p\n",
+-           handle, buffer, len, subtree, filter, returned, overlapped, completion );
+-
+-    if (!overlapped)
+-    {
+-        memset( &ov, 0, sizeof ov );
+-        ov.hEvent = CreateEventW( NULL, 0, 0, NULL );
+-        pov = &ov;
+-    }
+-    else
+-    {
+-        pov = overlapped;
+-        if (completion) cvalue = completion;
+-        else if (((ULONG_PTR)overlapped->hEvent & 1) == 0) cvalue = overlapped;
+-    }
+-
+-    ios = (PIO_STATUS_BLOCK)pov;
+-    ios->Status = STATUS_PENDING;
+-
+-    status = NtNotifyChangeDirectoryFile( handle, completion && overlapped ? NULL : pov->hEvent,
+-                                          completion && overlapped ? invoke_completion : NULL,
+-                                          cvalue, ios, buffer, len, filter, subtree );
+-    if (status == STATUS_PENDING)
+-    {
+-        if (overlapped) return TRUE;
+-        WaitForSingleObjectEx( ov.hEvent, INFINITE, TRUE );
+-        if (returned) *returned = ios->Information;
+-        status = ios->Status;
+-    }
+-    if (!overlapped) CloseHandle( ov.hEvent );
+-    return set_ntstatus( status );
++    return read_directory_changes( handle, buffer, len, subtree, filter & ~0x80000000, returned, overlapped, completion );
++}
++
++
++/***********************************************************************
++ *	ReadDirectoryChangesExW   (kernelbase.@)
++ */
++BOOL WINAPI DECLSPEC_HOTPATCH ReadDirectoryChangesExW( HANDLE handle, LPVOID buffer, DWORD len,
++                                                       BOOL subtree, DWORD filter, LPDWORD returned,
++                                                       LPOVERLAPPED overlapped,
++                                                       LPOVERLAPPED_COMPLETION_ROUTINE completion, int class )
++{
++    switch (class)
++    {
++    case 1: /* ReadDirectoryNotifyInformation */
++        return ReadDirectoryChangesW( handle, buffer, len, subtree, filter, returned, overlapped, completion );
++    case 2: /* ReadDirectoryNotifyExtendedInformation */
++        return read_directory_changes( handle, buffer, len, subtree, filter | 0x80000000, returned, overlapped, completion );
++    default:
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
+ }
+ 
+ 
+--- a/dlls/kernelbase/kernelbase.spec
++++ b/dlls/kernelbase/kernelbase.spec
+@@ -1291,6 +1291,7 @@
+ @ stdcall ReadConsoleOutputCharacterW(long ptr long long ptr)
+ @ stdcall ReadConsoleOutputW(long ptr long long ptr)
+ @ stdcall ReadConsoleW(long ptr long ptr ptr)
++@ stdcall ReadDirectoryChangesExW(long ptr long long long ptr ptr ptr long)
+ @ stdcall ReadDirectoryChangesW(long ptr long long long ptr ptr ptr)
+ @ stdcall ReadFile(long ptr long ptr ptr)
+ @ stdcall ReadFileEx(long ptr long ptr ptr)
+--- a/dlls/kernel32/kernel32.spec
++++ b/dlls/kernel32/kernel32.spec
+@@ -1237,6 +1237,7 @@
+ @ stdcall -import ReadConsoleOutputCharacterW(long ptr long long ptr)
+ @ stdcall -import ReadConsoleOutputW(long ptr long long ptr)
+ @ stdcall -import ReadConsoleW(long ptr long ptr ptr)
++@ stdcall -import ReadDirectoryChangesExW(long ptr long long long ptr ptr ptr long)
+ @ stdcall -import ReadDirectoryChangesW(long ptr long long long ptr ptr ptr)
+ @ stdcall -import ReadFile(long ptr long ptr ptr)
+ @ stdcall -import ReadFileEx(long ptr long ptr ptr)
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -5287,6 +5287,7 @@
+     void               *buffer;
+     ULONG               buffer_size;
+     ULONG               data_size;
++    BOOL                extended;
+     char                data[1];
+ };
+ 
+@@ -7036,6 +7037,97 @@
+ }
+ 
+ 
++/* FILE_NOTIFY_EXTENDED_INFORMATION */
++struct file_notify_extended_info
++{
++    DWORD         NextEntryOffset;
++    DWORD         Action;
++    LARGE_INTEGER CreationTime;
++    LARGE_INTEGER LastModificationTime;
++    LARGE_INTEGER LastChangeTime;
++    LARGE_INTEGER LastAccessTime;
++    LARGE_INTEGER AllocatedLength;
++    LARGE_INTEGER FileSize;
++    DWORD         FileAttributes;
++    DWORD         ReparsePointTag;
++    LARGE_INTEGER FileId;
++    LARGE_INTEGER ParentFileId;
++    DWORD         FileNameLength;
++    WCHAR         FileName[1];
++};
++
++/* fill the extended information about a changed file; it stays zero if the file is already gone */
++static void fill_notify_extended_info( struct file_notify_extended_info *info, int dir_fd,
++                                       const struct filesystem_event *event )
++{
++    struct stat st;
++    char *name, *p;
++
++    memset( info, 0, offsetof( struct file_notify_extended_info, FileNameLength ));
++    if (dir_fd == -1 || !(name = malloc( event->len + 1 ))) return;
++    memcpy( name, event->name, event->len );
++    name[event->len] = 0;
++
++    if (!fstatat( dir_fd, name, &st, 0 ))
++    {
++        get_file_times( &st, &info->LastModificationTime, &info->LastChangeTime,
++                        &info->LastAccessTime, &info->CreationTime );
++        if (S_ISDIR( st.st_mode )) info->FileAttributes = FILE_ATTRIBUTE_DIRECTORY;
++        else
++        {
++            info->FileAttributes = FILE_ATTRIBUTE_ARCHIVE;
++            info->AllocatedLength.QuadPart = (ULONGLONG)st.st_blocks * 512;
++            info->FileSize.QuadPart = st.st_size;
++        }
++        if (!(st.st_mode & (S_IWUSR | S_IWGRP | S_IWOTH))) info->FileAttributes |= FILE_ATTRIBUTE_READONLY;
++        info->FileId.QuadPart = st.st_ino;
++    }
++    if ((p = strrchr( name, '/' ))) *p = 0;
++    if (!fstatat( dir_fd, p ? name : ".", &st, 0 )) info->ParentFileId.QuadPart = st.st_ino;
++    free( name );
++}
++
++static unsigned int fill_extended_changes( struct async_fileio_read_changes *fileio, int size, int *ret_size )
++{
++    const ULONG name_offset = offsetof( struct file_notify_extended_info, FileName );
++    struct filesystem_event *event = (struct filesystem_event *)fileio->data;
++    struct file_notify_extended_info *info = NULL;
++    ULONG i, pos = 0, end = 0;
++    int fd = -1, needs_close = 0;
++
++    *ret_size = 0;
++    if (server_get_unix_fd( fileio->handle, 0, &fd, &needs_close, NULL, NULL )) fd = -1;
++
++    while (size > 0)
++    {
++        DWORD len;
++
++        if (pos + sizeof(*info) > fileio->buffer_size) break;
++        if (info) info->NextEntryOffset = (char *)fileio->buffer + pos - (char *)info;
++        info = (struct file_notify_extended_info *)((char *)fileio->buffer + pos);
++        fill_notify_extended_info( info, fd, event );
++        info->Action = event->action;
++
++        /* convert to an NT style path */
++        for (i = 0; i < event->len; i++) if (event->name[i] == '/') event->name[i] = '\\';
++
++        len = (fileio->buffer_size - pos - name_offset) / sizeof(WCHAR);
++        info->FileNameLength = ntdll_umbstowcs( event->name, event->len, info->FileName, len );
++        if (info->FileNameLength == len) break;
++        info->FileNameLength *= sizeof(WCHAR);
++        end = pos + name_offset + info->FileNameLength;
++        pos = (end + 7) & ~7;
++
++        i = (offsetof( struct filesystem_event, name[event->len] ) + sizeof(int) - 1) / sizeof(int) * sizeof(int);
++        event = (struct filesystem_event *)((char *)event + i);
++        size -= i;
++    }
++    if (needs_close) close( fd );
++    if (size > 0) return STATUS_NOTIFY_ENUM_DIR;
++    *ret_size = end;
++    return STATUS_SUCCESS;
++}
++
+ static BOOL read_changes_apc( void *user, ULONG_PTR *info, unsigned int *status )
+ {
+     struct async_fileio_read_changes *fileio = user;
+@@ -7052,7 +7144,11 @@
+         }
+         SERVER_END_REQ;
+ 
+-        if (*status == STATUS_SUCCESS && fileio->buffer)
++        if (*status == STATUS_SUCCESS && fileio->buffer && fileio->extended)
++        {
++            *status = fill_extended_changes( fileio, size, &size );
++        }
++        else if (*status == STATUS_SUCCESS && fileio->buffer)
+         {
+             FILE_NOTIFY_INFORMATION *pfni = fileio->buffer;
+             int i, left = fileio->buffer_size;
+@@ -7128,9 +7224,14 @@
+     struct async_fileio_read_changes *fileio;
+     unsigned int status;
+     ULONG size = max( 4096, buffer_size );
++    BOOL extended;
+ 
+     TRACE( "%p %p %p %p %p %p %u %u %d\n",
+            handle, event, apc, apc_context, iosb, buffer, buffer_size, filter, subtree );
++
++    /* private flag from ReadDirectoryChangesExW, asks for FILE_NOTIFY_EXTENDED_INFORMATION */
++    extended = !!(filter & 0x80000000);
++    filter &= ~0x80000000;
+ 
+     if (!iosb) return STATUS_ACCESS_VIOLATION;
+     if (filter == 0 || (filter & ~FILE_NOTIFY_ALL)) return STATUS_INVALID_PARAMETER;
+@@ -7143,6 +7244,7 @@
+     fileio->buffer      = buffer;
+     fileio->buffer_size = buffer_size;
+     fileio->data_size   = size;
++    fileio->extended    = extended;
+ 
+     SERVER_START_REQ( read_directory_changes )
+     {

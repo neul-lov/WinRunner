@@ -1,0 +1,186 @@
+Resources are also searched in <folder>\<language>\<file>.mui, like on Windows.
+
+Programs with a "MUI" resource keep their menus and texts there. Notepad3 found no menu and quit.
+
+--- a/dlls/ntdll/resource.c
++++ b/dlls/ntdll/resource.c
+@@ -37,6 +37,7 @@
+ #include "ntdll_misc.h"
+ #include "wine/asm.h"
+ #include "wine/exception.h"
++#include "wine/list.h"
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(resource);
+@@ -199,6 +200,147 @@
+ 
+ 
+ /**********************************************************************
++ * Language specific resource files (<dir>\\<language>\\<file>.mui)
++ *
++ * A module that has a resource of type "MUI" may keep its strings, menus and
++ * dialogs in such a file. The files stay mapped until the process exits.
++ */
++struct mui_file
++{
++    struct list entry;
++    HMODULE     module;   /* data file handle, or 0 if there is no such file */
++    SIZE_T      size;
++    WCHAR       path[1];
++};
++
++static struct list mui_files = LIST_INIT( mui_files );
++static RTL_SRWLOCK mui_lock = RTL_SRWLOCK_INIT;
++
++static struct mui_file *load_mui_file( const WCHAR *path )
++{
++    struct mui_file *file;
++    OBJECT_ATTRIBUTES attr;
++    UNICODE_STRING name;
++    IO_STATUS_BLOCK io;
++    HANDLE handle, mapping;
++    void *base = NULL;
++    SIZE_T size = 0;
++    ULONG dirsize;
++
++    RtlAcquireSRWLockExclusive( &mui_lock );
++    LIST_FOR_EACH_ENTRY( file, &mui_files, struct mui_file, entry )
++        if (!wcsicmp( file->path, path )) goto done;
++
++    if (!(file = RtlAllocateHeap( GetProcessHeap(), 0, offsetof( struct mui_file, path[wcslen(path) + 1] ))))
++        goto done;
++    wcscpy( file->path, path );
++    file->module = 0;
++    file->size = 0;
++
++    RtlInitUnicodeString( &name, path );
++    InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE, 0, NULL );
++    if (!NtOpenFile( &handle, GENERIC_READ | SYNCHRONIZE, &attr, &io, FILE_SHARE_READ | FILE_SHARE_DELETE,
++                     FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE ))
++    {
++        if (!NtCreateSection( &mapping, STANDARD_RIGHTS_REQUIRED | SECTION_QUERY | SECTION_MAP_READ,
++                              NULL, NULL, PAGE_READONLY, SEC_COMMIT, handle ))
++        {
++            if (!NtMapViewOfSection( mapping, NtCurrentProcess(), &base, 0, 0, NULL, &size,
++                                     ViewShare, 0, PAGE_READONLY ))
++            {
++                HMODULE module = (HMODULE)((char *)base + 1);
++
++                if (RtlImageNtHeader( base ) &&
++                    RtlImageDirectoryEntryToData( module, TRUE, IMAGE_DIRECTORY_ENTRY_RESOURCE, &dirsize ))
++                {
++                    file->module = module;
++                    file->size = size;
++                }
++                else NtUnmapViewOfSection( NtCurrentProcess(), base );
++            }
++            NtClose( mapping );
++        }
++        NtClose( handle );
++    }
++    TRACE( "%s -> %p\n", debugstr_w(path), file->module );
++    list_add_tail( &mui_files, &file->entry );
++
++done:
++    RtlReleaseSRWLockExclusive( &mui_lock );
++    return file;
++}
++
++/* find the language file that a resource entry comes from */
++static HMODULE get_mui_module( const IMAGE_RESOURCE_DATA_ENTRY *entry )
++{
++    struct mui_file *file;
++    HMODULE ret = 0;
++
++    if (list_empty( &mui_files )) return 0;
++
++    RtlAcquireSRWLockShared( &mui_lock );
++    LIST_FOR_EACH_ENTRY( file, &mui_files, struct mui_file, entry )
++    {
++        const char *base = (const char *)((ULONG_PTR)file->module & ~3);
++        if (!base || (const char *)entry < base || (const char *)entry >= base + file->size) continue;
++        ret = file->module;
++        break;
++    }
++    RtlReleaseSRWLockShared( &mui_lock );
++    return ret;
++}
++
++/* look for a resource that a module doesn't have in its language files */
++static NTSTATUS find_mui_entry( HMODULE hmod, const LDR_RESOURCE_INFO *info, ULONG level, const void **ret )
++{
++    static const WCHAR fallbackW[] = L"en-US";
++    char buffer[sizeof(MEMORY_SECTION_NAME) + 1024 * sizeof(WCHAR)];
++    MEMORY_SECTION_NAME *section = (MEMORY_SECTION_NAME *)buffer;
++    const IMAGE_RESOURCE_DIRECTORY *root;
++    WCHAR *path, *file, lang[LOCALE_NAME_MAX_LENGTH];
++    UNICODE_STRING str;
++    LANGID list[128];
++    ULONG i, count, size, len;
++    NTSTATUS status = STATUS_RESOURCE_TYPE_NOT_FOUND;
++
++    if (level != 3) return status;
++    root = RtlImageDirectoryEntryToData( hmod, TRUE, IMAGE_DIRECTORY_ENTRY_RESOURCE, &size );
++    if (!root || size < sizeof(*root)) return status;
++    if (!find_entry_by_name( root, L"MUI", root, TRUE )) return status;
++
++    if (NtQueryVirtualMemory( NtCurrentProcess(), (void *)((ULONG_PTR)hmod & ~3), MemoryMappedFilenameInformation,
++                              section, sizeof(buffer), NULL )) return status;
++    if (!(file = wcsrchr( section->SectionFileName.Buffer, '\\' ))) return status;
++    *file++ = 0;
++
++    len = wcslen( section->SectionFileName.Buffer ) + wcslen( file ) + ARRAY_SIZE(lang) + ARRAY_SIZE(L"\\\\.mui");
++    if (!(path = RtlAllocateHeap( GetProcessHeap(), 0, len * sizeof(WCHAR) ))) return status;
++
++    count = get_resource_lcids( list, ARRAY_SIZE(list) - 1, info->Language );
++    for (i = 0; i <= count; i++)
++    {
++        struct mui_file *mui;
++
++        if (i < count)
++        {
++            if (PRIMARYLANGID( list[i] ) == LANG_NEUTRAL) continue;
++            str.Buffer = lang;
++            str.Length = 0;
++            str.MaximumLength = sizeof(lang);
++            if (RtlLcidToLocaleName( list[i], &str, 0, FALSE )) continue;
++        }
++        else wcscpy( lang, fallbackW );
++
++        swprintf( path, len, L"%s\\%s\\%s.mui", section->SectionFileName.Buffer, lang, file );
++        if (!(mui = load_mui_file( path )) || !mui->module) continue;
++        if (!(status = find_entry( mui->module, info, level, ret, FALSE ))) break;
++    }
++    RtlFreeHeap( GetProcessHeap(), 0, path );
++    return status;
++}
++
++
++/**********************************************************************
+  *	LdrFindResourceDirectory_U  (NTDLL.@)
+  */
+ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrFindResourceDirectory_U( HMODULE hmod, const LDR_RESOURCE_INFO *info,
+@@ -243,6 +385,12 @@
+                      level > 2 ? info->Language : 0, level );
+ 
+         status = find_entry( hmod, info, level, &res, FALSE );
++        if (status == STATUS_RESOURCE_TYPE_NOT_FOUND || status == STATUS_RESOURCE_NAME_NOT_FOUND ||
++            status == STATUS_RESOURCE_LANG_NOT_FOUND)
++        {
++            /* keep the original error if there is no language file */
++            if (!find_mui_entry( hmod, info, level, &res )) status = STATUS_SUCCESS;
++        }
+         if (status == STATUS_SUCCESS) *entry = res;
+     }
+     __EXCEPT_PAGE_FAULT
+@@ -267,8 +415,10 @@
+ 
+     __TRY
+     {
++        HMODULE mui = get_mui_module( entry );
+         ULONG dirsize;
+ 
++        if (mui) hmod = mui;
+         if (!RtlImageDirectoryEntryToData( hmod, TRUE, IMAGE_DIRECTORY_ENTRY_RESOURCE, &dirsize ))
+             status = STATUS_RESOURCE_DATA_NOT_FOUND;
+         else

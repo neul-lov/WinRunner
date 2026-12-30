@@ -68,6 +68,10 @@ for fix in wineserver-background-save mmdevapi-app-period ntdll-fast-clock ntdll
   win32u-message-queue win32u-start-time win32u-emulate-modes winemac-scaled-raw-mouse; do
   patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
 done
+# MPC-HC, ShareX, Notepad3, Rainmeter가 켜지자마자 꺼지던 것을 고친다. 위의 것들 다음에 넣어야 한다.
+for fix in win32u-menu-lock ntdll-msync-signaled-first ntdll-mui kernelbase-directory-changes-ex; do
+  patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
+done
 mkdir -p "$work/inotify/sys"
 cp "$downloads/libinotify-20240724.h" "$work/inotify/sys/inotify.h"
 ln -s "$base/Wine Devel.app/Contents/Resources/wine/lib/libinotify.0.dylib" "$work/inotify/libinotify.dylib"
@@ -95,6 +99,7 @@ arch -x86_64 /usr/bin/make -j8 dlls/winemac.drv/winemac.so dlls/winecoreaudio.dr
   dlls/rtworkq/x86_64-windows/rtworkq.dll dlls/rtworkq/i386-windows/rtworkq.dll \
   dlls/dwrite/x86_64-windows/dwrite.dll dlls/dwrite/i386-windows/dwrite.dll \
   dlls/kernelbase/x86_64-windows/kernelbase.dll dlls/kernelbase/i386-windows/kernelbase.dll \
+  dlls/kernel32/x86_64-windows/kernel32.dll dlls/kernel32/i386-windows/kernel32.dll \
   dlls/winhttp/x86_64-windows/winhttp.dll dlls/winhttp/i386-windows/winhttp.dll > make.log 2>&1
 strings - dlls/win32u/win32u.so | grep -q libfreetype.6 || { echo "win32u.so에 글꼴 설정이 빠졌습니다." >&2; exit 1; }
 
@@ -135,9 +140,14 @@ for arch in x86_64 i386; do
   cp dlls/dwrite/$arch-windows/dwrite.dll "$lib/$arch-windows/"
   # 한국어 윈도우에서 Inno Setup 7으로 만든 설치 프로그램이 켜지자마자 죽지 않게 한다.
   cp dlls/kernelbase/$arch-windows/kernelbase.dll dlls/ntdll/$arch-windows/ntdll.dll "$lib/$arch-windows/"
+  cp dlls/kernel32/$arch-windows/kernel32.dll "$lib/$arch-windows/"
 done
 cp "$app/engine/fonts/TwemojiMozilla.ttf" "$wine/share/wine/fonts/"
 cp "$app/engine/fonts/LICENSE.md" "$wine/share/wine/fonts/TwemojiMozilla-LICENSE.md"
+# .NET Framework 프로그램이 켜지다가 가끔(약 15번에 한 번) 꺼지지 않게 한다. 이름표가 있어야 이미 있는 보틀도 새로 받는다.
+mono="$wine/share/wine/mono/wine-mono-11.3.0"
+python3 "$app/engine/mono-assembly-load.py" "$mono/lib/mono/4.5/mscorlib.dll"
+printf ' assembly-load' > "$mono/winrunner-fix"
 cp server/wineserver "$wine/bin/"
 # 공식 빌드처럼 엔진에 든 라이브러리를 찾게 한다.
 install_name_tool -add_rpath @loader_path/../../ "$lib/x86_64-unix/ntdll.so"

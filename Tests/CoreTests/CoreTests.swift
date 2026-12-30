@@ -329,6 +329,13 @@ private func addBottle(_ ws: Workspace, id: String = "bottle-1") throws -> Bottl
         #expect(registry.contains(#"Software\Wow6432Node\Wine\MSHTML\2.47.4]"#))
         #expect(registry.contains(#""GeckoPath"="C:\\windows\\system32\\gecko\\2.47.4\\wine_gecko\\""#))
 
+        // 엔진 속의 같은 판을 고친 경우
+        try put("mono/wine-mono-11.3.0/a", "fixed")
+        try put("mono/wine-mono-11.3.0/winrunner-fix", " assembly-load")
+        #expect(try SharedRuntimes.install(engine: data, prefix: prefix))
+        #expect(read("mono/mono-2.0/a") == "fixed")
+        #expect(try !SharedRuntimes.install(engine: data, prefix: prefix))
+
         // 엔진을 새 판으로 바꾼 경우
         try fm.removeItem(at: data.appending(path: "mono"))
         try put("mono/wine-mono-12.0.0/a", "2")
