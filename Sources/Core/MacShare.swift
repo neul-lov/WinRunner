@@ -97,33 +97,49 @@ public struct MacShare: Sendable {
     // MARK: 공유 폴더
 
     public static let folderName = "맥과 공유"
-    public static let linkName = "윈도우와 공유"
 
-    /// 맥과 윈도우가 함께 보는 폴더. 진짜 폴더는 보틀 안(윈도우 바탕화면)에 있고 맥에는 그리로 가는 링크만 둔다.
-    /// 그래서 윈도우 프로그램에 보틀 밖을 하나도 열어 주지 않는다.
+    /// 맥과 윈도우가 함께 보는 폴더. 맥의 홈 폴더에 있어 윈도우를 지워도 파일이 남고, 윈도우 바탕화면에는 그리로 가는 링크만 둔다.
+    public static var macFolder: URL {
+        #if DEBUG
+        // 시험용 앱은 사용자의 폴더 대신 시험용 작업 폴더의 것을 쓴다.
+        if let path = ProcessInfo.processInfo.environment["WINRUNNER_HOME"] { return URL(filePath: path + "/윈도우와 공유", directoryHint: .isDirectory) }
+        #endif
+        return URL(filePath: NSHomeDirectory() + "/윈도우와 공유", directoryHint: .isDirectory)
+    }
+
+    /// 폴더의 링크를 모두 푼 경로. 폴더 자리에 링크가 놓였으면 다른 맥 폴더가 열리지 않게 없는 것으로 본다.
+    static func realPath(of shared: URL) -> String? {
+        var info = stat()
+        let path = shared.path.hasSuffix("/") ? String(shared.path.dropLast()) : shared.path
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, let real = realpath(path, nil) else { return nil }
+        defer { free(real) }
+        return String(cString: real)
+    }
+
+    /// 윈도우에서 보이는 자리
     public var sharedFolder: URL { files.userFolder("Desktop").appending(path: Self.folderName, directoryHint: .isDirectory) }
 
-    /// 폴더와 링크가 없으면 만든다. 맥의 그 자리에 사용자의 다른 것이 있으면 건드리지 않는다.
+    /// 폴더와 링크가 없으면 만든다. 그 자리에 다른 것이 있으면 지우지 않고 그만둔다.
     @discardableResult
-    public func prepareSharedFolder(linkIn place: URL?) throws -> URL {
-        let fm = FileManager.default, folder = sharedFolder
-        guard files.contains(folder) else { throw RunnerError.outsideDrive }
-        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        guard let link = place?.appending(path: Self.linkName) else { return folder }
-        if let target = try? fm.destinationOfSymbolicLink(atPath: link.path) {
-            // 이 앱이 만든 링크만 고친다. 윈도우를 새로 만들면 폴더의 자리가 바뀐다.
-            guard target != folder.path, target.hasSuffix("/Desktop/" + Self.folderName), target.contains("/bottles/bottle-") else { return folder }
-            try fm.removeItem(at: link)
+    public func prepareSharedFolder() throws -> URL {
+        let fm = FileManager.default, link = sharedFolder.path
+        guard files.contains(sharedFolder.deletingLastPathComponent()) else { throw RunnerError.outsideDrive }
+        if Self.realPath(of: files.shared) == nil { try fm.createDirectory(at: files.shared, withIntermediateDirectories: false) }
+        guard let target = Self.realPath(of: files.shared) else { throw RunnerError.outsideDrive }
+        if let old = try? fm.destinationOfSymbolicLink(atPath: link) {
+            if old == target { return files.shared }
+            try fm.removeItem(atPath: link)
         }
-        var info = stat()
-        if lstat(link.path, &info) != 0 { try fm.createSymbolicLink(atPath: link.path, withDestinationPath: folder.path) }
-        return folder
+        rmdir(link) // 윈도우 프로그램이 링크를 지우고 만든 빈 폴더. 비어 있지 않으면 남는다.
+        try fm.createDirectory(at: sharedFolder.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: link, withDestinationPath: target)
+        return files.shared
     }
 
     // MARK: 맥으로 나가는 파일
 
     /// 인터넷에서 받은 파일처럼 표시한다. 윈도우 프로그램이 맥용 실행 파일을 끼워 넣었을 때, 두 번 눌러도 macOS가 먼저 막거나 묻게 한다.
-    /// 보틀 안의 것만 표시하고, 이미 표시된 것은 그대로 둔다.
+    /// 보틀과 공유 폴더 안의 것만 표시하고, 이미 표시된 것은 그대로 둔다.
     public func quarantine(_ urls: [URL]) {
         for url in urls where files.contains(url) {
             mark(url)
@@ -137,7 +153,7 @@ public struct MacShare: Sendable {
         guard lstat(url.path, &info) == 0 else { return }
         var path = url.path
         if info.st_mode & S_IFMT == S_IFLNK {
-            // 표시가 없는 다른 파일로 이어지는 링크를 두는 것도 막는다. 보틀 밖의 것은 사용자의 파일이라 그대로 둔다.
+            // 표시가 없는 다른 파일로 이어지는 링크를 두는 것도 막는다. 그 밖의 것은 사용자의 파일이라 그대로 둔다.
             guard files.contains(url) else { return }
             path = url.resolvingSymlinksInPath().path
         }
@@ -157,7 +173,7 @@ public struct MacShare: Sendable {
 
         public init?(_ share: MacShare) {
             final class Box { let share: MacShare; init(_ share: MacShare) { self.share = share } }
-            let folder = share.sharedFolder
+            let folder = share.files.shared
             // 끝낼 때 다른 스레드가 아직 쓰고 있을 수 있어 스트림이 상자를 쥐고 있게 한다.
             var context = FSEventStreamContext(version: 0, info: Unmanaged.passRetained(Box(share)).toOpaque(), retain: nil,
                                                release: { $0.map { Unmanaged<AnyObject>.fromOpaque($0).release() } }, copyDescription: nil)

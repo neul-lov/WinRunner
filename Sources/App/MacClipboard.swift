@@ -67,17 +67,16 @@ extension WindowsMode {
 
     // MARK: 맥과 윈도우를 오갈 때
 
-    /// 윈도우로 들어올 때 공유 폴더를 챙기고, 맥에서 복사해 온 파일을 윈도우 프로그램이 읽을 수 있는 곳에 복사한다.
+    /// 격리 규칙은 윈도우 프로그램을 켤 때 정해지므로 도우미보다 먼저 부른다.
+    func openShare() {
+        guard let share, (try? share.prepareSharedFolder()) != nil, watchedFolder != share.sharedFolder else { return }
+        shareWatch = MacShare.Watch(share)
+        watchedFolder = share.sharedFolder
+    }
+
+    /// 윈도우로 들어올 때 맥에서 복사해 온 파일을 윈도우 프로그램이 읽을 수 있는 곳에 복사한다.
     func arriveFromMac() {
         guard let share else { return }
-        var link: URL? = URL(filePath: NSHomeDirectory())
-        #if DEBUG
-        link = ProcessInfo.processInfo.environment["WINRUNNER_SHARE_LINK"].map { URL(filePath: $0) }
-        #endif
-        if (try? share.prepareSharedFolder(linkIn: link)) != nil, watchedFolder != share.sharedFolder {
-            shareWatch = MacShare.Watch(share)
-            watchedFolder = share.sharedFolder
-        }
         filesChanged() // 맥에 있는 동안 공유 폴더에 넣은 것을 보인다.
 
         let number = Self.board.changeCount
@@ -88,7 +87,8 @@ extension WindowsMode {
         Task {
             let result = await Task.detached { () -> MacShare.HandOver? in
                 share.tidy(keeping: number)
-                return urls.allSatisfy(share.files.contains) ? nil : share.handOver(urls, number: number)
+                // 맥 경로로 복사한 공유 폴더의 파일도 넘긴다. 윈도우 프로그램은 맥 경로를 잘 다루지 못한다.
+                return urls.allSatisfy { share.files.contains($0) && !share.files.isShared($0) } ? nil : share.handOver(urls, number: number)
             }.value
             let one = urls.first?.lastPathComponent.precomposedStringWithCanonicalMapping ?? ""
             let them = urls.count == 1 ? "'\(one)'을(를)" : "맥에서 복사한 파일 \(urls.count)개를"
@@ -122,7 +122,7 @@ extension WindowsMode {
 
     /// 맥에서 공유 폴더를 Finder로 연다.
     func showSharedFolder() {
-        guard let share, let folder = try? share.prepareSharedFolder(linkIn: nil) else { return }
+        guard let share, let folder = try? share.prepareSharedFolder() else { return }
         NSWorkspace.shared.open(folder)
     }
 }

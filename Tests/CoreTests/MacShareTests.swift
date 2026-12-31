@@ -45,38 +45,79 @@ private func write(_ text: String, _ url: URL) throws {
     #expect(MacShare.isFromWindows(types: ["public.file-url", "org.winehq.builtin.hdrop"]) && !MacShare.isFromWindows(types: ["public.file-url"]))
 }
 
-@Test func 공유_폴더는_보틀_안에_만들고_맥에는_링크만_둔다() throws {
-    let fm = FileManager.default, bottle = try makeBottle(), other = try makeBottle(), mac = fm.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { for url in [bottle.directory, other.directory, mac] { try? fm.removeItem(at: url) } }
+@Test func 공유_폴더는_맥에_있어_윈도우를_지워도_남는다() throws {
+    let fm = FileManager.default, bottle = try makeBottle(), mac = fm.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? fm.removeItem(at: bottle.directory); try? fm.removeItem(at: mac) }
     try fm.createDirectory(at: mac, withIntermediateDirectories: true)
-    let files = BottleFiles(bottle: bottle), share = MacShare(files: files), link = mac.appending(path: MacShare.linkName)
-    let folder = try share.prepareSharedFolder(linkIn: mac)
-    try share.prepareSharedFolder(linkIn: mac)
-    #expect(files.contains(folder))
-    #expect(try fm.destinationOfSymbolicLink(atPath: link.path) == folder.path)
-    #expect(Isolation.outsideLinks(in: bottle.prefix).isEmpty) // 윈도우에서 맥으로 열린 길은 없다.
-    try write("맥에서", link.appending(path: "a.txt"))
+    let real = mac.appending(path: "윈도우와 공유", directoryHint: .isDirectory)
+    let files = BottleFiles(bottle: bottle, shared: real), share = MacShare(files: files), folder = share.sharedFolder
+    func links() -> [String] { Isolation.outsideLinks(in: bottle.prefix, shared: real) }
+    try share.prepareSharedFolder(); try share.prepareSharedFolder()
+    try write("맥에서", real.appending(path: "a.txt"))
+    try Isolation.disconnect(prefix: bottle.prefix, shared: real)
+    #expect(links().isEmpty && files.contains(folder))
+    let shown = try files.list(files.userFolder("Desktop"))
+    #expect(shown.map(\.name) == [MacShare.folderName] && shown[0].isFolder)
     #expect(try files.list(folder).map(\.name) == ["a.txt"])
+    #expect(files.windowsPath(folder.appending(path: "a.txt")).hasSuffix("\\Desktop\\맥과 공유\\a.txt"))
+    // 탐색기에서 안의 것은 바꾸고, 폴더 자체는 못 바꾼다.
+    try files.rename(folder.appending(path: "a.txt"), to: "b.txt")
+    try files.create(folder: true, named: "안", in: folder)
+    try files.paste([folder.appending(path: "b.txt")], into: folder.appending(path: "안"), moving: true)
+    #expect(fm.fileExists(atPath: real.path + "/안/b.txt"))
+    try files.paste([folder], into: files.drive, moving: false)
+    #expect((try? fm.destinationOfSymbolicLink(atPath: files.drive.path + "/" + MacShare.folderName)) == nil && fm.fileExists(atPath: files.drive.path + "/맥과 공유/안/b.txt"))
     #expect(throws: (any Error).self) { try files.trash(folder) }
     #expect(throws: (any Error).self) { try files.rename(folder, to: "다른 이름") }
 
-    // 이 앱이 만들지 않은 링크와 파일은 그대로 둔다.
-    try fm.removeItem(at: link); try fm.createSymbolicLink(atPath: link.path, withDestinationPath: "/usr")
-    try share.prepareSharedFolder(linkIn: mac)
-    #expect(try fm.destinationOfSymbolicLink(atPath: link.path) == "/usr")
-    try fm.removeItem(at: link); try write("내 파일", link)
-    try share.prepareSharedFolder(linkIn: mac)
-    #expect(try String(contentsOf: link, encoding: .utf8) == "내 파일")
-    // 윈도우를 새로 만들었으면 옛 링크를 새 폴더로 돌린다.
-    try fm.removeItem(at: link); try fm.createSymbolicLink(atPath: link.path, withDestinationPath: "/x/bottles/bottle-1/prefix/drive_c/users/a/Desktop/맥과 공유")
-    try share.prepareSharedFolder(linkIn: mac)
-    #expect(try fm.destinationOfSymbolicLink(atPath: link.path) == folder.path)
+    // 같은 이름으로 다른 곳을 가리키는 링크와, 다른 이름으로 공유 폴더를 가리키는 링크는 끊는다.
+    let users = files.userFolder("Desktop").deletingLastPathComponent()
+    try fm.createSymbolicLink(at: users.appending(path: "Documents"), withDestinationURL: mac)
+    try fm.removeItem(atPath: users.path + "/Desktop/" + MacShare.folderName)
+    try fm.createSymbolicLink(atPath: users.path + "/Desktop/" + MacShare.folderName, withDestinationPath: mac.path)
+    #expect(links().count == 2 && !files.contains(folder))
+    try Isolation.disconnect(prefix: bottle.prefix, shared: real)
+    try share.prepareSharedFolder() // 끊으며 생긴 빈 폴더 자리에 다시 잇는다.
+    #expect(links().isEmpty && fm.fileExists(atPath: folder.path + "/안/b.txt"))
+
+    try fm.removeItem(at: bottle.directory)
+    #expect(try String(contentsOf: real.appending(path: "안/b.txt"), encoding: .utf8) == "맥에서")
+}
+
+@Test func 격리는_공유_폴더_하나만_열고_링크로_바꿔치기하지_못한다() throws {
+    let fm = FileManager.default, root = fm.temporaryDirectory.appending(path: UUID().uuidString), home = root.appending(path: "home"), shared = home.appending(path: "윈도우와 공유")
+    defer { try? fm.removeItem(at: root) }
+    try write("비밀", home.appending(path: "비밀.txt")); try write("a", shared.appending(path: "a.txt"))
+    func profile() -> String { Isolation.sandboxProfile(prefix: root.appending(path: "prefix"), engine: root.appending(path: "engine"), home: home.path, shared: shared) }
+    let rules = profile()
+    func run(_ command: String) throws -> Bool {
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/sandbox-exec")
+        process.arguments = ["-p", rules, "/bin/sh", "-c", "cd / && S=\"$0/윈도우와 공유\" && " + command, home.path]
+        (process.standardInput, process.standardOutput, process.standardError) = (FileHandle.nullDevice, FileHandle.nullDevice, FileHandle.nullDevice)
+        try process.run(); process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+    #expect(try run(#"cat "$S/a.txt" && echo b > "$S/b.txt" && mkdir "$S/c" && mv "$S/b.txt" "$S/c/" && rm -r "$S/c""#))
+    #expect(try !run(#"cat "$0/비밀.txt""#))
+    #expect(try !run(#"echo x > "$0/새것""#))
+    #expect(try !run(#"mv "$S" "$0/옮김""#))
+    #expect(try !run(#"mv "$S" "$S/안""#))
+    #expect(try run(#"ln -s "$0" "$S/링크""#) && !run(#"cat "$S/링크/비밀.txt""#)) // 링크는 만들어도 따라가지 못한다.
+    #expect(try !run(#"rm -rf "$S"; ln -s "$0" "$S" && cat "$S/비밀.txt""#))
+    var info = stat()
+    #expect(lstat(shared.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR)
+    // 맥 쪽에서 링크로 바뀌어 있으면 아무것도 열지 않는다.
+    try fm.removeItem(at: shared); try fm.createSymbolicLink(at: shared, withDestinationURL: home)
+    #expect(!profile().contains("윈도우와 공유") && MacShare.realPath(of: shared) == nil)
 }
 
 @Test func 맥으로_나가는_파일에_받은_파일_표시를_한다() async throws {
     let fm = FileManager.default, bottle = try makeBottle(), mac = fm.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? fm.removeItem(at: bottle.directory); try? fm.removeItem(at: mac) }
-    let files = BottleFiles(bottle: bottle), share = MacShare(files: files), folder = try share.prepareSharedFolder(linkIn: nil)
+    let files = BottleFiles(bottle: bottle, shared: mac.appending(path: "공유")), share = MacShare(files: files)
+    try fm.createDirectory(at: mac, withIntermediateDirectories: true)
+    let folder = try share.prepareSharedFolder()
     let mine = mac.appending(path: "mine.command"), hidden = files.drive.appending(path: "evil.command")
     try write("x", mine); try write("x", hidden)
     let old = folder.appending(path: "전부터.app/Contents/MacOS/a"); try write("x", old)

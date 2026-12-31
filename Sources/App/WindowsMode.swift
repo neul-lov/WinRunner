@@ -185,6 +185,7 @@ final class WindowsMode {
         setInput(on: true)
         takeCommandTab()
         takeTaskKey()
+        openShare()
         startHelper()
         showHeldToast()
         arriveFromMac()
