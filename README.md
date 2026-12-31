@@ -99,6 +99,18 @@ SHA-256이 `65b8b5c9a3efce2c9048e3f1210d2e16800266fd641b4ed608a74332fad23a40`인
 | Command+Tab, Option+Tab | 창 그림을 보며 윈도우 창끼리 전환. Esc나 빈 곳을 누르면 취소, 목록의 창을 누르면 그 창으로. 카드의 X는 그 창을, Delete는 고른 창을 닫는다(전환 화면은 남는다) |
 | Control+Option+D, E, R, L | 바탕화면 보기, 탐색기, 실행, 잠금 |
 | Control+Option+방향키 | 창을 왼쪽, 오른쪽에 붙이기, 최대화, 최소화 |
+| Command+C, V, X, A, Z | 윈도우 프로그램에서 Ctrl로 듣는다. 전체 화면 게임에는 누른 대로(Alt) 간다 |
+
+매일 쓰는 일:
+
+- 압축 파일(zip, 7z, rar, tar, iso, cab)을 열면 이름이 같은 새 폴더에 풀고 탐색기로 보여 준다. 맥에 든 `bsdtar`를 쓰고, 옛 한글 이름(CP949)도 읽는다(`Core/Archive.swift`).
+- 그림, PDF, 동영상, 소리는 우리 창(`Viewer.swift`)으로 연다. 전에는 그림이 Wine Internet Explorer로 열렸다. 오른쪽 메뉴의 '윈도우 프로그램으로 열기'로 예전처럼 연다.
+- 지운 파일은 Control+Z나 오른쪽 메뉴의 '지우기 취소'로 되돌린다. 맥 휴지통에서 제자리로 옮긴다.
+- 작업 표시줄의 단추에 마우스를 올리면 그 프로그램의 창 그림이 나온다(`showPeek`). 창 전환 화면과 같은 그림을 쓴다.
+- 시작 메뉴의 검색은 앱, 파일(사용자 폴더의 이름, AppData는 뺀다), 인터넷 순서로 찾는다. 방향키로 고르고 Return으로 연다.
+- 창을 화면 끝으로 끌면 놓기 전에 붙을 자리를 비춘다(`hint`).
+- Command 단축키는 엔진이 한다(`engine/winemac-command-shortcuts.patch`). Command는 원래 Alt라서, 글자를 누를 때만 Alt를 떼고 Ctrl을 누른다. Alt만 눌렀다 떼면 메뉴가 열리므로
+  그 사이에 쓰지 않는 키(0xE8)를 넣는다. 끄려면 `HKCU\Software\Wine\Mac Driver`에 `CommandShortcuts`=`n`을 넣는다. 한글 입력기가 Ctrl+C를 가로채 프로그램에 가지 않던 것도 여기서 고쳤다.
 
 맥과 오가는 다른 방법:
 

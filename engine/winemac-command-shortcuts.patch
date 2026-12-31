@@ -1,0 +1,165 @@
+Command+C, V, X, A and Z act as Ctrl in Windows programs, as Mac users expect.
+Command stays Alt for everything else.  Full-screen windows are left alone, and
+"CommandShortcuts"="n" under HKCU\Software\Wine\Mac Driver turns it off.
+Also hands Ctrl shortcuts to the program when an input method (Korean) claims
+them without doing anything.  Wine is LGPL-2.1-or-later, and so is this patch.
+
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -4177,6 +4177,10 @@
+ 
+             window.commandDone = FALSE;
+             ret = [[[window contentView] inputContext] handleEvent:event] && !window.commandDone;
++            /* Some input methods claim Ctrl+C and the like without doing anything
++               but finishing the text.  The program still has to see the key. */
++            if (ret && (flags & NX_CONTROLMASK) && ![(WineContentView*)[window contentView] hasMarkedText])
++                ret = false;
+             window.ime_update = NULL;
+         }
+         else
+--- a/dlls/winemac.drv/keyboard.c
++++ b/dlls/winemac.drv/keyboard.c
+@@ -982,6 +982,94 @@
+ 
+ 
+ /***********************************************************************
++ *              handle_command_shortcut
++ *
++ * Mac users press Command+C where Windows users press Ctrl+C.  The Command
++ * keys act as Alt, which stays as it is for everything else; only for the
++ * editing shortcuts Alt is released and Ctrl is held while the letter is down.
++ * Full-screen windows are left alone, so games see the keys that were pressed.
++ *
++ * Returns TRUE if the event must not be sent.
++ */
++static BOOL handle_command_shortcut(HWND hwnd, const macdrv_event *event, WORD vkey)
++{
++    static const char letters[] = "ACVXZ";
++    const CGEventFlags cmd = NX_COMMANDMASK | NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK;
++    struct macdrv_thread_data *thread_data = macdrv_thread_data();
++    const char *letter = (vkey >= 'A' && vkey <= 'Z') ? strchr(letters, vkey) : NULL;
++    unsigned int bit = letter ? 1u << (letter - letters) : 0, time = event->key.time_ms;
++    BOOL pressed = event->type == KEY_PRESS;
++
++    if (!pressed)
++    {
++        if (thread_data->shortcut_keys & bit)
++        {
++            macdrv_send_keyboard_input(hwnd, vkey, thread_data->keyc2scan[event->key.keycode] & 0xff, KEYEVENTF_KEYUP, time);
++            if (!(thread_data->shortcut_keys &= ~bit))
++                macdrv_send_keyboard_input(hwnd, VK_LCONTROL, 0x1d, KEYEVENTF_KEYUP, time);
++            return TRUE;
++        }
++        if (thread_data->shortcut_alt && vkey == thread_data->shortcut_alt)
++        {
++            /* Windows has already seen this key go up. */
++            if (thread_data->shortcut_keys)
++                macdrv_send_keyboard_input(hwnd, VK_LCONTROL, 0x1d, KEYEVENTF_KEYUP, time);
++            thread_data->shortcut_keys = 0;
++            thread_data->shortcut_alt = 0;
++            return TRUE;
++        }
++        return FALSE;
++    }
++
++    if (bit && command_shortcuts && (event->key.modifiers & cmd) &&
++        !(event->key.modifiers & (NX_CONTROLMASK | NX_ALTERNATEMASK)))
++    {
++        WORD alt = (event->key.modifiers & NX_DEVICERCMDKEYMASK) && !(event->key.modifiers & NX_DEVICELCMDKEYMASK)
++                   ? VK_RMENU : VK_LMENU;
++        RECT rect, screen = NtUserGetPrimaryMonitorRect();
++
++        if (!thread_data->shortcut_alt)
++        {
++            if (NtUserGetWindowRect(NtUserGetForegroundWindow(), &rect, NtUserGetWinMonitorDpi(hwnd, MDT_RAW_DPI)) &&
++                rect.left <= screen.left && rect.top <= screen.top && rect.right >= screen.right && rect.bottom >= screen.bottom)
++                return FALSE;
++            if (!(NtUserGetAsyncKeyState(alt) & 0x8000)) return FALSE; /* mapped to something else than Alt */
++        }
++        if (!thread_data->shortcut_alt)
++        {
++            /* Alt pressed and released alone opens the menu, so press an unassigned key in between. */
++            macdrv_send_keyboard_input(hwnd, 0xe8, 0, 0, time);
++            macdrv_send_keyboard_input(hwnd, 0xe8, 0, KEYEVENTF_KEYUP, time);
++            macdrv_send_keyboard_input(hwnd, alt, 0x38, KEYEVENTF_KEYUP | (alt == VK_RMENU ? KEYEVENTF_EXTENDEDKEY : 0), time);
++            thread_data->shortcut_alt = alt;
++        }
++        if (!thread_data->shortcut_keys)
++            macdrv_send_keyboard_input(hwnd, VK_LCONTROL, 0x1d, 0, time);
++        thread_data->shortcut_keys |= bit;
++        return FALSE;
++    }
++
++    if (thread_data->shortcut_alt)
++    {
++        /* Command is still held, and is Alt again for any other key. */
++        if (!(event->key.modifiers & cmd)) thread_data->shortcut_alt = 0;
++        else if (vkey != VK_LSHIFT && vkey != VK_RSHIFT)
++        {
++            WORD alt = thread_data->shortcut_alt;
++            macdrv_send_keyboard_input(hwnd, alt, 0x38, alt == VK_RMENU ? KEYEVENTF_EXTENDEDKEY : 0, time);
++            thread_data->shortcut_alt = 0;
++        }
++        if (thread_data->shortcut_keys && !thread_data->shortcut_alt)
++        {
++            macdrv_send_keyboard_input(hwnd, VK_LCONTROL, 0x1d, KEYEVENTF_KEYUP, time);
++            thread_data->shortcut_keys = 0;
++        }
++    }
++    return FALSE;
++}
++
++
++/***********************************************************************
+  *              macdrv_key_event
+  *
+  * Handler for KEY_PRESS and KEY_RELEASE events.
+@@ -1010,6 +1098,7 @@
+                 event->key.keycode, vkey, scan);
+ 
+     if (!vkey) return;
++    if (handle_command_shortcut(hwnd, event, vkey)) return;
+ 
+     flags = 0;
+     if (event->type == KEY_RELEASE) flags |= KEYEVENTF_KEYUP;
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -154,6 +154,8 @@
+     bool                        ime_open;
+     WORD                        keyc2vkey[128];
+     WORD                        keyc2scan[128];
++    unsigned int                shortcut_keys;  /* shortcut letters held down with Command acting as Ctrl */
++    WORD                        shortcut_alt;   /* Alt key that was released for a shortcut */
+ };
+ 
+ extern struct macdrv_thread_data *macdrv_init_thread_data(void);
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -108,6 +108,7 @@
+ extern bool left_option_is_alt;
+ extern bool right_option_is_alt;
+ extern bool left_command_is_ctrl;
++extern bool command_shortcuts;
+ extern bool right_command_is_ctrl;
+ extern bool allow_immovable_windows;
+ extern bool use_confinement_cursor_clipping;
+--- a/dlls/winemac.drv/macdrv_main.c
++++ b/dlls/winemac.drv/macdrv_main.c
+@@ -44,6 +44,7 @@
+ bool left_option_is_alt = false;
+ bool right_option_is_alt = false;
+ bool left_command_is_ctrl = false;
++bool command_shortcuts = true;
+ bool right_command_is_ctrl = false;
+ bool allow_software_rendering = false;
+ bool allow_immovable_windows = true;
+@@ -326,6 +327,9 @@
+         left_command_is_ctrl = IS_OPTION_TRUE(buffer[0]);
+     if (!get_config_key(hkey, appkey, "RightCommandIsCtrl", buffer, sizeof(buffer)))
+         right_command_is_ctrl = IS_OPTION_TRUE(buffer[0]);
++
++    if (!get_config_key(hkey, appkey, "CommandShortcuts", buffer, sizeof(buffer)))
++        command_shortcuts = IS_OPTION_TRUE(buffer[0]);
+ 
+     if (left_command_is_ctrl && right_command_is_ctrl && !left_option_is_alt && !right_option_is_alt)
+         WARN("Both Command keys have been mapped to Control. There is no way to "

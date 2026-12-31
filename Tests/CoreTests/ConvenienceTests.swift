@@ -99,3 +99,26 @@ private func zip(_ names: [Data]) -> Data {
     #expect(files.find("성적", limit: 10).map { $0.name.precomposedStringWithCanonicalMapping } == ["성적.txt", "내 성적표.xlsx"])
     #expect(BottleProgram.builtIn.filter { $0.matches("notepad") }.map(\.name) == ["메모장"])
 }
+
+@Test func startSearchAlwaysOffersTheWeb() {
+    #expect(WebAddress.search(for: "setup.exe")?.host() == "www.google.com")
+    #expect(WebAddress.search(for: "한글 & x")?.query()?.contains("%26") == true)
+    #expect(WebAddress.url(for: "example.com")?.host() == "example.com")
+}
+
+@Test func previewPanelsAreSmallerThanTheSwitcher() {
+    let area = CGSize(width: 1400, height: 500), big = SwitcherLayout(aspects: [1.5, 1.5], in: area)
+    let small = SwitcherLayout(aspects: [1.5, 1.5], in: area, height: 120, padding: 12)
+    #expect(small.size.height < big.size.height)
+    #expect(small.sizes.allSatisfy { $0.height == 120 })
+    // 창이 많으면 줄을 나누고, 그래도 넘치면 줄인다.
+    let many = SwitcherLayout(aspects: Array(repeating: 1.6, count: 30), in: area, height: 120, padding: 12)
+    #expect(many.size.height <= area.height && many.size.width <= area.width)
+}
+
+@Test func documentsAreToldFromPrograms() {
+    func start(_ name: String) -> Bool { BottleProgram(name: name, kind: .installed, command: "start.exe", arguments: []).isDocument }
+    #expect(start("clip.mkv") && start("책.v2.hwp"))
+    #expect(!start("setup.exe") && !start("SETUP.MSI") && !start("이름만") && !start("."))
+    #expect(!BottleProgram(name: "a.mkv", kind: .installed, command: "a.exe", arguments: []).isDocument)
+}

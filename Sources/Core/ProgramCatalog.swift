@@ -16,6 +16,11 @@ public struct BottleProgram: Equatable, Sendable, Identifiable {
     /// 바로가기가 가리키는 실행 파일
     public var target: String?
     public var id: String { ([command] + arguments).joined(separator: "\u{1}") }
+    /// 프로그램이 아니라, 윈도우가 여는 프로그램을 골라야 하는 파일인지
+    public var isDocument: Bool {
+        guard command == "start.exe", let type = name.split(separator: ".", omittingEmptySubsequences: false).dropFirst().last?.lowercased(), !type.isEmpty else { return false }
+        return !["exe", "com", "bat", "cmd", "msi", "lnk", "url"].contains(type)
+    }
 
     public init(name: String, kind: Kind, command: String, arguments: [String], iconPath: String? = nil, iconIndex: Int = 0) {
         self.name = name

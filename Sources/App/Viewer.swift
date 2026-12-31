@@ -27,6 +27,9 @@ final class ViewerModel {
     private(set) var file: URL
     private(set) var content: Content
     private(set) var player: AVPlayer?
+    /// 망가졌거나 맥이 모르는 방식으로 만든 파일
+    private(set) var isBroken = false
+    private(set) var document: PDFDocument?
     private let files: BottleFiles
     var title: String { file.lastPathComponent }
 
@@ -43,12 +46,21 @@ final class ViewerModel {
               !all.isEmpty else { return }
         let now = all.firstIndex { $0.name == file.lastPathComponent } ?? (by > 0 ? -1 : 0)
         file = all[(now + by + all.count) % all.count].url
+        prepare()
     }
 
     private func prepare() {
-        guard case .media = content else { return }
-        player = AVPlayer(url: file)
-        player?.play()
+        switch content {
+        case .picture: isBroken = NSImage(contentsOf: file) == nil
+        case .document:
+            document = PDFDocument(url: file)
+            isBroken = document == nil
+        case .media:
+            let asset = AVURLAsset(url: file)
+            player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+            player?.play()
+            Task { if (try? await asset.load(.isPlayable)) != true { isBroken = true } }
+        }
     }
 
     func stop() {
@@ -68,7 +80,7 @@ struct ViewerView: View {
             switch model.content {
             case .picture:
                 VStack(spacing: 0) {
-                    Picture(file: model.file).id(model.file)
+                    if model.isBroken { broken(theme) } else { Picture(file: model.file).id(model.file) }
                     HStack(spacing: 6) {
                         ToolButton("chevron.left", "이전 그림") { model.step(-1) }
                         ToolButton("chevron.right", "다음 그림") { model.step(1) }
@@ -93,11 +105,20 @@ struct ViewerView: View {
                     }
                     return .handled
                 }
-            case .document: Document(file: model.file)
+            case _ where model.isBroken: broken(theme)
+            case .document: Document(document: model.document)
             case .media: Player(player: model.player)
             }
         }
         .background(theme.layer)
+    }
+
+    private func broken(_ theme: Theme) -> some View {
+        VStack(spacing: 14) {
+            Text("이 파일을 열 수 없습니다. 망가졌거나 맥이 모르는 형식입니다.").font(.system(size: 13)).foregroundStyle(theme.secondary)
+            Button("윈도우 프로그램으로 열기") { mode.openInWindows(model.file) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func remove() {
@@ -140,11 +161,11 @@ private struct Picture: NSViewRepresentable {
 }
 
 private struct Document: NSViewRepresentable {
-    let file: URL
+    let document: PDFDocument?
     func makeNSView(context: Context) -> PDFView {
         let view = PDFView()
         view.autoScales = true
-        view.document = PDFDocument(url: file)
+        view.document = document
         return view
     }
     func updateNSView(_ view: PDFView, context: Context) {}

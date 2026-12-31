@@ -147,8 +147,19 @@ enum SelfTest {
         case "peek": // peek <단추의 x> <제목> | peek off
             if words[1] == "off" { mode.closePeek() } else { mode.hover(mode.taskWindows.filter { $0.title.contains(words[2]) }, x: Double(words[1])!, inside: true) }
         case "peeks": print("peek", mode.peek?.items.map { "\($0.title) \(mode.previews[$0.id] != nil)" } ?? [], mode.peekPanel?.frame ?? .zero)
+        case "previewalpha": // 투명한 시험 창은 그림도 투명하게 찍힌다. 가장 진한 점의 불투명도(0~255)
+            for (id, image) in mode.previews {
+                guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { continue }
+                var bytes = [UInt8](repeating: 0, count: cg.width * cg.height * 4)
+                CGContext(data: &bytes, width: cg.width, height: cg.height, bitsPerComponent: 8, bytesPerRow: cg.width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?
+                    .draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+                print("alpha", id, cg.width, cg.height, stride(from: 3, to: bytes.count, by: 4).map { bytes[$0] }.max() ?? 0)
+            }
+        case "paintpreviews": // 카드가 그림을 제대로 그리는지 볼 때
+            for id in mode.previews.keys { mode.previews[id] = NSImage(size: NSSize(width: 400, height: 300), flipped: false) { NSColor.systemOrange.setFill(); $0.fill(); NSColor.white.setFill(); $0.insetBy(dx: 60, dy: 60).fill(); return true } }
         case "hint": mode.hint(Snap(rawValue: words[1]))
         case "step": if case .viewer(let m)? = mode.shellWindows.last?.kind { m.step(Int(words[1])!); print("viewer", m.title) }
+        case "seen": for w in mode.shellWindows { if case .viewer(let m) = w.kind { print("seen", m.title, "broken", m.isBroken, "pages", m.document?.pageCount ?? 0, "time", m.player?.currentTime().seconds ?? -1) } }
         case "works": print("works", mode.works.map(\.name), "toast", mode.toast ?? "-", "busy", mode.isBusy)
         case "paste": if let folder = mode.files?.folder(at: words[1]) { mode.paste(into: folder) }
         case "startmenu": mode.toggle(.start)

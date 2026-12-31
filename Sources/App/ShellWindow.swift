@@ -7,13 +7,13 @@ import SwiftUI
 @MainActor @Observable
 final class ShellWindow: NSPanel {
     enum Kind {
-        case explorer(ExplorerModel), browser(BrowserModel), tasks(TaskManagerModel), viewer(ViewerModel), settings, run
+        case explorer(ExplorerModel), browser(BrowserModel), tasks(TaskManagerModel), viewer(ViewerModel), settings, run, password(PasswordRequest)
 
         var name: String {
-            switch self { case .explorer: "explorer"; case .browser: "browser"; case .tasks: "tasks"; case .viewer: "viewer"; case .settings: "settings"; case .run: "run" }
+            switch self { case .explorer: "explorer"; case .browser: "browser"; case .tasks: "tasks"; case .viewer: "viewer"; case .settings: "settings"; case .run: "run"; case .password: "password" }
         }
         @MainActor var title: String {
-            switch self { case .explorer(let model): model.title; case .browser(let model): model.title; case .tasks: "작업 관리자"; case .viewer(let model): model.title; case .settings: "설정"; case .run: "실행" }
+            switch self { case .explorer(let model): model.title; case .browser(let model): model.title; case .tasks: "작업 관리자"; case .viewer(let model): model.title; case .settings: "설정"; case .run: "실행"; case .password: "암호 입력" }
         }
         var size: NSSize {
             switch self {
@@ -23,10 +23,11 @@ final class ShellWindow: NSPanel {
             case .viewer: NSSize(width: 980, height: 680)
             case .settings: NSSize(width: 900, height: 600)
             case .run: NSSize(width: 420, height: 190)
+            case .password: NSSize(width: 420, height: 210)
             }
         }
         var icon: BottleProgram.Kind {
-            switch self { case .explorer: .files; case .browser: .browser; case .tasks: .tasks; case .viewer: .viewer; case .settings: .settings; case .run: .terminal }
+            switch self { case .explorer: .files; case .browser: .browser; case .tasks: .tasks; case .viewer: .viewer; case .settings: .settings; case .run: .terminal; case .password: .files }
         }
     }
 
@@ -172,7 +173,7 @@ final class ShellWindow: NSPanel {
 }
 
 private func resizable(_ kind: ShellWindow.Kind) -> Bool {
-    if case .run = kind { false } else { true }
+    switch kind { case .run, .password: false; default: true }
 }
 
 private struct ShellWindowView: View {
@@ -202,6 +203,7 @@ private struct ShellWindowView: View {
                 case .viewer(let model): ViewerView(model: model)
                 case .settings: SettingsView()
                 case .run: RunView(window: window)
+                case .password(let request): PasswordView(window: window, request: request)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -246,6 +248,45 @@ struct RunView: View {
         if ["taskmgr", "taskmgr.exe"].contains(value.lowercased()) { return mode.openTasks() }
         let typed = BottleProgram.command(typed: value) { mode.files?.exists($0) == true }
         mode.run(BottleProgram(name: typed.program, kind: .terminal, command: "start.exe", arguments: [typed.program] + typed.arguments))
+    }
+}
+
+/// 암호가 걸린 압축 파일
+struct PasswordRequest {
+    let file: URL
+    /// 넣은 암호가 틀려서 다시 묻는 것인지
+    let again: Bool
+    let answer: @MainActor (String) -> Void
+}
+
+struct PasswordView: View {
+    let window: ShellWindow
+    let request: PasswordRequest
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("'\(request.file.lastPathComponent)'에 암호가 걸려 있습니다.").font(.system(size: 12)).lineLimit(2)
+            HStack {
+                Text("암호:").font(.system(size: 12))
+                SecureField("", text: $text).textFieldStyle(.roundedBorder).focused($focused).onSubmit(answer)
+            }
+            HStack {
+                if request.again { Text("암호가 맞지 않습니다.").font(.system(size: 12)).foregroundStyle(.red) }
+                Spacer()
+                Button("확인", action: answer).disabled(text.isEmpty)
+                Button("취소") { window.close() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(20)
+        .onAppear { focused = true }
+    }
+
+    private func answer() {
+        guard !text.isEmpty else { return }
+        window.close()
+        request.answer(text)
     }
 }
 
@@ -375,6 +416,7 @@ struct SettingsView: View {
     static let keys = [
         ("Control+Option+M", "맥과 윈도우 오가기"), ("Command+Shift+Esc", "작업 관리자 (게임이 멈춰도 열림, Delete로 끝내기)"), ("Control+Esc", "시작 메뉴"), ("Command+Tab, Option+Tab", "창 전환 (Delete로 창 닫기)"),
         ("Control+Option+D", "바탕화면 보기"), ("Control+Option+E", "파일 탐색기"), ("Control+Option+R", "실행"),
+        ("Command+C, V, X, A, Z", "윈도우 프로그램에서도 복사, 붙여넣기, 잘라내기, 모두 선택, 되돌리기"),
         ("Control+Option+L", "잠금화면"), ("Control+Option+방향키", "창을 절반에 놓기, 최대화, 최소화"),
     ]
 }

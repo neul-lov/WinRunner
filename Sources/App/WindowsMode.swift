@@ -47,7 +47,7 @@ final class WindowsMode {
     @ObservationIgnored private var knownTray: [TrayIcon] = []
     private(set) var switcher: (items: [TaskWindow], index: Int, layout: SwitcherLayout)?
     /// 창 전환 화면에 나오는 창 그림. 다음에 열 때 새 그림이 올 때까지 보여 주려고 남겨 둔다.
-    private(set) var previews: [TaskWindow.ID: NSImage] = [:]
+    var previews: [TaskWindow.ID: NSImage] = [:]
     /// 바탕화면과 탐색기가 다시 읽어야 할 때 올라간다.
     private(set) var filesVersion = 0
     var clipboard: (urls: [URL], moving: Bool)?
@@ -296,7 +296,7 @@ final class WindowsMode {
             case .explorer(let model): value = model.folder.path
             case .browser(let model): value = WebAddress.site(of: model.address)
             case .settings: value = ""
-            case .run, .tasks, .viewer: return nil
+            case .run, .tasks, .viewer, .password: return nil
             }
             return SavedWindow(kind: window.kind.name, value: value, frame: window.normalFrame, isMinimized: window.isMinimizedInMode, isMaximized: window.isMaximizedInMode)
         }
@@ -326,7 +326,7 @@ final class WindowsMode {
     }
     private var orderKey: String { "shell.order." + (runner?.bottle.id ?? "") }
     /// 다시 열 창. 실행 창과 작업 관리자, 보던 그림은 다시 열지 않는다.
-    private var savedKinds: [ShellWindow] { shellWindows.filter { switch $0.kind { case .run, .tasks, .viewer: false; default: true } } }
+    private var savedKinds: [ShellWindow] { shellWindows.filter { switch $0.kind { case .run, .tasks, .viewer, .password: false; default: true } } }
 
     private func restoreOrder() {
         guard let data = UserDefaults.standard.data(forKey: orderKey), let saved = try? JSONDecoder().decode(SavedOrder.self, from: data) else { return }
@@ -491,6 +491,7 @@ final class WindowsMode {
                         let reason = FailureReason.find(in: log)
                         Task { @MainActor in
                             guard self.session == current else { return }
+                            if code == 1, program.isDocument { return self.show("\(program.name): 이 형식을 여는 프로그램이 없습니다. 알맞은 윈도우 프로그램을 설치하면 열립니다.", seconds: 8) }
                             self.show("\(program.name)이(가) 오류로 끝났습니다(코드 \(code))." + (reason.map { "\n" + $0 } ?? ""),
                                       seconds: reason == nil ? 8 : 12)
                         }
@@ -548,7 +549,7 @@ final class WindowsMode {
     func openShell(_ kind: ShellWindow.Kind) {
         closeFlyout()
         switch kind {
-        case .explorer, .browser, .viewer: break // 여러 개를 열 수 있다.
+        case .explorer, .browser, .viewer, .password: break // 여러 개를 열 수 있다.
         default: if let open = shellWindows.first(where: { $0.kind.name == kind.name }) { return bring(.shell(open)) }
         }
         guard let area = desktop.map({ workArea(in: $0.frame) }) else { return }

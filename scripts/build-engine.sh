@@ -107,6 +107,8 @@ done
 for fix in winemac-opengl-start-hang vkd3d-shader-hlsl winevulkan-full-screen-exclusive; do
   patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
 done
+# 맥에서 쓰던 대로 Command+C, V, X, A, Z를 윈도우 프로그램에서도 쓴다.
+patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-command-shortcuts.patch"
 # 작업 여러 개가 서로를 기다리는 프로그램이 멈추지 않게 하고(스레드 풀), 1ms 타이머를 많이 쓸 때 wineserver의 CPU를 줄인다.
 for fix in ntdll-thread-pool wineserver-timers; do
   patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"

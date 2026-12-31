@@ -368,23 +368,10 @@ extension WindowsMode {
                 if isOn, !isLocked { openExplorer(folder) }
             case .failure(Archive.Problem.needsPassword) where isOn && !isLocked:
                 hideWork()
-                if let password = askPassword(for: file, again: password != nil) { unpack(file, password: password) }
+                openShell(.password(PasswordRequest(file: file, again: password != nil) { [weak self] in self?.unpack(file, password: $0) }))
             case .failure(let error): show(error.localizedDescription, seconds: 8)
             }
         }
-    }
-
-    private func askPassword(for file: URL, again: Bool) -> String? {
-        let alert = NSAlert(), field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
-        alert.messageText = "'\(file.lastPathComponent)'의 암호를 입력하세요."
-        alert.informativeText = again ? "암호가 맞지 않습니다." : "암호가 걸린 압축 파일입니다."
-        alert.addButton(withTitle: "확인")
-        alert.addButton(withTitle: "취소")
-        alert.accessoryView = field
-        alert.window.level = .modeFlyout
-        alert.window.initialFirstResponder = field
-        NSApp.activate()
-        return alert.runModal() == .alertFirstButtonReturn && !field.stringValue.isEmpty ? field.stringValue : nil
     }
 
     func rename(_ url: URL, to name: String) {
