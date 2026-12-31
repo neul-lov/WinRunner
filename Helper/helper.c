@@ -147,6 +147,7 @@ static void put_path(HANDLE window) {
 static BOOL each(HANDLE window, LPARAM unused) {
     static WCHAR title[512];
     RECT r;
+    if (!IsWindowVisible(window)) return 1; // 대부분이 보이지 않는 창이다. 나머지는 물어볼 때마다 wineserver가 일한다.
     int style = GetWindowLongW(window, -16 /* GWL_STYLE */);
     int caption = (style & 0xC00000) == 0xC00000 /* WS_CAPTION */;
     int extra = GetWindowLongW(window, -20 /* GWL_EXSTYLE */);
@@ -154,7 +155,7 @@ static BOOL each(HANDLE window, LPARAM unused) {
     // 설치 프로그램은 보이지 않거나 크기가 없는 창에 딸린 창을 쓰는 일이 많다. 사용자에게는 그것이 본 창이다.
     if (owner && (!IsWindowVisible(owner) || !GetWindowRect(owner, &r) || r.right <= r.left || r.bottom <= r.top)) owner = 0;
     // 보이고, 도구 창이 아니고, 제목이 있는 창만. 딸린 창은 제목 줄이 있는 것(대화 상자)만
-    if (!IsWindowVisible(window) || (owner && !caption)) return 1;
+    if (owner && !caption) return 1;
     if (extra & 0x80 /* WS_EX_TOOLWINDOW */) return 1;
     int title_length = InternalGetWindowText(window, title, 512);
     if ((!title_length && !owner) || !GetWindowRect(window, &r)) return 1;
@@ -509,7 +510,7 @@ static DWORD probe(void *unused) {
     for (;;) {
         if (!watching) {
             for (int i = 0; i < PROBE_MAX; i++) probes[i].window = 0, probes[i].waiting = 0;
-            Sleep(200);
+            Sleep(500);
             continue;
         }
         for (int i = 0; i < PROBE_MAX; i++) probes[i].seen = 0;

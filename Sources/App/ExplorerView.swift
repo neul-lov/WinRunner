@@ -186,7 +186,7 @@ struct ExplorerView: View {
             return .handled
         }
         guard press.phase == .down else { return .ignored }
-        switch press.key {
+        switch command ? KeyPress.latin(press.key) : press.key {
         case .return where model.selection.count == 1: model.items.first { model.selection.contains($0.id) }.map(model.open)
         case _ where press.isDelete && !command: model.goUp()
         case .deleteForward: mode.trash(model.selected)
