@@ -1,0 +1,94 @@
+--- a/server/fd.c
++++ b/server/fd.c
+@@ -635,7 +635,23 @@
+         kevent( kqueue_fd, ev, 2, NULL, 0, NULL );
+     }
+ }
++
++#ifdef __APPLE__
++static timeout_t armed_timer;  /* when the current timer fires, 0 if there is none */
++
++/* The system ends the timeout of kevent() late by a quarter of its duration, up to 2 ms. A critical timer isn't
++ * delayed. It is only set again when an earlier one is needed; one that fires for a cancelled timeout is harmless. */
++static int set_wait_timer( struct kevent *ev, const struct timespec *ts )
++{
++    timeout_t wait = ts->tv_sec * TICKS_PER_SEC + ts->tv_nsec / 100, when = monotonic_time + wait;
+ 
++    if (armed_timer > monotonic_time && armed_timer <= when + 200) return 0;
++    armed_timer = when;
++    EV_SET( ev, 1, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_NSECONDS | NOTE_CRITICAL, wait * 100, NULL );
++    return 1;
++}
++#endif
++
+ static inline void main_loop_epoll(void)
+ {
+     int i, ret, timeout;
+@@ -651,10 +667,30 @@
+         if (!active_users) break;  /* last user removed by a timeout */
+         if (kqueue_fd == -1) break;  /* an error occurred with kqueue */
+ 
++#ifdef __APPLE__
++        if (timeout > 0 && timeout < 100)
++        {
++            struct kevent timer;
++
++            ret = set_wait_timer( &timer, &ts );
++            ret = kevent( kqueue_fd, &timer, ret, events, ARRAY_SIZE( events ), NULL );
++        }
++        else
++#endif
+         ret = kevent( kqueue_fd, NULL, 0, events, ARRAY_SIZE( events ), timeout == -1 ? NULL : &ts );
+ 
+         set_current_time();
+ 
++#ifdef __APPLE__
++        /* the timer isn't a file, the timeouts are handled at the start of the loop */
++        for (i = 0; i < ret; i++)
++        {
++            if (events[i].filter != EVFILT_TIMER) continue;
++            armed_timer = 0;
++            events[i--] = events[--ret];
++        }
++#endif
++
+         /* put the events into the pollfd array first, like poll does */
+         for (i = 0; i < ret; i++)
+         {
+@@ -896,6 +932,18 @@
+         {
+             struct timeout_user *timeout = LIST_ENTRY( ptr, struct timeout_user, entry );
+             timeout_t diff = -timeout->when - monotonic_time;
++#ifdef __APPLE__
++            /* Timeouts that end within 50 us are handled in one go. Threads that wait again and again, such as with a
++             * 1 ms timer each, then stay together and need far fewer wakeups. A single one isn't delayed. */
++            timeout_t last = timeout->when - 500;
++
++            while ((ptr = list_next( &rel_timeout_list, ptr )))
++            {
++                timeout = LIST_ENTRY( ptr, struct timeout_user, entry );
++                if (timeout->when < last) break;
++                diff = -timeout->when - monotonic_time;
++            }
++#endif
+             if (diff < 0) diff = 0;
+             if (ret == -1 || diff < ret) ret = diff;
+         }
+@@ -906,15 +954,8 @@
+ 
+     if (ts)
+     {
+-        timeout_t wait = ret;
+-
+-#ifdef __APPLE__
+-        /* the system ends a wait late by a quarter of its duration, up to 2 ms, so ask for less;
+-         * when it ends too early the main loop simply waits again */
+-        if (wait >= 500 && wait < TICKS_PER_SEC / 10) wait -= min( wait / 5, 20000 );
+-#endif
+-        ts->tv_sec = wait / TICKS_PER_SEC;
+-        ts->tv_nsec = (wait % TICKS_PER_SEC) * 100;
++        ts->tv_sec = ret / TICKS_PER_SEC;
++        ts->tv_nsec = (ret % TICKS_PER_SEC) * 100;
+     }
+ 
+     /* convert to milliseconds, ceil to avoid spinning with 0 timeout */

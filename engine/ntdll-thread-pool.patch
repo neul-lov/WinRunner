@@ -1,0 +1,122 @@
+--- a/dlls/ntdll/threadpool.c
++++ b/dlls/ntdll/threadpool.c
+@@ -113,6 +113,7 @@
+     int                     min_workers;
+     int                     num_workers;
+     int                     num_busy_workers;
++    unsigned int            num_started_items; /* to notice when the pool is stuck */
+     HANDLE                  compl_port;
+     TP_POOL_STACK_INFORMATION stack_info;
+ };
+@@ -1205,14 +1206,14 @@
+  *
+  * Create and account a new worker thread for the desired pool.
+  */
+-static NTSTATUS tp_new_worker_thread( struct threadpool *pool )
++static NTSTATUS tp_new_worker_thread( struct threadpool *pool, PRTL_THREAD_START_ROUTINE proc )
+ {
+     HANDLE thread;
+     NTSTATUS status;
+ 
+     status = RtlCreateUserThread( GetCurrentProcess(), NULL, FALSE, 0,
+                                   pool->stack_info.StackReserve, pool->stack_info.StackCommit,
+-                                  threadpool_worker_proc, pool, &thread, NULL );
++                                  proc, pool, &thread, NULL );
+     if (status == STATUS_SUCCESS)
+     {
+         InterlockedIncrement( &pool->refcount );
+@@ -1780,6 +1781,7 @@
+     pool->min_workers             = 0;
+     pool->num_workers             = 0;
+     pool->num_busy_workers        = 0;
++    pool->num_started_items       = 0;
+     pool->stack_info.StackReserve = nt->OptionalHeader.SizeOfStackReserve;
+     pool->stack_info.StackCommit  = nt->OptionalHeader.SizeOfStackCommit;
+ 
+@@ -1885,7 +1887,7 @@
+ 
+     /* Make sure that the threadpool has at least one thread. */
+     if (!pool->num_workers)
+-        status = tp_new_worker_thread( pool );
++        status = tp_new_worker_thread( pool, threadpool_worker_proc );
+ 
+     /* Keep a reference, and increment objcount to ensure that the
+      * last thread doesn't terminate. */
+@@ -2087,7 +2089,7 @@
+     /* Start new worker threads if required. */
+     if (pool->num_busy_workers >= pool->num_workers &&
+         pool->num_workers < pool->max_workers)
+-        status = tp_new_worker_thread( pool );
++        status = tp_new_worker_thread( pool, threadpool_worker_proc );
+ 
+     /* Queue work item and increment refcount. */
+     InterlockedIncrement( &object->refcount );
+@@ -2429,7 +2431,41 @@
+         object->num_associated_callbacks--;
+         if (object_is_finished( object, FALSE ))
+             RtlWakeAllConditionVariable( &object->finished_event );
++    }
++}
++
++/***********************************************************************
++ *           threadpool_reserve_proc    (internal)
++ *
++ * A worker thread beyond the number of processors. It only starts to work when
++ * no other thread has taken an item for a while, because they all wait.
++ */
++static void CALLBACK threadpool_reserve_proc( void *param )
++{
++    struct threadpool *pool = param;
++    LARGE_INTEGER timeout;
++    unsigned int started;
++
++    timeout.QuadPart = -10 * 10000;
++    RtlEnterCriticalSection( &pool->cs );
++    while (!pool->shutdown && threadpool_get_next_item( pool ))
++    {
++        started = pool->num_started_items;
++        if (RtlSleepConditionVariableCS( &pool->update_event, &pool->cs, &timeout ) == STATUS_TIMEOUT &&
++            started == pool->num_started_items)
++            break;
+     }
++    RtlLeaveCriticalSection( &pool->cs );
++    threadpool_worker_proc( pool );
++}
++
++/* Called with the pool locked after taking an item. An object that was submitted several times is in the queue only
++ * once, so that it didn't get enough threads then. Its callbacks may run at the same time and wait for each other. */
++static void tp_start_more_workers( struct threadpool *pool )
++{
++    if (pool->shutdown || pool->num_busy_workers <= pool->num_workers || pool->num_workers >= pool->max_workers) return;
++    tp_new_worker_thread( pool, pool->num_workers < NtCurrentTeb()->Peb->NumberOfProcessors ? threadpool_worker_proc
++                                                                                          : threadpool_reserve_proc );
+ }
+ 
+ /***********************************************************************
+@@ -2458,6 +2494,8 @@
+             if (object->num_pending_callbacks > 1)
+                 tp_object_prio_queue( object );
+ 
++            pool->num_started_items++;
++            tp_start_more_workers( pool );
+             tp_object_execute( object, FALSE );
+ 
+             assert(pool->num_busy_workers);
+@@ -2739,7 +2777,7 @@
+     {
+         if (pool->num_workers < pool->max_workers)
+         {
+-            status = tp_new_worker_thread( pool );
++            status = tp_new_worker_thread( pool, threadpool_worker_proc );
+         }
+         else
+         {
+@@ -3055,7 +3093,7 @@
+ 
+     while (this->num_workers < minimum)
+     {
+-        status = tp_new_worker_thread( this );
++        status = tp_new_worker_thread( this, threadpool_worker_proc );
+         if (status != STATUS_SUCCESS)
+             break;
+     }

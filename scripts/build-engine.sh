@@ -79,6 +79,10 @@ done
 for fix in winemac-opengl-start-hang vkd3d-shader-hlsl winevulkan-full-screen-exclusive; do
   patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
 done
+# 작업 여러 개가 서로를 기다리는 프로그램이 멈추지 않게 하고(스레드 풀), 1ms 타이머를 많이 쓸 때 wineserver의 CPU를 줄인다.
+for fix in ntdll-thread-pool wineserver-timers; do
+  patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
+done
 mkdir -p "$work/inotify/sys"
 cp "$downloads/libinotify-20240724.h" "$work/inotify/sys/inotify.h"
 ln -s "$base/Wine Devel.app/Contents/Resources/wine/lib/libinotify.0.dylib" "$work/inotify/libinotify.dylib"
