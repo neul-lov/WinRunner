@@ -1,0 +1,91 @@
+--- a/dlls/winegstreamer/video_decoder.c
++++ b/dlls/winegstreamer/video_decoder.c
+@@ -871,6 +871,8 @@
+     case MFT_MESSAGE_SET_D3D_MANAGER:
+         if (param && !device_manager_supports_nv12((IUnknown *)param))
+         {
++            /* Callers which asked for Direct3D expect 2D buffers. */
++            decoder->output_info.dwFlags |= MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES;
+             WARN("The device does not support NV12 textures, decoding to system memory.\n");
+             return MF_E_UNSUPPORTED_D3D_TYPE;
+         }
+@@ -878,6 +880,7 @@
+             return hr;
+ 
+         uninit_allocator(decoder);
++        decoder->output_info.dwFlags &= ~MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES;
+         if (param)
+             decoder->output_info.dwFlags |= MFT_OUTPUT_STREAM_PROVIDES_SAMPLES;
+         else
+@@ -946,6 +949,25 @@
+     }
+     *out = sample;
+     return S_OK;
++}
++
++static HRESULT create_2d_sample(const GUID *subtype, UINT64 frame_size, IMFSample **out)
++{
++    IMFMediaBuffer *buffer;
++    IMFSample *sample;
++    HRESULT hr;
++
++    if (FAILED(hr = MFCreate2DMediaBuffer(frame_size >> 32, (UINT32)frame_size, subtype->Data1, FALSE, &buffer)))
++        return hr;
++    if (SUCCEEDED(hr = MFCreateSample(&sample)))
++    {
++        if (SUCCEEDED(hr = IMFSample_AddBuffer(sample, buffer)))
++            *out = sample;
++        else
++            IMFSample_Release(sample);
++    }
++    IMFMediaBuffer_Release(buffer);
++    return hr;
+ }
+ 
+ static HRESULT handle_stream_type_change(struct video_decoder *decoder)
+@@ -980,7 +1002,7 @@
+     struct video_decoder *decoder = impl_from_IMFTransform(iface);
+     UINT32 sample_size;
+     LONGLONG duration, sample_duration;
+-    IMFSample *sample;
++    IMFSample *sample, *provided = NULL;
+     UINT64 frame_size, frame_rate;
+     bool preserve_timestamps;
+     GUID subtype;
+@@ -996,7 +1018,8 @@
+         return MF_E_TRANSFORM_TYPE_NOT_SET;
+ 
+     *status = samples->dwStatus = 0;
+-    if (!(sample = samples->pSample) && !(decoder->output_info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES))
++    if (!(sample = samples->pSample) && !(decoder->output_info.dwFlags
++            & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)))
+         return E_INVALIDARG;
+ 
+     if (FAILED(hr = IMFMediaType_GetGUID(decoder->output_type, &MF_MT_SUBTYPE, &subtype)))
+@@ -1026,6 +1049,12 @@
+             return hr;
+         }
+     }
++    else if (!sample)
++    {
++        if (FAILED(hr = create_2d_sample(&subtype, frame_size, &provided)))
++            return hr;
++        sample = provided;
++    }
+ 
+     if (SUCCEEDED(hr = wg_transform_read_mf(decoder->wg_transform, sample,
+             sample_size, &samples->dwStatus, &preserve_timestamps)))
+@@ -1069,6 +1098,13 @@
+             ERR("Failed to output sample, hr %#lx.\n", hr);
+         IMFSample_Release(sample);
+     }
++    else if (provided)
++    {
++        if (hr == S_OK)
++            samples->pSample = provided;
++        else
++            IMFSample_Release(provided);
++    }
+ 
+     return hr;
+ }

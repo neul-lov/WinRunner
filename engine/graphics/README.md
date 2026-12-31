@@ -4,9 +4,11 @@
 
 | 무엇 | 받을 소스 | 넣을 패치 (순서대로) |
 |---|---|---|
-| DXMT (DX10~12) | 3Shain/dxmt `feat/d3d12-11`, 커밋 4e7b2c7 | `dxmt-winrunner-2.patch`, `../dxmt-surface-dc.patch` |
+| DXMT (DX10~12) | 3Shain/dxmt `feat/d3d12-11`, 커밋 4e7b2c7 | `dxmt-winrunner-2.patch`, `../dxmt-surface-dc.patch`, `../dxmt-d3d12-video.patch` |
 | DXVK (DX8, DX9) | DXVK 3.2.1 | `dxvk-3.2.1-kosmickrisp-2.patch` |
 | KosmicKrisp (DXVK가 쓰는 Vulkan) | Mesa 26.3.3 | `mesa-26.3.3-present-wait.patch` |
+
+`dxmt-d3d12-video.patch`는 DX12에서 영상(NV12, P010, P016)이 검게 나오던 것과, 되지 않는 형식까지 된다고 답하던 것과, 빈 깊이 버퍼에서 끝나지 않던 반복을 고친다. Wine 쪽 짝은 `../winegstreamer-2d-samples.patch`이다.
 
 만드는 순서: `build-llvm.sh`, `build-dxmt.sh`, `build-dxvk3.sh`, `build-kk0.sh`, `build-kk.sh`, `pack2.sh`(모으기).
 스크립트는 작업하던 맥의 폴더(`~/develop/win-runner/gfx`)를 그대로 쓰므로 다른 곳에서는 경로를 고쳐야 한다.

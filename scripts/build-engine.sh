@@ -83,6 +83,10 @@ done
 for fix in ntdll-thread-pool wineserver-timers; do
   patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
 done
+# 언리얼 5 게임의 영상이 검게 나오지 않게 하고, 쓰는 메모리를 맥의 가상 주소 크기 대신 실제 크기로 답한다.
+for fix in winegstreamer-2d-samples ntdll-memory-usage; do
+  patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
+done
 mkdir -p "$work/inotify/sys"
 cp "$downloads/libinotify-20240724.h" "$work/inotify/sys/inotify.h"
 ln -s "$base/Wine Devel.app/Contents/Resources/wine/lib/libinotify.0.dylib" "$work/inotify/libinotify.dylib"

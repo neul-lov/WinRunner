@@ -1,0 +1,32 @@
+--- a/dlls/ntdll/unix/process.c
++++ b/dlls/ntdll/unix/process.c
+@@ -1004,6 +1004,16 @@
+         pvmi->PagefileUsage = info.virtual_size;
+         pvmi->WorkingSetSize = info.resident_size;
+         pvmi->PeakWorkingSetSize = info.resident_size_max;
++    }
++#endif
++#if defined(TASK_VM_INFO_REV1_COUNT)
++    {
++        /* reserved address space is not committed memory, use the memory which is charged to the process */
++        task_vm_info_data_t vm_info;
++        mach_msg_type_number_t count = TASK_VM_INFO_REV1_COUNT;
++
++        if (task_info( mach_task_self(), TASK_VM_INFO, (task_info_t)&vm_info, &count ) == KERN_SUCCESS)
++            pvmi->PagefileUsage = pvmi->PeakPagefileUsage = vm_info.phys_footprint;
+     }
+ #endif
+ }
+@@ -1194,7 +1204,11 @@
+                 else
+                 {
+                     memset(&pvmi, 0, sizeof(pvmi));
+-                    if (handle == GetCurrentProcess()) fill_vm_counters( &pvmi, -1 );
++                    if (handle == GetCurrentProcess())
++                    {
++                        fill_vm_counters( &pvmi, -1 );
++                        pvmi.PrivateUsage = pvmi.PagefileUsage;
++                    }
+                     else
+                     {
+                         SERVER_START_REQ(get_process_vm_counters)
