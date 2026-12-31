@@ -52,17 +52,38 @@ public enum Isolation {
                 .replacingOccurrences(of: "\"", with: "\\\"") + "\""
         }
         let home = URL(filePath: home).resolvingSymlinksInPath().path
-        // Wine이 글꼴, 키보드, 화면 설정을 읽는 데 필요한 곳
-        let library = ["Fonts", "Preferences", "Keyboard Layouts", "Input Methods", "Keyboard", "Caches"]
+        // 규칙은 링크를 모두 푼 경로와 견준다. Foundation은 /private/var를 /var로 바꾸므로 realpath를 쓴다. 보틀을 처음 만들 때는 폴더가 아직 없다.
+        func real(_ url: URL) -> String {
+            if let path = realpath(url.path, nil) { defer { free(path) }; return String(cString: path) }
+            return url.path == "/" ? "/" : real(url.deletingLastPathComponent()) + "/" + url.lastPathComponent
+        }
+        let bottle = real(prefix)
+        // Metal과 DXMT가 번역한 셰이더를 두는 곳. 막으면 게임을 켤 때마다 다시 번역해 끊긴다.
+        var folder = [CChar](repeating: 0, count: Int(PATH_MAX))
+        confstr(_CS_DARWIN_USER_CACHE_DIR, &folder, folder.count)
+        let cache = real(URL(filePath: String(decoding: folder.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)))
+        // Wine이 글꼴과 키보드를 읽는 데 필요한 곳. 맥 앱들의 설정과 캐시에는 주소나 최근 파일이 있어 열지 않는다.
+        let library = ["Fonts", "Keyboard Layouts", "Input Methods", "Keyboard"]
             .map { "(subpath \(quoted(home + "/Library/" + $0)))" }.joined(separator: " ")
+        // 쓰기는 모두 막고 보틀과 Wine의 임시 자리만 연다. 하나씩 막으면 Homebrew나 응용 프로그램처럼 사용자가 쓸 수 있는 폴더가 빠진다.
+        // 맥의 앱이나 백그라운드 작업을 대신 켜면 규칙 밖에서 돌므로 그것도 막는다.
         return """
         (version 1)
         (allow default)
         (deny mach-lookup (global-name "com.apple.DiskArbitration.diskarbitrationd"))
-        (deny file-read* file-write* (subpath "/Volumes") (subpath \(quoted(home))))
+        (deny lsopen)
+        (deny appleevent-send)
+        (deny job-creation)
+        (deny file-write*)
+        (deny file-read* (subpath "/Volumes") (subpath \(quoted(home))))
         (allow file-read-metadata (subpath \(quoted(home))))
-        (allow file-read* \(library) (subpath \(quoted(engine.resolvingSymlinksInPath().path))))
-        (allow file-read* file-write* (subpath \(quoted(prefix.resolvingSymlinksInPath().path))))
+        (allow file-read* \(library) (subpath \(quoted(real(engine)))))
+        (deny user-preference-read user-preference-write)
+        (allow user-preference-read (preference-domain "kCFPreferencesAnyApplication" "org.winehq.wine" "com.apple.HIToolbox" "com.apple.inputsources"
+            "com.apple.symbolichotkeys" "com.apple.universalaccess" "com.apple.GameController"))
+        (allow file-write* (subpath "/dev") (subpath "/private/tmp/.wine-\(getuid())") (subpath \(quoted(cache + "/org.winehq.wine")))
+            (subpath \(quoted(cache + "/dxmt"))))
+        (allow file-read* file-write* (subpath \(quoted(bottle))))
         """
     }
 }

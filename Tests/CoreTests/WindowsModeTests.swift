@@ -211,17 +211,32 @@ func 도우미가_창을_찾고_닫는다() async throws {
     defer { try? fm.removeItem(at: bottle.directory) }
     let folder = bottle.prefix.appending(path: "drive_c/winrunner")
     try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-    #expect(WebLinks.take(from: bottle).isEmpty)
-    let process = Process()
-    process.executableURL = URL(filePath: "/bin/sh")
-    // winebrowser가 명령을 나누는 방법을 그대로 따른 모양
-    process.arguments = ["-c", #"printf '%s\n' "$0" >> "$WINEPREFIX/drive_c/winrunner/links""#, "https://example.com/a?b=1&c='$(id)'"]
-    process.environment = ["WINEPREFIX": bottle.prefix.path]
-    try process.run(); process.waitUntilExit()
-    let handle = try FileHandle(forWritingTo: folder.appending(path: "links"))
-    try handle.seekToEnd(); try handle.write(contentsOf: Data("file:///etc/passwd\nsteam://run/1\n".utf8)); try handle.close()
-    #expect(WebLinks.take(from: bottle).map(\.scheme) == ["https"])
-    #expect(WebLinks.take(from: bottle).isEmpty && !WebLinks.receiver.contains(","))
+    let pipe = folder.appending(path: "links"), secret = "https://example.com/a?b=1&c='$(id)'"
+    func send(_ text: String) throws {
+        let process = Process()
+        process.executableURL = URL(filePath: "/bin/sh")
+        // winebrowser가 명령을 나누는 방법을 그대로 따른 모양
+        let inner = WebLinks.receiver.dropFirst("/bin/sh -c \"".count).dropLast().replacingOccurrences(of: "\\\"", with: "\"")
+        process.arguments = ["-c", inner, text]
+        process.environment = ["WINEPREFIX": bottle.prefix.path]
+        try process.run(); process.waitUntilExit()
+    }
+    // 앱이 없으면 기다리지도, 파일을 만들지도 않는다.
+    try send(secret)
+    #expect(!fm.fileExists(atPath: pipe.path) && !WebLinks.receiver.contains(","))
+    // 예전 버전이 남긴 파일은 지우고 파이프로 바꾼다.
+    try Data(secret.utf8).write(to: pipe)
+    try Data(secret.utf8).write(to: pipe.appendingPathExtension("taken"))
+    let links = WebLinks(bottle: bottle)
+    #expect(try links.take().isEmpty && fm.contentsOfDirectory(atPath: folder.path) == ["links"])
+    #expect(try fm.attributesOfItem(atPath: pipe.path)[.type] as? FileAttributeType == .typeUnknown)
+    try send(secret); try send("file:///etc/passwd"); try send("steam://run/1")
+    #expect(links.take().map(\.scheme) == ["https"] && links.take().isEmpty)
+    // 프로그램이 파이프를 지우거나 파일로 바꿔도 다시 이어진다.
+    try fm.removeItem(at: pipe); try Data("x".utf8).write(to: pipe)
+    _ = links.take()
+    try send("https://example.com/2")
+    #expect(links.take().map(\.path) == ["/2"])
 }
 
 @Test func 받을_파일의_이름이_겹치거나_길어도_자리를_찾는다() throws {
@@ -247,4 +262,24 @@ func 도우미가_창을_찾고_닫는다() async throws {
         #expect(many.rows.flatMap(Array.init) == Array(0..<count))
         #expect(many.size.width <= area.width && many.size.height <= area.height)
     }
+}
+
+@Test func 다시_열_인터넷_창의_주소에는_사이트만_남긴다() {
+    #expect(WebAddress.site(of: "https://a:b@login.example.com/reset/TOKEN?code=1#access_token=2") == "https://login.example.com/")
+    #expect(WebAddress.site(of: "https://example.com:8443/x") == "https://example.com:8443/")
+    for text in ["", "about:blank", "data:text/html,x", "http://127.0.0.1:5000/?code=1"] { #expect(WebAddress.site(of: text) == "") }
+}
+
+@Test func 전체_화면_창이_둘이어도_순서에_같은_창이_두_번_나오지_않는다() {
+    func ids(_ numbers: [Int], _ known: [Int: String], _ games: [String], _ covering: [Int]) -> [String] {
+        WindowOrder.match(numbers, known: known, games: games, covering: covering).map { "\($0.id)\($0.number)" }
+    }
+    // 둘 다 짝을 알 때: 예전에는 앞 창에 A를 덮어써 A가 두 번 나왔다.
+    #expect(ids([20, 10, 5], [10: "A", 20: "B", 5: "s"], ["A", "B"], [20, 10]) == ["B20", "A10", "s5"])
+    // 뒤의 것만 알 때는 남은 게임을 앞에, 아무것도 모를 때는 첫 게임을 앞에 잇는다.
+    #expect(ids([20, 10], [10: "A"], ["A", "B"], [20, 10]) == ["B20", "A10"])
+    #expect(ids([20, 10], [:], ["A", "B"], [20, 10]) == ["A20"])
+    // 게임은 하나인데 화면을 채운 창이 둘일 때
+    #expect(ids([20, 10], [10: "A"], ["A"], [20, 10]) == ["A20"])
+    #expect(ids([10, 5], [10: "A", 5: "s"], [], []) == ["A10", "s5"])
 }

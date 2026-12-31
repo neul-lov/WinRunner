@@ -141,7 +141,7 @@ final class WindowsMode {
         buildPanels(on: screen)
         NSApp.activate()
         hiddenMainWindows.forEach { $0.orderOut(nil) }
-        let depth = Dictionary(uniqueKeysWithValues: stack.enumerated().map { ($1.id, $0) })
+        let depth = Dictionary(stack.enumerated().map { ($1.id, $0) }, uniquingKeysWith: min)
         shellWindows.filter { !$0.isMinimizedInMode }
             .sorted { depth[TaskWindow.shell($0).id] ?? .max > depth[TaskWindow.shell($1).id] ?? .max }.forEach { $0.orderFront(nil) }
         unpark()
@@ -267,7 +267,7 @@ final class WindowsMode {
             let value: String
             switch window.kind {
             case .explorer(let model): value = model.folder.path
-            case .browser(let model): value = model.address
+            case .browser(let model): value = WebAddress.site(of: model.address)
             case .settings: value = ""
             case .run: return nil
             }
@@ -304,11 +304,11 @@ final class WindowsMode {
     private func restoreOrder() {
         guard let data = UserDefaults.standard.data(forKey: orderKey), let saved = try? JSONDecoder().decode(SavedOrder.self, from: data) else { return }
         let shells = savedKinds
-        stack = saved.stack.compactMap { entry in
+        stack = WindowOrder.unique(saved.stack.compactMap { entry in
             if let id = entry.wine { return (.wine(id), entry.number) }
             guard let i = entry.shell, shells.indices.contains(i) else { return nil }
             return (TaskWindow.shell(shells[i]).id, shells[i].windowNumber)
-        }
+        })
         resume = stack.first?.id
         barOrder = saved.bar
     }
@@ -324,7 +324,8 @@ final class WindowsMode {
                 openExplorer(files.contains(folder) && FileManager.default.fileExists(atPath: folder.path) ? folder : nil)
             case "browser":
                 let model = BrowserModel(mode: self)
-                if !saved.value.isEmpty { model.open(saved.value) }
+                let site = WebAddress.site(of: saved.value) // 예전 버전이 적어 둔 주소에는 뒤쪽까지 들어 있다.
+                if !site.isEmpty, site != WebAddress.site(of: BrowserModel.home.absoluteString) { model.open(site) }
                 openShell(.browser(model))
             case "settings": openShell(.settings)
             default: continue
@@ -631,10 +632,14 @@ final class WindowsMode {
     }
 
     /// 윈도우 프로그램이 연 인터넷 주소를 인터넷 창으로 보여 준다.
+    /// 맥에 가 있는 동안 온 주소도 돌아왔을 때 열 수 있게 앱이 켜져 있는 내내 열어 둔다.
+    @ObservationIgnored private var webLinks: WebLinks?
+
     private func openLinks() {
         // 게임의 계정 연결은 로그인 페이지를 열고 기다린다. 전체 화면이라고 미루면 게임이 먼저 포기하므로 게임 위에 바로 띄운다.
         guard let runner, !isLocked else { return }
-        for url in WebLinks.take(from: runner.bottle) { openPage(url) }
+        if webLinks?.bottle.id != runner.bottle.id { webLinks = WebLinks(bottle: runner.bottle) }
+        webLinks?.take().forEach(openPage)
     }
 
     /// 인터넷 창이 파일을 받는 중인지. 앱을 다시 열면 받던 것이 끊긴다.
@@ -917,12 +922,10 @@ final class WindowsMode {
         for (id, number) in links { ids[number] = .wine(id) }
         for window in shellWindows where !window.isMinimizedInMode { ids[window.windowNumber] = TaskWindow.shell(window).id }
         // 전체 화면 게임이 떠 있는 동안에는 짝을 짓지 않으므로 화면을 채운 창끼리 잇는다.
-        let game = fullScreenWindows.first
-        if let game, let desktop {
-            let screen = flipped(desktop.frame)
-            if let number = list.first(where: { wine[$0.pid] != nil && $0.frame.contains(screen) })?.number { ids[number] = .wine(game) }
-        }
-        let seen = list.compactMap { window in ids[window.number].map { (id: $0, number: window.number) } }
+        let games = fullScreenWindows, screen = desktop.map { flipped($0.frame) } ?? .null
+        let covering = games.isEmpty ? [] : list.filter { wine[$0.pid] != nil && $0.frame.contains(screen) }.map(\.number)
+        let seen = WindowOrder.match(list.map(\.number), known: ids, games: games.map(TaskWindow.ID.wine), covering: covering)
+        let game = seen.first { entry in games.contains { .wine($0) == entry.id } }?.id
         let shown = Set(seen.map(\.id))
         let isMissing = stack.contains { entry in
             if shown.contains(entry.id) { return false }
@@ -940,7 +943,7 @@ final class WindowsMode {
         missingSince = nil
         stack = seen
         if let key = shellWindows.first(where: \.isKeyWindow) { resume = TaskWindow.shell(key).id }
-        else if let game { resume = .wine(game) }
+        else if let game { resume = game }
         else { resume = focused ?? lastFocused }
     }
 

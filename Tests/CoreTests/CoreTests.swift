@@ -372,3 +372,30 @@ private func addBottle(_ ws: Workspace, id: String = "bottle-1") throws -> Bottl
     #expect(MoreFonts.registry.contains(#""Marlett (TrueType)"="C:\\windows\\Fonts\\marlett.ttf""#))
     #expect(MoreFonts.registry.contains(#""Arial (TrueType)"="C:\\windows\\Fonts\\arial.ttf""#))
 }
+
+@Test func 격리하면_보틀_밖에는_쓰지_못하고_맥_앱의_설정과_캐시도_읽지_못한다() throws {
+    let fm = FileManager.default, id = UUID().uuidString, root = fm.temporaryDirectory.appending(path: "winrunner-test-\(id)")
+    let prefix = root.appending(path: "prefix") // 아직 없는 폴더로 규칙을 만들어도 맞아야 한다.
+    let profile = Isolation.sandboxProfile(prefix: prefix, engine: root.appending(path: "engine"))
+    try fm.createDirectory(at: prefix, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    func succeeds(_ command: String, _ argument: String) throws -> Bool {
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/sandbox-exec")
+        process.arguments = ["-p", profile, "/bin/sh", "-c", command, argument]
+        (process.standardInput, process.standardOutput, process.standardError) = (FileHandle.nullDevice, FileHandle.nullDevice, FileHandle.nullDevice)
+        try process.run(); process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+    #expect(try succeeds(#": > "$0""#, prefix.path + "/a"))
+    for folder in ["/opt/homebrew", "/opt/homebrew/bin", "/usr/local", "/Applications", "/Library/Fonts", "/Library/Caches", "/Users/Shared",
+                   "/private/tmp", "/private/var/tmp", root.path, NSHomeDirectory(), NSHomeDirectory() + "/Library/Preferences"] {
+        let file = folder + "/.winrunner-test-" + id
+        #expect(try !succeeds(#": > "$0""#, file), "\(folder)")
+        try? fm.removeItem(atPath: file)
+    }
+    #expect(try !succeeds(#"ls "$0""#, NSHomeDirectory() + "/Library/Preferences"))
+    #expect(try !succeeds(#"ls "$0""#, NSHomeDirectory() + "/Library/Caches"))
+    #expect(try !succeeds(#"defaults read "$0""#, "com.apple.finder"))
+    #expect(try !succeeds(#"defaults write "$0" a 1; defaults read "$0" a"#, "winrunner-test-" + id))
+}

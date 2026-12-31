@@ -7,6 +7,13 @@ public enum WebAddress {
         url.scheme?.lowercased() == "http" && url.port != nil && ["127.0.0.1", "localhost", "::1", "[::1]"].contains(url.host()?.lowercased() ?? "")
     }
 
+    /// 다시 열 창을 적어 둘 때 쓰는 주소. 뒤쪽(경로, ?, #)에는 로그인 정보가 들 수 있어 사이트까지만 남긴다.
+    public static func site(of address: String) -> String {
+        guard let url = URL(string: address), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = url.host(), !host.isEmpty, !isLoopback(url) else { return "" }
+        return "\(scheme)://\(host)" + (url.port.map { ":\($0)" } ?? "") + "/"
+    }
+
     public static func url(for text: String) -> URL? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
