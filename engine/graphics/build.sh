@@ -88,7 +88,7 @@ build_dxmt() {
     for d in ntdll dbghelp; do PATH=$mingw/bin:$PATH $w/bin/winebuild -w --implib -o $w/lib/wine/$a-windows/lib$d.a --cc-cmd=clang -b $a-windows --export $src/dlls/$d/$d.spec; done
   done
   clone https://github.com/3Shain/dxmt 4e7b2c77d6f5b2537515b295b38d2650706fef7b $g/dxmt
-  patched $g/dxmt $clean $here/dxmt-winrunner-2.patch $engine/dxmt-{surface-dc,d3d12-video,sampler-reduction,minmax-apple10}.patch
+  patched $g/dxmt $clean $here/dxmt-winrunner-2.patch $engine/dxmt-{surface-dc,d3d12-video,sampler-reduction,minmax-apple10,gaps-cache}.patch
   mkdir -p $g/dxmt/toolchains; ln -sfn $g/llvm-darwin $g/dxmt/toolchains/llvm-darwin
   local -x PATH=$mingw/bin:$g/py/bin:/usr/bin:$base # LLVM은 Xcode의 clang과 짝이다.
   cd $g/dxmt
