@@ -7,24 +7,25 @@ import SwiftUI
 @MainActor @Observable
 final class ShellWindow: NSPanel {
     enum Kind {
-        case explorer(ExplorerModel), browser(BrowserModel), settings, run
+        case explorer(ExplorerModel), browser(BrowserModel), tasks(TaskManagerModel), settings, run
 
         var name: String {
-            switch self { case .explorer: "explorer"; case .browser: "browser"; case .settings: "settings"; case .run: "run" }
+            switch self { case .explorer: "explorer"; case .browser: "browser"; case .tasks: "tasks"; case .settings: "settings"; case .run: "run" }
         }
         @MainActor var title: String {
-            switch self { case .explorer(let model): model.title; case .browser(let model): model.title; case .settings: "설정"; case .run: "실행" }
+            switch self { case .explorer(let model): model.title; case .browser(let model): model.title; case .tasks: "작업 관리자"; case .settings: "설정"; case .run: "실행" }
         }
         var size: NSSize {
             switch self {
             case .explorer: NSSize(width: 980, height: 600)
             case .browser: NSSize(width: 1180, height: 760)
+            case .tasks: NSSize(width: 960, height: 640)
             case .settings: NSSize(width: 900, height: 600)
             case .run: NSSize(width: 420, height: 190)
             }
         }
         var icon: BottleProgram.Kind {
-            switch self { case .explorer: .files; case .browser: .browser; case .settings: .settings; case .run: .terminal }
+            switch self { case .explorer: .files; case .browser: .browser; case .tasks: .tasks; case .settings: .settings; case .run: .terminal }
         }
     }
 
@@ -34,7 +35,7 @@ final class ShellWindow: NSPanel {
     private static var lastID = 0
     var isMinimizedInMode = false
     private(set) var isKey = false
-    var isOverGame: Bool { level == .modeOverGame && !isMinimizedInMode }
+    var isOverGame: Bool { level >= .modeOverGame && !isMinimizedInMode }
     private(set) var isMaximizedInMode = false
     @ObservationIgnored private var area: NSRect
     @ObservationIgnored private var frameBefore: NSRect?
@@ -85,7 +86,7 @@ final class ShellWindow: NSPanel {
     override func resignKey() { super.resignKey(); isKey = false }
 
     override func close() {
-        if case .browser(let model) = kind { model.stop() }
+        switch kind { case .browser(let model): model.stop(); case .tasks(let model): model.stop(); default: break }
         super.close()
         mode?.shellClosed(self)
         // 창과 그 안의 화면이 서로를 붙잡고 있어, 끊지 않으면 닫은 창이 앱을 끌 때까지 남아 계속 폴더를 읽는다.
@@ -184,6 +185,7 @@ private struct ShellWindowView: View {
                 switch window.kind {
                 case .explorer(let model): ExplorerView(model: model)
                 case .browser(let model): BrowserView(model: model)
+                case .tasks(let model): TaskManagerView(model: model)
                 case .settings: SettingsView()
                 case .run: RunView(window: window)
                 }
@@ -227,6 +229,7 @@ struct RunView: View {
         window.close()
         if ["http://", "https://", "www."].contains(where: value.lowercased().hasPrefix), let url = WebAddress.url(for: value) { return mode.openPage(url) }
         if let folder = mode.files?.folder(at: value) { return mode.openExplorer(folder) }
+        if ["taskmgr", "taskmgr.exe"].contains(value.lowercased()) { return mode.openTasks() }
         let typed = BottleProgram.command(typed: value) { mode.files?.exists($0) == true }
         mode.run(BottleProgram(name: typed.program, kind: .terminal, command: "start.exe", arguments: [typed.program] + typed.arguments))
     }
@@ -344,7 +347,7 @@ struct SettingsView: View {
             ForEach(Self.keys, id: \.0) { key, what in
                 SettingRow(title: what) { Text(key).font(.system(size: 12, design: .monospaced)) }
             }
-            Text("전체 화면 게임을 하는 동안에는 '맥으로' 단축키만 동작합니다.").font(.system(size: 12)).foregroundStyle(theme.secondary)
+            Text("전체 화면 게임을 하는 동안에는 '맥으로', '작업 관리자', Command+Tab만 동작합니다.").font(.system(size: 12)).foregroundStyle(theme.secondary)
         case .system:
             if let runner = mode.runner {
                 SettingRow(title: "윈도우 호환 엔진") { Text("\(runner.engine.manifest.name) \(runner.engine.manifest.version)") }
@@ -356,13 +359,13 @@ struct SettingsView: View {
     }
 
     static let keys = [
-        ("Control+Option+M", "맥과 윈도우 오가기"), ("Control+Esc", "시작 메뉴"), ("Command+Tab, Option+Tab", "창 전환 (Delete로 창 닫기)"),
+        ("Control+Option+M", "맥과 윈도우 오가기"), ("Command+Shift+Esc", "작업 관리자 (게임이 멈춰도 열림, Delete로 끝내기)"), ("Control+Esc", "시작 메뉴"), ("Command+Tab, Option+Tab", "창 전환 (Delete로 창 닫기)"),
         ("Control+Option+D", "바탕화면 보기"), ("Control+Option+E", "파일 탐색기"), ("Control+Option+R", "실행"),
         ("Control+Option+L", "잠금화면"), ("Control+Option+방향키", "창을 절반에 놓기, 최대화, 최소화"),
     ]
 }
 
-private struct SettingRow<Control: View>: View {
+struct SettingRow<Control: View>: View {
     @Environment(WindowsMode.self) private var mode
     let title: String
     var detail: String?

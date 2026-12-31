@@ -27,6 +27,10 @@ final class ShellSettings {
     var upscaleOff: [String: [String]] { didSet { GameGraphics.save(upscaleOff, in: store) } }
     var pinned: [String] { didSet { store.set(pinned, forKey: "shell.pinned") } }
     var recent: [String] { didSet { store.set(recent, forKey: "shell.recent") } }
+    /// 작업 관리자를 열면 나올 페이지, 새로 재는 간격(초, 0이면 멈춤), 항상 위에 표시
+    var tasksPage: String { didSet { store.set(tasksPage, forKey: "shell.tasksPage") } }
+    var tasksSpeed: Double { didSet { store.set(tasksSpeed, forKey: "shell.tasksSpeed") } }
+    var tasksOnTop: Bool { didSet { store.set(tasksOnTop, forKey: "shell.tasksOnTop") } }
 
     @ObservationIgnored private let store = UserDefaults.standard
 
@@ -39,8 +43,13 @@ final class ShellSettings {
         discordApp = store.string(forKey: "shell.discordApp") ?? ""
         discordHidden = Set(store.stringArray(forKey: "shell.discordHidden") ?? [])
         upscaleOff = GameGraphics.off(in: store)
-        pinned = store.stringArray(forKey: "shell.pinned") ?? []
-        recent = store.stringArray(forKey: "shell.recent") ?? []
+        // 예전 버전에서 고정한 작업 관리자는 Wine의 것이었다.
+        let current = { (key: String) in (UserDefaults.standard.stringArray(forKey: key) ?? []).map { $0 == "taskmgr.exe" ? "\(BottleProgram.shell)\u{1}tasks" : $0 } }
+        pinned = current("shell.pinned")
+        recent = current("shell.recent")
+        tasksPage = store.string(forKey: "shell.tasksPage") ?? "프로세스"
+        tasksSpeed = store.object(forKey: "shell.tasksSpeed") as? Double ?? 1
+        tasksOnTop = store.bool(forKey: "shell.tasksOnTop")
     }
 
     var theme: Theme { Theme(dark: dark) }

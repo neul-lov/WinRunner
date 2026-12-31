@@ -307,6 +307,11 @@ struct TaskbarView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { theme.mica.opacity(0.82).background(Acrylic(theme: theme)) }
         .overlay(alignment: .top) { Rectangle().fill(theme.line).frame(height: 1) }
+        .contentShape(.rect)
+        .contextMenu {
+            Button("작업 관리자") { mode.openTasks() }
+            Button("작업 표시줄 설정") { mode.openShell(.settings) }
+        }
         .environment(\.colorScheme, theme.dark ? .dark : .light)
     }
 

@@ -81,6 +81,30 @@ enum SelfTest {
         case "closemanager": NSApp.windows.first { $0.frameAutosaveName == "manager" }?.close()
         case "watching": print("watching", model.isManagerVisible())
         case "quit": NSApp.terminate(nil)
+        case "tasks": mode.openTasks()
+        case "task": // 작업 관리자에 하는 일: list | details | page <이름> | end <이름> | pick <이름> | expand <이름> | yes | no | speed <초> | key <up|down|delete>
+            guard let window = mode.shellWindows.first(where: { $0.kind.name == "tasks" }), case .tasks(let tasks) = window.kind else { return print("no tasks") }
+            let name = words.dropFirst(2).joined(separator: " ")
+            func group() -> TaskGroup? { tasks.groups.first { $0.name.contains(name) } }
+            switch words[1] {
+            case "list":
+                print("tasks level", window.level.rawValue, "silent", tasks.isWineSilent, "chosen", tasks.selection.map { "\($0)" } ?? "-", "question", tasks.question.map { "\($0)" } ?? "-")
+                for g in tasks.groups {
+                    print("  \(g.section.name)|\(g.name)|\(g.isHung ? "응답 없음" : "")|cpu \(g.cpu.map { String(format: "%.3f", $0) } ?? "-")|mem \(g.memory >> 20)|gpu \(g.gpu.map { String(format: "%.3f", $0) } ?? "-")|disk \(g.disk.map { "\(Int($0))" } ?? "-")|\(g.processes.map { "\($0.id.pid):\(tasks.status($0))" })")
+                }
+                print("  machine", tasks.snapshot.machine)
+            case "page": TaskManagerModel.Page(rawValue: name).map { tasks.page = $0 }
+            case "end": if let g = group() { tasks.end(g) } else { print("no group", name) }
+            case "pick": tasks.selection = group().map { .group($0.id) }
+            case "expand": if let g = group() { tasks.expanded.insert(g.id) }
+            case "yes": tasks.answer(true)
+            case "no": tasks.answer(false)
+            case "speed": mode.settings.tasksSpeed = Double(name)!
+            case "all": tasks.question = .everything
+            case "key": name == "delete" ? tasks.endSelected() : tasks.move(by: name == "up" ? -1 : 1)
+            default: print("?", words)
+            }
+            fflush(stdout)
         case "hotkey":
             if let hotKey = model.hotKey { HotKey.fire(hotKey.id) }
         case "snap": Snap(rawValue: words[1]).map(mode.snapFocused)

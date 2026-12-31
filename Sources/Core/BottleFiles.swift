@@ -56,6 +56,11 @@ public struct BottleFiles: Sendable {
         return contains(url) && FileManager.default.fileExists(atPath: url.path)
     }
 
+    /// 윈도우 경로가 가리키는 파일. C: 드라이브 밖이거나 없으면 nil
+    public func file(at windowsPath: String) -> URL? {
+        exists(windowsPath) ? drive.appending(path: windowsPath.dropFirst(2).replacingOccurrences(of: "\\", with: "/")).standardizedFileURL : nil
+    }
+
     public func contains(_ url: URL) -> Bool {
         let path = url.resolvingSymlinksInPath().path
         return path == drive.path || path.hasPrefix(drive.path + "/")

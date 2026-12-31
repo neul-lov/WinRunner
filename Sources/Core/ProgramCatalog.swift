@@ -73,7 +73,7 @@ public struct BottleProgram: Equatable, Sendable, Identifiable {
         .init(name: "워드패드", kind: .wordpad,
               command: "C:\\Program Files\\Windows NT\\Accessories\\wordpad.exe", arguments: []),
         .init(name: "지뢰 찾기", kind: .minesweeper, command: "winemine.exe", arguments: []),
-        .init(name: "작업 관리자", kind: .tasks, command: "taskmgr.exe", arguments: []),
+        .init(name: "작업 관리자", kind: .tasks, command: BottleProgram.shell, arguments: ["tasks"]),
         .init(name: "제어판", kind: .control, command: "control.exe", arguments: []),
         .init(name: "설정", kind: .settings, command: BottleProgram.shell, arguments: ["settings"]),
         .init(name: "명령 프롬프트", kind: .terminal, command: "wineconsole.exe", arguments: ["cmd.exe"]),

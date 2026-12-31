@@ -13,10 +13,13 @@
 //   ...
 //   TEND
 //   J \t 창번호 \t 아이콘 번호 \t 크기 \t BGRA 픽셀(16진수). 그림이 새로 왔을 때만
+// 응답 없음: "watch 1"을 받은 동안 1초마다 H \t 창번호 \t 창번호 ... (5초 넘게 답이 없는 창. 없으면 H만)
+//   이 줄이 오지 않으면 Wine 전체가 멈춘 것이다.
 // 입력: "activate 창번호" "minimize 창번호" "maximize 창번호" "restore 창번호" "close 창번호"
 //       "move 창번호 x y" "place 창번호 x y 너비 높이" "taskbar 높이" "icon 요청번호 순서 파일 경로"
 //       "tray 창번호 아이콘번호 단추 횟수 x y" (단추는 0이 왼쪽, 1이 오른쪽)
 //       "trayadd 창번호 아이콘번호 알림번호 판 이름" (앞서 돌던 도우미가 알던 아이콘을 이어받는다)
+//       "watch 1" "watch 0" (작업 관리자가 열려 있는 동안만 창이 답하는지 살핀다)
 //
 // 윈도우용 헤더 없이 빌드하도록 필요한 선언만 직접 적었다.
 
@@ -75,6 +78,10 @@ API BOOL GetMessageW(MSG *, HANDLE, unsigned, unsigned);
 API LPARAM DispatchMessageW(const MSG *);
 API LPARAM SendMessageW(HANDLE, unsigned, unsigned long long, LPARAM);
 API BOOL SendNotifyMessageW(HANDLE, unsigned, unsigned long long, LPARAM);
+API BOOL SendMessageCallbackW(HANDLE, unsigned, unsigned long long, LPARAM, void (*)(HANDLE, unsigned, unsigned long long, LPARAM), unsigned long long);
+API BOOL PeekMessageW(MSG *, HANDLE, unsigned, unsigned, unsigned);
+API DWORD MsgWaitForMultipleObjects(DWORD, const HANDLE *, BOOL, DWORD, DWORD);
+API DWORD GetTickCount(void);
 API unsigned RegisterWindowMessageW(const WCHAR *);
 API HANDLE FindWindowExW(HANDLE, HANDLE, const WCHAR *, const WCHAR *);
 API HANDLE CreateIcon(HANDLE, int, int, unsigned char, unsigned char, const unsigned char *, const unsigned char *);
@@ -458,6 +465,78 @@ static void click_tray(HANDLE owner, unsigned id, int right, int count, int x, i
     }
 }
 
+// MARK: 응답 없음
+//
+// 아무 일도 하지 않는 메시지(WM_NULL)를 보내 두고 답을 기다린다. 진짜 윈도우처럼 5초 넘게 답이 없으면 응답 없음이다.
+// Wine의 IsHungAppWindow는 창이 가만히 기다리기만 해도 멈춘 것으로 볼 수 있어 쓰지 않는다.
+
+enum { PROBE_MAX = 64, HUNG_AFTER = 5000 };
+static struct { HANDLE window; DWORD asked; unsigned turn; int waiting, seen; } probes[PROBE_MAX];
+static volatile int watching;
+
+static void answered(HANDLE window, unsigned message, unsigned long long key, LPARAM result) {
+    unsigned i = key & 0xFF;
+    if (i < PROBE_MAX && probes[i].turn == (unsigned)(key >> 8)) probes[i].waiting = 0;
+}
+
+static BOOL probe_window(HANDLE window, LPARAM unused) {
+    static unsigned turn;
+    int i, slot = -1;
+    if (!IsWindowVisible(window)) return 1;
+    for (i = PROBE_MAX - 1; i >= 0; i--) {
+        if (probes[i].window == window) break;
+        if (!probes[i].window) slot = i;
+    }
+    if (i < 0) {
+        if (slot < 0) return 1;
+        i = slot;
+        probes[i].window = window;
+        probes[i].waiting = 0;
+    }
+    probes[i].seen = 1;
+    if (probes[i].waiting) return 1;
+    turn = (turn + 1) & 0xFFFFFF;
+    probes[i].turn = turn;
+    probes[i].asked = GetTickCount();
+    probes[i].waiting = 1;
+    if (!SendMessageCallbackW(window, 0 /* WM_NULL */, 0, 0, answered, (unsigned long long)turn << 8 | i)) probes[i].waiting = 0;
+    return 1;
+}
+
+static DWORD probe(void *unused) {
+    static char line[PROBE_MAX * 24 + 8];
+    MSG m;
+    for (;;) {
+        if (!watching) {
+            for (int i = 0; i < PROBE_MAX; i++) probes[i].window = 0, probes[i].waiting = 0;
+            Sleep(200);
+            continue;
+        }
+        for (int i = 0; i < PROBE_MAX; i++) probes[i].seen = 0;
+        EnumWindows(probe_window, 0);
+        int length = 0;
+        DWORD now_ = GetTickCount();
+        line[length++] = 'H';
+        for (int i = 0; i < PROBE_MAX; i++) {
+            if (!probes[i].seen) { probes[i].window = 0; probes[i].waiting = 0; probes[i].turn = 0; continue; }
+            if (!probes[i].waiting || now_ - probes[i].asked < HUNG_AFTER) continue;
+            char digits[24];
+            int n = 0;
+            unsigned long long id = (unsigned long long)probes[i].window;
+            do digits[n++] = '0' + id % 10; while (id /= 10);
+            line[length++] = '\t';
+            while (n) line[length++] = digits[--n];
+        }
+        line[length++] = '\n';
+        send(line, length);
+        // 답은 이 스레드가 메시지를 꺼낼 때 온다.
+        for (DWORD start = GetTickCount(), gone; (gone = GetTickCount() - start) < 1000;) {
+            MsgWaitForMultipleObjects(0, 0, 0, 1000 - gone, 0x4FF /* QS_ALLINPUT */);
+            while (PeekMessageW(&m, 0, 0, 0, 1 /* PM_REMOVE */)) DispatchMessageW(&m);
+        }
+    }
+}
+
 /// 명령 이름이 맞으면 뒤따르는 숫자들을 읽는다. 숫자 다음 위치를 돌려준다.
 static const char *match(const char *line, const char *word, long long *numbers, int count) {
     while (*word) if (*line++ != *word++) return 0;
@@ -478,6 +557,7 @@ static void command(const char *line) {
     long long n[6];
     const char *rest;
     if (match(line, "taskbar", n, 1)) { taskbar = (int)n[0]; return; }
+    if (match(line, "watch", n, 1)) { watching = (int)n[0]; return; }
     if ((rest = match(line, "icon", n, 2))) { if (*rest == ' ') send_icon((int)n[0], (int)n[1], rest + 1); return; }
     if (match(line, "tray", n, 6)) { click_tray((HANDLE)n[0], (unsigned)n[1], (int)n[2], (int)n[3], (int)n[4], (int)n[5]); return; }
     if ((rest = match(line, "trayadd", n, 4))) { adopt_tray((HANDLE)n[0], (unsigned)n[1], (unsigned)n[2], (unsigned)n[3], *rest == ' ' ? rest + 1 : ""); return; }
@@ -530,6 +610,7 @@ void start(void) {
     output = GetStdHandle((DWORD)-11);
     CreateThread(0, 0, listen, GetStdHandle((DWORD)-10), 0, 0);
     CreateThread(0, 0, host_tray, 0, 0, 0);
+    CreateThread(0, 0, probe, 0, 0, 0);
     for (;;) {
         send_tray();
         used = 0;

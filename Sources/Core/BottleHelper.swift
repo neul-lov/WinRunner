@@ -83,6 +83,8 @@ public enum HelperMessage: Equatable, Sendable {
     case icon(request: Int, BottleIcon?)
     case tray([TrayIcon])
     case trayImage(TrayIcon.ID, BottleIcon)
+    /// 5초 넘게 답이 없는 창. watch를 켠 동안 1초마다 온다.
+    case hung(Set<BottleWindow.ID>)
 }
 
 /// 조각으로 들어오는 도우미 출력을 모아 완성된 것만 돌려준다.
@@ -106,6 +108,8 @@ struct HelperParser {
                 let f = line.split(separator: "\t", omittingEmptySubsequences: false)
                 guard f.count == 4, let request = Int(f[1]), let side = Int(f[2]) else { continue }
                 messages.append(.icon(request: request, BottleIcon(side: side, hex: f[3])))
+            } else if line == "H" || line.hasPrefix("H\t") {
+                messages.append(.hung(Set(line.split(separator: "\t").dropFirst().compactMap { Int($0) })))
             } else if line == "TEND" {
                 messages.append(.tray(tray))
                 tray = []
@@ -137,6 +141,8 @@ public final class BottleHelper: Sendable {
         case tray(TrayIcon.ID, right: Bool, clicks: Int, CGPoint)
         /// 앞서 돌던 도우미가 알던 아이콘을 새 도우미에 넘긴다.
         case adopt(TrayIcon)
+        /// 창이 답하는지 살피기. 작업 관리자가 열려 있는 동안만 켠다.
+        case watch(Bool)
 
         var line: String {
             switch self {
@@ -150,6 +156,7 @@ public final class BottleHelper: Sendable {
             case .icon(let request, let index, let path):
                 "icon \(request) \(index) \(path.replacingOccurrences(of: "\n", with: ""))\n"
             case .adopt(let icon): "trayadd \(icon.id.window) \(icon.id.icon) \(icon.message) \(icon.version) \(icon.name)\n"
+            case .watch(let on): "watch \(on ? 1 : 0)\n"
             case .taskbar(let height): "taskbar \(height)\n"
             case .tray(let id, let right, let clicks, let p): "tray \(id.window) \(id.icon) \(right ? 1 : 0) \(clicks) \(Int(p.x)) \(Int(p.y))\n"
             }

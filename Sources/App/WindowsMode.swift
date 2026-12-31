@@ -94,6 +94,9 @@ final class WindowsMode {
     @ObservationIgnored private var escapeKeys: [HotKey] = []
     @ObservationIgnored private var lockSwipe: Swipe?
     @ObservationIgnored private var tabKeys: [HotKey] = []
+    @ObservationIgnored private var taskKey: HotKey?
+    /// 윈도우를 모두 끝내고 다시 켜는 중. 그동안에는 도우미가 스스로 되살아나지 않게 한다.
+    @ObservationIgnored private var isRestartingWindows = false
     @ObservationIgnored private var covers: [ModePanel] = []
     /// 주 화면이 아닌 모니터를 덮는 배경. 맥 창이 거기에 남아 보이지 않게 한다.
     @ObservationIgnored private var sidePanels: [ModePanel] = []
@@ -171,6 +174,7 @@ final class WindowsMode {
         observe()
         setInput(on: true)
         takeCommandTab()
+        takeTaskKey()
         startHelper()
         showHeldToast()
         let current = session
@@ -195,6 +199,8 @@ final class WindowsMode {
         if !tabKeys.isEmpty { CommandTab.setMac(enabled: true) }
         tabKeys.forEach { $0.remove() }
         tabKeys = []
+        taskKey?.remove()
+        taskKey = nil
         flyout = nil
         // 읽기 전에 나갔으면 돌아왔을 때 다시 보여 준다.
         if let toast, !toastIsProgress { heldToast = (toast, 8) }
@@ -284,7 +290,7 @@ final class WindowsMode {
             case .explorer(let model): value = model.folder.path
             case .browser(let model): value = WebAddress.site(of: model.address)
             case .settings: value = ""
-            case .run: return nil
+            case .run, .tasks: return nil
             }
             return SavedWindow(kind: window.kind.name, value: value, frame: window.normalFrame, isMinimized: window.isMinimizedInMode, isMaximized: window.isMaximizedInMode)
         }
@@ -313,8 +319,8 @@ final class WindowsMode {
         var stack: [Entry], bar: [Int]
     }
     private var orderKey: String { "shell.order." + (runner?.bottle.id ?? "") }
-    /// 다시 열 창. 실행 창은 다시 열지 않는다.
-    private var savedKinds: [ShellWindow] { shellWindows.filter { if case .run = $0.kind { false } else { true } } }
+    /// 다시 열 창. 실행 창과 작업 관리자는 다시 열지 않는다.
+    private var savedKinds: [ShellWindow] { shellWindows.filter { switch $0.kind { case .run, .tasks: false; default: true } } }
 
     private func restoreOrder() {
         guard let data = UserDefaults.standard.data(forKey: orderKey), let saved = try? JSONDecoder().decode(SavedOrder.self, from: data) else { return }
@@ -458,6 +464,7 @@ final class WindowsMode {
             case "explorer": openExplorer()
             case "browser": openShell(.browser(BrowserModel(mode: self)))
             case "steam": installSteam()
+            case "tasks": openTasks()
             case "settings":
                 if let bottle = runner?.bottle { catalog = ProgramCatalog(bottle: bottle) }
                 openShell(.settings)
@@ -532,6 +539,56 @@ final class WindowsMode {
         let window = ShellWindow(kind: kind, area: area, offset: CGFloat(shellWindows.count % 6) * 28, mode: self)
         shellWindows.append(window)
         bring(.shell(window))
+    }
+
+    // MARK: 작업 관리자
+
+    /// 게임이 멈춰 있어도 열려야 하므로 Wine의 답을 기다리는 일은 하지 않는다.
+    func openTasks() {
+        guard isOn, !isLocked, shutdown != .final, let runner else { return }
+        closeSwitcher()
+        if let open = shellWindows.first(where: { $0.kind.name == "tasks" }) { return bring(.shell(open)) }
+        openShell(.tasks(TaskManagerModel(runner: runner, mode: self)))
+        // 게임이 마우스를 붙잡은 채 멈췄으면 커서가 움직이지 않는다.
+        if isCovered { CGAssociateMouseAndMouseCursorPosition(1) }
+    }
+
+    /// 전체 화면 게임이 우리 창을 가리는 높이에 있는지. 방금 켜진 게임은 isGaming이 아직 아닐 수 있어 화면을 직접 본다.
+    private var isCovered: Bool {
+        isGaming || screenWindows().contains { wine[$0.pid] != nil && $0.layer > NSWindow.Level.modeFlyout.rawValue }
+    }
+
+    /// 이 앱의 창이 있어야 할 높이. 작업 관리자는 '항상 위'인 게임도 덮는다.
+    private func level(of window: ShellWindow, overGame: Bool) -> NSWindow.Level {
+        if case .tasks = window.kind { return overGame ? .modeSwitcher : settings.tasksOnTop ? .modeOnTop : .modeWindow }
+        return overGame ? .modeOverGame : .modeWindow
+    }
+
+    func placeLevels() { shellWindows.forEach { $0.level = level(of: $0, overGame: $0.isOverGame) } }
+
+    var isHelperReady: Bool { helper != nil && receivedWindows }
+    var gameWindows: Set<BottleWindow.ID> { Set(fullScreenWindows) }
+
+    /// 창을 띄운 프로세스. 짝을 아는 창만 나온다.
+    func windowOwners() -> [BottleWindow.ID: pid_t] {
+        let pids = Dictionary(screenWindows().map { ($0.number, $0.pid) }, uniquingKeysWith: { a, _ in a })
+        return links.compactMapValues { pids[$0] }
+    }
+
+    /// 이 윈도우의 프로그램과 Wine을 모두 바로 끝내고 다시 켠다. Wine까지 멈췄을 때 쓴다.
+    func restartWindows() {
+        guard isOn, shutdown == nil, !isRestartingWindows, let runner else { return }
+        isRestartingWindows = true
+        show("윈도우를 모두 끝내는 중…", seconds: 60, progress: true)
+        Task {
+            let failed = await Task.detached { () -> Bool in do { try runner.forceStop(); return false } catch { return true } }.value
+            isRestartingWindows = false
+            barOrder = []
+            knownTray = []
+            show(failed ? "끝나지 않는 윈도우 프로그램이 있습니다. 맥을 다시 시작해야 할 수 있습니다." : "윈도우를 모두 끝냈습니다. 다시 켜는 중입니다.", seconds: 8)
+            helperFailures = 0
+            if isOn, helper == nil, shutdown == nil { startHelper() }
+        }
     }
 
     func shellClosed(_ window: ShellWindow) {
@@ -646,12 +703,16 @@ final class WindowsMode {
         Task { old?.close() } // 누른 것을 처리하는 중인 판이 바로 사라지지 않게 한다.
     }
 
-    /// 닫히지 않는 프로그램을 바로 끝낸다.
+    /// 닫히지 않는 프로그램을 바로 끝낸다. Wine에 부탁하면 함께 멈춰 있을 수 있어 작업 관리자처럼 맥에서 직접 끝낸다.
     func kill(_ executable: String) {
-        guard let runner, let name = executable.split(separator: "\\").last.map(String.init) else { return }
-        // 스팀의 화면 프로그램만 끄면 스팀이 다시 켠다.
-        let names = (name.lowercased().hasPrefix("steamwebhelper") ? ["steam.exe"] : []) + [name]
-        Task.detached { for name in names { try? runner.requestClose(name, force: true) } }
+        guard let runner else { return }
+        Task {
+            let monitor = TaskMonitor(runner: runner)
+            let window = windows.filter { $0.executable.caseInsensitiveCompare(executable) == .orderedSame }
+            let groups = TaskGroup.make(await monitor.sample().processes, windows: window, hung: [], owners: [:], games: [:])
+            guard let group = groups.first(where: { $0.processes.contains { $0.path.caseInsensitiveCompare(executable) == .orderedSame } }) else { return }
+            if !(await monitor.end(group.processes.map(\.id))).isEmpty { show("끝내지 못했습니다. 작업 관리자(Command+Shift+Esc)에서 '윈도우 모두 끝내기'를 눌러 보세요.", seconds: 10) }
+        }
     }
 
     /// 윈도우 프로그램이 연 인터넷 주소를 인터넷 창으로 보여 준다.
@@ -834,7 +895,7 @@ final class WindowsMode {
         case .wine(let w): bring(w)
         case .shell(let w):
             w.isMinimizedInMode = false
-            w.level = isGaming ? .modeOverGame : .modeWindow
+            w.level = level(of: w, overGame: isGaming || (w.kind.name == "tasks" && isCovered))
             NSApp.activate()
             w.makeKeyAndOrderFront(nil)
             wake()
@@ -930,7 +991,7 @@ final class WindowsMode {
         // 다른 데스크탑에 있을 때 앞으로 부르면 창이 그 데스크탑으로 따라간다.
         guard desktop?.isOnActiveSpace != false else { return sync() }
         raiseTurn += 1
-        shellWindows.forEach { $0.level = .modeWindow } // 게임 위에 띄운 창이 고른 창을 가리지 않게 한다.
+        shellWindows.forEach { $0.level = level(of: $0, overGame: false) } // 게임 위에 띄운 창이 고른 창을 가리지 않게 한다.
         // macOS는 지금 활성인 앱이 양보해야만 다른 앱을 앞으로 보내 준다.
         NSApp.activate()
         helper?.send(.activate(window.id))
@@ -1179,6 +1240,7 @@ final class WindowsMode {
         case .windows(let new): update(new)
         case .tray(let new): updateTray(new)
         case .trayImage(let id, let icon): if let image = Self.image(icon) { trayImages[id] = image }
+        case .hung(let ids): for window in shellWindows { if case .tasks(let model) = window.kind { model.heard(ids) } }
         }
     }
 
@@ -1210,12 +1272,13 @@ final class WindowsMode {
         clearTray()
         links = [:]
         receivedWindows = false // 다시 읽은 창을 새로 열린 창으로 보고 앞으로 가져오지 않게 한다.
+        guard !isRestartingWindows else { return } // 다 끝난 뒤 restartWindows가 켠다.
         // 한참 잘 돌다가 끝난 것은 실패로 세지 않는다.
         helperFailures = Date().timeIntervalSince(helperStarted) > 60 ? 1 : helperFailures + 1
         guard helperFailures <= 3 else { return show("창 목록을 읽지 못합니다. 윈도우 모드를 껐다 켜 주세요.") }
         Task {
             try? await Task.sleep(for: .seconds(2))
-            guard session == self.session, isOn, helper == nil, shutdown != .final else { return }
+            guard session == self.session, isOn, helper == nil, shutdown != .final, !isRestartingWindows else { return }
             startHelper()
         }
     }
@@ -1257,7 +1320,7 @@ final class WindowsMode {
                 closeFlyout()
                 titleBars.removeAll()
             } else {
-                shellWindows.forEach { $0.level = .modeWindow }
+                shellWindows.forEach { $0.level = level(of: $0, overGame: false) }
             }
             setInput(on: !game)
         }
@@ -1497,6 +1560,15 @@ final class WindowsMode {
             }
         }
         if tabKeys.count < 2 { CommandTab.setMac(enabled: true) }
+    }
+
+    /// 게임이 전체 화면이거나 멈춰 있어도 받는다. 단축키는 앞에 있는 프로그램을 거치지 않고 맥이 이 앱에 바로 준다.
+    private func takeTaskKey() {
+        #if DEBUG
+        if SelfTest.isInvisible { return }
+        #endif
+        taskKey = HotKey(kVK_Escape, cmdKey | shiftKey) { [weak self] in self?.openTasks() }
+        if taskKey == nil { show("다른 앱이 Command+Shift+Esc를 쓰고 있어 작업 관리자를 단축키로 열 수 없습니다. 시작 단추의 오른쪽 메뉴에서 여세요.", seconds: 10) }
     }
 
     #if DEBUG
