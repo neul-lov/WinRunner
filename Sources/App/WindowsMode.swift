@@ -199,7 +199,7 @@ final class WindowsMode {
         isOn = false
         ModeSignal.publish(windowsMode: false)
         isLocked = false
-        if !tabKeys.isEmpty { CommandTab.setMac(enabled: true) }
+        CommandTab.giveBack()
         tabKeys.forEach { $0.remove() }
         tabKeys = []
         taskKey?.remove()
@@ -277,7 +277,7 @@ final class WindowsMode {
         saveShell()
         // 받다 만 파일이 다 받은 것처럼 남지 않게 지운다.
         for window in shellWindows { if case .browser(let model) = window.kind { model.stop() } }
-        if !tabKeys.isEmpty { CommandTab.setMac(enabled: true) }
+        CommandTab.giveBack()
         helper?.stop()
     }
 
@@ -505,9 +505,11 @@ final class WindowsMode {
         let steam = BottleProgram(name: "Steam", kind: .installed, command: SteamInstall.program, arguments: [])
         if SteamInstall.isInstalled(in: runner.bottle) { return run(steam) }
         isInstallingSteam = true
-        show("스팀을 받아 설치하는 중… 1분쯤 걸립니다.", seconds: 180, progress: true)
+        let work = begin("스팀을 받아 설치하는 중… 1분쯤 걸립니다.", name: "스팀 설치")
+        showWork()
         Task {
             do {
+                defer { end(work) }
                 try await SteamInstall.run(runner)
                 catalog = ProgramCatalog(bottle: runner.bottle)
                 filesChanged()
@@ -678,7 +680,7 @@ final class WindowsMode {
                 guard shutdown != nil, session == current else { return false }
                 let check = ShutdownCheck(windows: windows, asked: asked, running: running, elapsed: Date().timeIntervalSince(started))
                 // 받던 파일이 있으면 끊어도 되는지 사람이 정한다.
-                let names = check.blocking.map(\.title) + (isDownloading ? ["인터넷(파일을 받는 중)"] : [])
+                let names = check.blocking.map(\.title) + (isDownloading ? ["인터넷(파일을 받는 중)"] : []) + works.map(\.name)
                 if check.isDone, names.isEmpty { return true }
                 // 맥으로 나가면 저장할지 묻는 창에 답할 수 없다. 잃는 것이 없게 그만둔다.
                 if !isOn, !names.isEmpty { return false }
@@ -742,7 +744,7 @@ final class WindowsMode {
     }
 
     func openPage(_ url: URL) {
-        let model = BrowserModel(mode: self)
+        let model = BrowserModel(mode: self, isFromProgram: true)
         model.load(url)
         openShell(.browser(model))
     }
@@ -773,15 +775,68 @@ final class WindowsMode {
 
     func importFromMac(_ urls: [URL], into folder: URL) {
         guard let files else { return }
-        show("복사하는 중…", seconds: 3600, progress: true)
+        let work = begin("복사하는 중…", name: "파일 복사")
+        showWork()
         Task {
             do {
+                defer { end(work) }
                 let report = try await Task.detached { try files.importFromMac(urls, into: folder) }.value
                 show(report.message, seconds: report.renamed.isEmpty && report.skipped.isEmpty ? 5 : 15)
             } catch {
                 show(error.localizedDescription)
             }
             filesChanged()
+        }
+    }
+
+    // MARK: 도중에 끊으면 안 되는 일
+
+    /// 파일 복사나 스팀 설치. 앱이 도중에 꺼지면 반쪽만 남는다.
+    struct Work: Identifiable { let id = UUID(); let text, name: String }
+    private(set) var works: [Work] = []
+    /// 하던 일이 모두 끝나면 앱도 끝낸다.
+    @ObservationIgnored private var quitsAfterWork = false
+    @ObservationIgnored private var abandonsWork = false
+
+    /// 지금 앱을 다시 열면 끊기는 일이 있는지
+    var isBusy: Bool { isDownloading || !works.isEmpty }
+
+    func begin(_ text: String, name: String) -> Work.ID {
+        let work = Work(text: text, name: name)
+        works.append(work)
+        return work.id
+    }
+
+    func end(_ id: Work.ID) {
+        works.removeAll { $0.id == id }
+        guard works.isEmpty, quitsAfterWork else { return }
+        quitsAfterWork = false
+        Task { NSApp.terminate(nil) } // 결과를 알리는 일까지 마친 뒤에
+    }
+
+    /// 하는 중인 일을 알리는 글. 다른 알림이 덮거나 창이 떠도 끝날 때까지 다시 보여 준다.
+    func showWork() { if let work = works.last { show(work.text, seconds: 3600, progress: true) } }
+
+    /// 앱을 끝내려 할 때 하던 일이 있으면 어떻게 할지 묻는다. 끝내지 말아야 하면 true.
+    func waitsForWork() -> Bool {
+        guard let work = works.last, shutdown != .final, !abandonsWork else { return false }
+        let alert = NSAlert()
+        alert.messageText = "\(work.name)이(가) 아직 끝나지 않았습니다."
+        alert.informativeText = "지금 종료하면 일부만 남을 수 있습니다."
+        alert.addButton(withTitle: "끝나면 종료")
+        alert.addButton(withTitle: "지금 종료")
+        alert.addButton(withTitle: "취소")
+        NSApp.activate()
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            quitsAfterWork = !works.isEmpty // 묻는 사이에 끝났으면 바로 종료한다.
+            return quitsAfterWork
+        case .alertSecondButtonReturn:
+            abandonsWork = true
+            return false
+        default:
+            quitsAfterWork = false
+            return true
         }
     }
 
@@ -1264,7 +1319,7 @@ final class WindowsMode {
         // 알림이나, 전체 화면 게임을 하는 동안 뒤에서 뜬 창은 하던 것에서 키보드를 빼앗지 않는다.
         let screen = desktop.map { flipped($0.frame) } ?? .null
         if !first, !isLocked, let window = opened.first(where: { !$0.isMinimized && !$0.isQuiet && (!isGaming || $0.frame.contains(screen)) }) {
-            if toastIsProgress { hideToast() } // 오류를 알리는 글은 다른 창이 떠도 남겨 둔다.
+            if toastIsProgress { works.isEmpty ? hideToast() : showWork() } // 오류를 알리는 글은 다른 창이 떠도 남겨 둔다.
             bring(window)
         }
     }
@@ -1563,7 +1618,7 @@ final class WindowsMode {
                 if self?.isLocked == false { self?.switchWindow(by: step, holding: .maskCommand) }
             }
         }
-        if tabKeys.count < 2 { CommandTab.setMac(enabled: true) }
+        if tabKeys.count < 2 { CommandTab.giveBack() }
     }
 
     /// 게임이나 이 앱이 멈춰 있어도 받도록, 단축키는 따로 도는 지킴이(TaskKeeper)가 받는다.
@@ -1843,12 +1898,14 @@ final class WindowsMode {
         placeToast()
         Task {
             try? await Task.sleep(for: .seconds(seconds))
-            if toastTurn == turn { hideToast() }
+            guard toastTurn == turn else { return }
+            hideToast()
+            showWork()
         }
     }
 
     private func showHeldToast() {
-        if let held = heldToast { show(held.message, seconds: held.seconds) }
+        if let held = heldToast { show(held.message, seconds: held.seconds) } else { showWork() }
     }
 
     /// 바탕화면에 그리면 창에 가려지므로 따로 판을 만들어 모든 창 위에 둔다. 누르는 것은 아래의 창으로 지나간다.

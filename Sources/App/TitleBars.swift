@@ -53,7 +53,7 @@ final class TitleBars {
     func update(_ shown: [(window: BottleWindow, screen: ScreenWindow)], order: [Int], focused: BottleWindow.ID?) {
         let wanted = shown.filter { $0.window.hasCaption && $0.screen.frame.height > Self.height }
         for (id, bar) in bars where !wanted.contains(where: { $0.window.id == id }) {
-            bar.panel.close()
+            discard(bar)
             bars[id] = nil
         }
         for (window, screen) in wanted {
@@ -71,8 +71,14 @@ final class TitleBars {
     }
 
     func removeAll() {
-        bars.values.forEach { $0.panel.close() }
+        bars.values.forEach(discard)
         bars = [:]
+    }
+
+    /// 판의 내용이 bar를, bar가 판을 붙잡고 있어 여기서 끊어야 둘 다 지워진다.
+    private func discard(_ bar: Bar) {
+        bar.panel.close()
+        bar.panel = nil
     }
 
     private func make(_ window: BottleWindow) -> Bar {
@@ -80,8 +86,8 @@ final class TitleBars {
         let panel = ModePanel(frame: NSRect(x: 0, y: 0, width: 200, height: Self.height), level: .modeWindow,
                               content: TitleBarView(bar: bar).environment(mode))
         panel.appearance = NSAppearance(named: .aqua)
-        panel.onMouseDown = { [weak self, weak bar] event in
-            guard let self, let bar else { return }
+        panel.onMouseDown = { [weak self, weak bar, weak panel] event in
+            guard let self, let bar, let panel else { return }
             mode.closeFlyout()
             let onButtons = event.locationInWindow.x > panel.frame.width - bar.buttonsWidth
             if !bar.focused || NSApp.isActive, !onButtons { mode.bring(bar.window) }
@@ -92,8 +98,8 @@ final class TitleBars {
                 bar.drag = Drag(mouse: Self.mouse, origin: mode.flipped(panel.frame).origin)
             }
         }
-        panel.onMouseDragged = { [weak self, weak bar] _ in
-            guard let self, let bar, let drag = bar.drag else { return }
+        panel.onMouseDragged = { [weak self, weak bar, weak panel] _ in
+            guard let self, let bar, let panel, let drag = bar.drag else { return }
             let mouse = Self.mouse, x = mouse.x - drag.mouse.x, y = drag.mouse.y - mouse.y
             guard drag.moved || abs(x) + abs(y) > 4 else { return }
             bar.drag?.moved = true

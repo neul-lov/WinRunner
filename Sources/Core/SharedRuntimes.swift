@@ -26,8 +26,9 @@ enum SharedRuntimes {
     }
 
     /// 새로 넣거나 바꾼 것이 있으면 true. 이미 같은 판이 있으면 아무것도 하지 않는다.
+    /// 있던 것을 다른 판으로 바꾸는 일은 보틀이 꺼져 있을 때만 한다. 쓰고 있는 프로그램이 있으면 다음에 켤 때 바꾼다.
     @discardableResult
-    static func install(engine data: URL, prefix: URL) throws -> Bool {
+    static func install(engine data: URL, prefix: URL, isActive: () -> Bool = { false }) throws -> Bool {
         let fm = FileManager.default
         // 보틀을 만드는 중에는 아직 z:가 있고, Wine이 윈도우 폴더를 스스로 채운다.
         guard fm.fileExists(atPath: prefix.appending(path: "drive_c/windows/system32").path) else { return false }
@@ -39,12 +40,14 @@ enum SharedRuntimes {
             let version = from.lastPathComponent + fix
             if (try? String(contentsOf: marker, encoding: .utf8)) == version { continue }
             // 표시가 없는데 폴더가 있으면 사용자가 직접 설치한 것이다.
-            if fm.fileExists(atPath: to.path), !fm.fileExists(atPath: marker.path) { continue }
+            let isThere = fm.fileExists(atPath: to.path)
+            if isThere, !fm.fileExists(atPath: marker.path) || isActive() { continue }
             try fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
             let part = to.deletingLastPathComponent().appending(path: "winrunner-\(UUID().uuidString.prefix(8))")
-            defer { try? fm.removeItem(at: part) }
+            let old = part.appendingPathExtension("old")
+            defer { [part, old].forEach { try? fm.removeItem(at: $0) } }
             try fm.copyItem(at: from, to: part)
-            if fm.fileExists(atPath: to.path) { try fm.removeItem(at: to) }
+            if isThere { try fm.moveItem(at: to, to: old) }
             try fm.moveItem(at: part, to: to)
             try Data(version.utf8).write(to: marker, options: .atomic)
             changed = true

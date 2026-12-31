@@ -14,35 +14,47 @@ enum CommandTab {
     /// Command+Tab, Command+Shift+Tab
     private nonisolated static let keys: [Int32] = [1, 2]
 
-    /// 시스템에 이 함수가 없으면 false. 그때는 Option+Tab만 쓴다.
-    @discardableResult
-    nonisolated static func setMac(enabled: Bool) -> Bool {
-        typealias Function = @convention(c) (Int32, Bool) -> Int32
-        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSSetSymbolicHotKeyEnabled") else { return false }
-        let set = unsafeBitCast(symbol, to: Function.self)
-        return keys.allSatisfy { set($0, enabled) == 0 }
+    nonisolated static var isMacEnabled: Bool { enabled(keys).count == keys.count }
+
+    /// 끄기 전에 켜져 있던 것을 적어 두는 이름. 다른 창 전환 앱이 이미 꺼 둔 것까지 켜지 않으려고 적는다.
+    private static let saved = "commandTab.mac"
+    private static var taken: [Int32]?
+
+    /// 앱을 켤 때 부른다. 지난번에 되돌리지 못하고 꺼졌으면 되돌리고, 아니면 맥의 설정을 건드리지 않는다.
+    static func restoreIfNeeded() {
+        let store = UserDefaults.standard
+        if let left = store.array(forKey: saved) as? [Int] { set(left.map(Int32.init), enabled: true) }
+        // 이 기록이 없던 옛 버전이 끈 채로 멈췄을 수 있어 처음 한 번은 켠다.
+        else if !store.bool(forKey: saved + ".known") { set(keys, enabled: true) }
+        store.removeObject(forKey: saved)
+        store.set(true, forKey: saved + ".known")
     }
 
-    nonisolated static var isMacEnabled: Bool {
-        typealias Function = @convention(c) (Int32) -> Bool
-        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSIsSymbolicHotKeyEnabled") else { return true }
-        return keys.allSatisfy(unsafeBitCast(symbol, to: Function.self))
+    static func giveBack() {
+        guard let old = taken else { return }
+        set(old, enabled: true)
+        taken = nil
+        UserDefaults.standard.removeObject(forKey: saved)
     }
 
     /// Option+Esc(말하기, 자동 완성)와 Command+Esc(게임 오버레이). 켜져 있으면 창 전환 화면의 Esc를 맥이 먼저 가져간다.
     private nonisolated static let escapes: [Int32] = [58, 177, 260]
     private static var takenEscapes: [Int32] = []
 
-    private nonisolated static var enabledEscapes: [Int32] {
+    private nonisolated static var enabledEscapes: [Int32] { enabled(escapes) }
+
+    private nonisolated static func enabled(_ keys: [Int32]) -> [Int32] {
         typealias Function = @convention(c) (Int32) -> Bool
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSIsSymbolicHotKeyEnabled") else { return [] }
-        return escapes.filter(unsafeBitCast(symbol, to: Function.self))
+        return keys.filter(unsafeBitCast(symbol, to: Function.self))
     }
 
-    private nonisolated static func set(_ keys: [Int32], enabled: Bool) {
+    /// 시스템에 이 함수가 없으면 false. 그때는 Option+Tab만 쓴다.
+    @discardableResult
+    private nonisolated static func set(_ keys: [Int32], enabled: Bool) -> Bool {
         typealias Function = @convention(c) (Int32, Bool) -> Int32
-        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSSetSymbolicHotKeyEnabled") else { return }
-        keys.forEach { _ = unsafeBitCast(symbol, to: Function.self)($0, enabled) }
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSSetSymbolicHotKeyEnabled") else { return false }
+        return keys.map { unsafeBitCast(symbol, to: Function.self)($0, enabled) == 0 }.allSatisfy { $0 }
     }
 
     /// 창 전환 화면이 떠 있는 동안만 끈다. 되돌려 줄 프로세스가 없으면 끄지 않는다.
@@ -59,23 +71,27 @@ enum CommandTab {
 
     /// 되돌려 줄 프로세스를 띄우지 못하면 끄지 않는다.
     static func takeOver() -> Bool {
+        let old = taken ?? enabled(keys)
         if lifeline == nil {
             let process = Process(), pipe = Pipe()
             process.executableURL = Bundle.main.executableURL
-            process.arguments = [guardArgument]
+            process.arguments = [guardArgument] + old.map(String.init)
             process.standardInput = pipe
             guard (try? process.run()) != nil else { return false }
             lifeline = pipe
         }
-        return setMac(enabled: false)
+        taken = old
+        UserDefaults.standard.set(old.map(Int.init), forKey: saved)
+        return set(keys, enabled: false)
     }
 
     /// 앱이 끝나 파이프가 끊길 때까지 기다렸다가 되돌린다.
     nonisolated static func runGuard() {
         signal(SIGINT, SIG_IGN)
-        let escapes = enabledEscapes // 사용자가 원래 꺼 둔 것은 켜지 않는다.
+        // 사용자가 원래 꺼 둔 것은 켜지 않는다.
+        let escapes = enabledEscapes, tabs = CommandLine.arguments.compactMap { Int32($0) }.filter(keys.contains)
         _ = try? FileHandle.standardInput.readToEnd()
-        setMac(enabled: true)
+        set(tabs, enabled: true)
         set(escapes, enabled: true)
     }
 }

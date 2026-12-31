@@ -14,7 +14,9 @@ public enum Isolation {
     /// 드라이브 링크는 지우고, 사용자 폴더 링크는 보틀 안의 빈 폴더로 바꾼다.
     static func disconnect(prefix: URL) throws {
         let fm = FileManager.default
-        for link in links(in: prefix) {
+        let found = links(in: prefix)
+        guard !found.isEmpty else { return } // 프로그램을 켤 때마다 하는 일이라, 지운 것이 있을 때만 다시 살핀다.
+        for link in found {
             try fm.removeItem(at: link.url)
             if !link.relative.hasPrefix("dosdevices/") {
                 try fm.createDirectory(at: link.url, withIntermediateDirectories: false)

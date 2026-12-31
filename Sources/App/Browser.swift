@@ -29,9 +29,13 @@ final class BrowserModel: NSObject {
     @ObservationIgnored private var downloads: [ObjectIdentifier: (download: WKDownload, item: UUID)] = [:]
     @ObservationIgnored private var wanted: URL?
 
+    /// 게임이나 윈도우 프로그램이 연 창인지. 거기서 열린 새 창도 그렇다.
+    private let isFromProgram: Bool
+
     /// 새 창으로 열리는 링크는 WebKit이 준 설정을 그대로 써야 한다.
-    init(mode: WindowsMode, configuration: WKWebViewConfiguration? = nil) {
+    init(mode: WindowsMode, configuration: WKWebViewConfiguration? = nil, isFromProgram: Bool = false) {
         self.mode = mode
+        self.isFromProgram = isFromProgram
         let settings = configuration ?? WKWebViewConfiguration()
         view = WKWebView(frame: .zero, configuration: settings)
         super.init()
@@ -87,8 +91,10 @@ final class BrowserModel: NSObject {
 
     /// 게임의 계정 연결 페이지는 숨은 틀(iframe)로 127.0.0.1에서 기다리는 게임에 결과를 알린다. 윈도우 브라우저는 이것을 허용하지만
     /// WebKit은 https 페이지 안의 http라서 막으므로, 같은 요청을 대신 보낸다. 받은 내용은 쓰지 않는다. 주소에 로그인 정보가 들 수 있어 기록하지 않는다.
-    private func answerProgram(_ request: URLRequest) {
-        guard request.httpMethod == "GET" else { return }
+    /// 아무 웹페이지나 맥에서 도는 다른 서버를 부르지 못하게, 프로그램이 연 창에서 이 윈도우의 프로그램이 기다리는 포트로만 보낸다.
+    private func answerProgram(_ request: URLRequest) async {
+        guard isFromProgram, request.httpMethod == "GET", let port = request.url?.port, let runner = mode?.runner,
+              await Task.detached(operation: { runner.isListening(on: port) }).value else { return }
         var request = request
         request.timeoutInterval = 10
         let settings = URLSessionConfiguration.ephemeral
@@ -134,7 +140,7 @@ extension BrowserModel: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
             return .cancel
         }
         if let frame = action.targetFrame, !frame.isMainFrame, action.sourceFrame.securityOrigin.protocol == "https", WebAddress.isLoopback(url) {
-            answerProgram(action.request)
+            await answerProgram(action.request)
             return .cancel
         }
         return action.shouldPerformDownload ? .download : .allow
@@ -169,7 +175,7 @@ extension BrowserModel: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
                  windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard let mode else { return nil }
-        let model = BrowserModel(mode: mode, configuration: configuration)
+        let model = BrowserModel(mode: mode, configuration: configuration, isFromProgram: isFromProgram)
         mode.openShell(.browser(model))
         return model.view
     }

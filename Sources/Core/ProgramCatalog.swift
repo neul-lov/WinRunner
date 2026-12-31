@@ -43,6 +43,12 @@ public struct BottleProgram: Equatable, Sendable, Identifiable {
         }
     }
 
+    func named(_ name: String) -> BottleProgram {
+        var copy = BottleProgram(name: name, kind: kind, command: command, arguments: arguments, iconPath: iconPath, iconIndex: iconIndex)
+        copy.target = target
+        return copy
+    }
+
     /// 이 실행 파일의 창이 이 프로그램의 것인지. 작업 표시줄에서 고정한 단추와 열린 창을 하나로 묶는다.
     public func owns(executable: String) -> Bool {
         let app = executable.lowercased(), own = (target ?? command).lowercased()
@@ -99,14 +105,30 @@ public struct ProgramCatalog: Equatable, Sendable {
     public init(bottle: Bottle) {
         let files = BottleFiles(bottle: bottle)
         let menus = ["ProgramData"] + files.users.map { "users/\($0)/AppData/Roaming" }
-        var seen = Set<String>()
+        var found: [(program: BottleProgram, folder: String)] = [], seen = Set<String>()
         for menu in menus {
             let folder = files.drive.appending(path: menu + "/Microsoft/Windows/Start Menu/Programs")
             guard let items = FileManager.default.enumerator(atPath: folder.path) else { continue }
             for case let item as String in items where ["lnk", "url"].contains(URL(filePath: item).pathExtension.lowercased()) {
-                let program = BottleProgram(file: folder.appending(path: item), in: files)
-                if seen.insert(program.name).inserted { installed.append(program) }
+                let file = folder.appending(path: item), program = BottleProgram(file: file, in: files)
+                // 모든 사용자용과 내 메뉴에 똑같은 바로가기가 함께 있으면 하나만 보인다.
+                let place = (try? Data(contentsOf: file)).flatMap { item.lowercased().hasSuffix("lnk") ? Shortcut(lnk: $0) : Shortcut(url: $0) }?.place ?? program.id
+                if seen.insert(program.name + "\u{1}" + place).inserted { found.append((program, URL(filePath: "/" + item).deletingLastPathComponent().lastPathComponent)) }
             }
+        }
+        // 이름은 같은데 다른 것을 여는 바로가기는 폴더 이름을 붙여 모두 보인다. 그래도 같으면 번호를 붙인다.
+        let count = Dictionary(found.map { ($0.program.name, 1) }, uniquingKeysWith: +)
+        var used = Set(count.filter { $0.value == 1 }.keys)
+        for (program, folder) in found {
+            var name = program.name
+            if count[name]! > 1 {
+                let base = ["", "/", name].contains(folder) ? name : "\(name) (\(folder))"
+                name = base
+                var number = 2
+                while used.contains(name) { name = "\(base) \(number)"; number += 1 }
+                used.insert(name)
+            }
+            installed.append(program.named(name))
         }
         installed.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
@@ -116,6 +138,8 @@ public struct ProgramCatalog: Equatable, Sendable {
 struct Shortcut: Equatable {
     var icon: Icon?
     var target: String?
+    /// 무엇을 여는지. 같은 이름의 바로가기가 같은 것인지 볼 때 쓴다.
+    var place: String?
     struct Icon: Equatable { var path: String; var index: Int }
 
     /// 인터넷 바로가기. 스팀 게임의 바탕화면 아이콘이 이 형식이다.
@@ -125,7 +149,8 @@ struct Shortcut: Equatable {
             let pair = line.split(separator: "=", maxSplits: 1).map(String.init)
             if pair.count == 2 { values[pair[0].lowercased()] = pair[1] }
         }
-        guard values["url"] != nil else { return nil }
+        guard let url = values["url"] else { return nil }
+        place = url
         icon = values["iconfile"].map { Icon(path: $0, index: values["iconindex"].flatMap(Int.init) ?? 0) }
     }
 
@@ -164,6 +189,7 @@ struct Shortcut: Equatable {
             at = end
         }
         self.target = target.flatMap { $0.isEmpty ? nil : $0 }
+        place = self.target.map { ($0 + "\u{1}" + (strings[5] ?? "")).lowercased() }
         if let path = strings[6] ?? target, !path.isEmpty {
             icon = Icon(path: path, index: strings[6] == nil ? 0 : Int(Int32(truncatingIfNeeded: rawIndex)))
         }

@@ -75,7 +75,44 @@ public struct BottleFiles: Sendable {
                 let v = try? url.resourceValues(forKeys: keys)
                 return Item(url: url, isFolder: v?.isDirectory ?? false, size: v?.fileSize ?? 0, modified: v?.contentModificationDate ?? .distantPast)
             }
-            .sorted { $0.isFolder != $1.isFolder ? $0.isFolder : $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            .sorted(by: Order().comes)
+    }
+
+    /// 탐색기의 정렬. 폴더는 늘 먼저 온다.
+    public struct Order: Equatable, Sendable {
+        public enum Key: String, CaseIterable, Sendable { case name, date, size }
+        public var key = Key.name
+        public var isReversed = false
+        public init() {}
+
+        /// 같은 기준을 다시 고르면 거꾸로 한다. 날짜와 크기는 새것과 큰 것부터 보여 준다.
+        public mutating func choose(_ new: Key) {
+            isReversed = new == key ? !isReversed : new != .name
+            key = new
+        }
+
+        public func comes(_ a: Item, before b: Item) -> Bool {
+            if a.isFolder != b.isFolder { return a.isFolder }
+            let (x, y) = isReversed ? (b, a) : (a, b)
+            switch key {
+            case .date where a.modified != b.modified: return x.modified < y.modified
+            case .size where a.size != b.size && !a.isFolder: return x.size < y.size
+            case .name: return x.name.localizedStandardCompare(y.name) == .orderedAscending
+            default: return a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+        }
+    }
+
+    /// 이름을 바꿀 때 실수로 확장자를 빠뜨리면 프로그램이나 문서로 열 수 없으므로 원래 것을 붙여 준다.
+    /// '게임 1.2'의 .2처럼 확장자로 보이지 않는 것은 빠뜨린 것으로 본다. 확장자를 일부러 바꾼 것은 그대로 둔다.
+    public static func keepingType(of old: String, in new: String) -> String {
+        let new = new.trimmingCharacters(in: .whitespaces)
+        let type = (old as NSString).pathExtension, typed = (new as NSString).pathExtension
+        guard !type.isEmpty, !new.isEmpty, typed.caseInsensitiveCompare(type) != .orderedSame, !new.lowercased().hasPrefix(old.lowercased()) else { return new }
+        // 실행하는 파일은 조금이라도 헷갈리면 붙인다. 빠지면 켤 수 없다.
+        let runs = ["exe", "msi", "lnk", "url", "bat", "cmd"].contains(type.lowercased())
+        let looksReal = typed.wholeMatch(of: /[A-Za-z][A-Za-z0-9]{0,4}|7z|3gp/) != nil
+        return runs || !looksReal ? new + "." + type : new
     }
 
     // MARK: 바꾸기

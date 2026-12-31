@@ -139,7 +139,7 @@ final class AppModel {
     private func enterHere() {
         guard !windowsMode.isOn else { return }
         // 새로 연 앱은 바로 윈도우 화면으로 간다. 윈도우 프로그램은 앱과 따로 돌아 그대로 남는다.
-        if busy == nil, !windowsMode.isDownloading, AppUpdate.restartIfNeeded() { return }
+        if busy == nil, !windowsMode.isBusy, AppUpdate.restartIfNeeded() { return }
         guard busy == nil, let bottle = selected else {
             openManager()
             if busy == nil, bottles.isEmpty { createWindows() }

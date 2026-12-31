@@ -121,6 +121,20 @@ enum SelfTest {
         case "backdrop": // 쓸어넘기기에 치워 둔 것이 모두 돌아왔는지
             print("backdrop", ([mode.desktop, mode.taskbar].compactMap { $0 } + mode.shellWindows).map { $0.alphaValue > 0 })
         case "copy": mode.clipboard = (words.dropFirst(2).compactMap { name in mode.files?.drive.appending(path: name) }, words[1] == "move")
+        case "explore": // 마지막 탐색기에서: arrow <칸> [shift] | click <순서> [shift|command] | sort <name|date|size> | find <글자> | list <0|1>
+            guard case .explorer(let m)? = mode.shellWindows.last(where: { $0.kind.name == "explorer" })?.kind else { return print("no explorer") }
+            let ids = m.shown.map(\.id), shift = words.last == "shift"
+            switch words.count > 1 ? words[1] : "" {
+            case "arrow": m.picked.move(Int(words[2])!, in: ids, extending: shift)
+            case "click": m.picked.click(ids[Int(words[2])!], in: ids, toggling: words.last == "command", extending: shift)
+            case "sort": BottleFiles.Order.Key(rawValue: words[2]).map { m.order.choose($0) }
+            case "find": m.query = words.dropFirst(2).joined(separator: " ")
+            case "list": m.asList = words[2] == "1"
+            case "rename": if let url = m.selected.first { mode.rename(url, to: words.dropFirst(2).joined(separator: " ")) }
+            default: break
+            }
+            print("explore", m.shown.map { (m.selection.contains($0.id) ? "*" : "") + $0.name }, "selected", m.selected.count, "columns", m.columns)
+        case "works": print("works", mode.works.map(\.name), "toast", mode.toast ?? "-", "busy", mode.isBusy)
         case "paste": if let folder = mode.files?.folder(at: words[1]) { mode.paste(into: folder) }
         case "startmenu": mode.toggle(.start)
         case "shutdown": mode.shutDownWindows()

@@ -41,9 +41,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         AppUpdate.remember()
         #if DEBUG
         SelfTest.hideIfAsked()
-        if !SelfTest.isInvisible { CommandTab.setMac(enabled: true) }
+        if !SelfTest.isInvisible { CommandTab.restoreIfNeeded() }
         #else
-        CommandTab.setMac(enabled: true)
+        CommandTab.restoreIfNeeded()
         #endif
         ModeSignal.publish(windowsMode: false)
         model.openManager = { [weak self] in self?.showManager() }
@@ -107,7 +107,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// 앱을 끝내면 윈도우에서 도는 것도 모두 끈다. 새 버전으로 바꿔 열 때와, 맥을 끄거나 로그아웃할 때는 막지 않는다.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let isLogout = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) != nil
-        return !AppUpdate.isRestarting && !isLogout && model.shutDownIfRunning() ? .terminateCancel : .terminateNow
+        if AppUpdate.isRestarting || isLogout { return .terminateNow }
+        return model.shutDownIfRunning() || model.windowsMode.waitsForWork() ? .terminateCancel : .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) { model.windowsMode.shutDown() }

@@ -43,6 +43,24 @@ func 진짜_보틀에서_맥_폴더가_닫혀_있다() async throws {
     #expect(try await type("C:\\inside.txt", with: runner).contains("INSIDE"))
     #expect(try await !type("C:\\leak.txt", with: runner).contains("SECRET"))
 
+    // 홈 폴더 밖(여기서는 맥의 임시 폴더)에도 쓰지 못해야 한다.
+    let outside = fm.temporaryDirectory.appending(path: "winrunner-outside-\(UUID().uuidString)")
+    try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: outside) }
+    try fm.createSymbolicLink(atPath: drive + "/outside", withDestinationPath: outside.path)
+    func write(_ path: String, with runner: WineRunner) async {
+        await withCheckedContinuation { done in
+            do { try runner.start("cmd.exe", arguments: ["/c", "echo x>" + path]) { _, _ in done.resume() } } catch {
+                Issue.record(error)
+                done.resume()
+            }
+        }
+    }
+    await write("C:\\written.txt", with: runner)
+    #expect(fm.fileExists(atPath: drive + "/written.txt"))
+    await write("C:\\outside\\a.txt", with: runner)
+    #expect(try fm.contentsOfDirectory(atPath: outside.path).isEmpty)
+
     // 실행한 뒤에도 USB 디스크나 z:가 다시 붙지 않아야 한다.
     #expect(try fm.contentsOfDirectory(atPath: bottle.prefix.path + "/dosdevices").filter { $0.contains("::") || $0 == "z:" || $0 == "d:" } == [])
     #expect(Isolation.outsideLinks(in: bottle.prefix).isEmpty)
@@ -56,4 +74,6 @@ func 진짜_보틀에서_맥_폴더가_닫혀_있다() async throws {
     let openRunner = WineRunner(workspace: ws, bottle: Bottle(config: open, directory: bottle.directory),
                                 engine: runner.engine)
     #expect(try await type("C:\\leak.txt", with: openRunner).contains("SECRET"))
+    await write("C:\\outside\\b.txt", with: openRunner)
+    #expect(try fm.contentsOfDirectory(atPath: outside.path) == ["b.txt"])
 }

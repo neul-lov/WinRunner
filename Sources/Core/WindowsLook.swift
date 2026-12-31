@@ -89,12 +89,23 @@ enum WindowsLook {
 extension WineRunner {
     private var lookMarker: URL { bottle.directory.appending(path: "look-version") }
 
+    /// 레지스트리에 등록한 Gecko의 판. 엔진이 바뀌면 파일의 자리도 달라지므로 다시 등록해야 옛 인터넷 화면이 나온다.
+    private var geckoMarker: URL { bottle.directory.appending(path: "gecko-version") }
+
     /// 아직 적용하지 않은 보틀에만 모양 설정을 넣는다. 그 뒤에 연 프로그램부터 보인다.
     public func applyWindowsLook() throws {
+        try applyLook()
+        let gecko = SharedRuntimes.registry(engine: engine.sharedData, prefix: bottle.prefix)
+        guard !gecko.isEmpty, (try? String(contentsOf: geckoMarker, encoding: .utf8)) != gecko else { return }
+        try prepare()
+        try importRegistry("Windows Registry Editor Version 5.00\r\n\r\n" + gecko.replacingOccurrences(of: "\n", with: "\r\n"), name: "인터넷 부품 등록")
+        try Data(gecko.utf8).write(to: geckoMarker, options: .atomic)
+    }
+
+    private func applyLook() throws {
         guard (try? String(contentsOf: lookMarker, encoding: .utf8)) != "\(WindowsLook.version)" else { return }
         try prepare()
-        try importRegistry(WindowsLook.registryFile + SharedRuntimes.registry(engine: engine.sharedData, prefix: bottle.prefix)
-            .replacingOccurrences(of: "\n", with: "\r\n"), name: "윈도우 모양 맞추기")
+        try importRegistry(WindowsLook.registryFile, name: "윈도우 모양 맞추기")
         try Data("\(WindowsLook.version)".utf8).write(to: lookMarker, options: .atomic)
     }
 }

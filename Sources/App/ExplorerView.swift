@@ -10,9 +10,17 @@ final class ExplorerModel {
     private(set) var items: [BottleFiles.Item] = []
     private(set) var back: [URL] = []
     private(set) var forward: [URL] = []
-    var selection = Set<String>()
+    var picked = FileSelection()
+    var selection: Set<String> {
+        get { picked.ids }
+        set { picked = FileSelection(newValue) }
+    }
     var renaming: String?
-    var query = ""
+    /// 찾는 말을 바꿔 가려진 파일은 고른 것에서도 뺀다. 보이지 않는 파일을 지우거나 옮기지 않게 한다.
+    var query = "" { didSet { if query != oldValue { picked.keep(shown.map(\.id)) } } }
+    var order = BottleFiles.Order() { didSet { items.sort(by: order.comes) } }
+    /// 큰 아이콘으로 볼 때 한 줄에 놓인 수
+    @ObservationIgnored var columns = 1
     var asList = false
     var address = ""
 
@@ -25,7 +33,7 @@ final class ExplorerModel {
 
     var title: String { folder.path == files.drive.path ? "로컬 디스크 (C:)" : Self.name(of: folder) }
     var shown: [BottleFiles.Item] { query.isEmpty ? items : items.filter { $0.name.localizedCaseInsensitiveContains(query) } }
-    var selected: [URL] { items.filter { selection.contains($0.id) }.map(\.url) }
+    var selected: [URL] { shown.filter { selection.contains($0.id) }.map(\.url) }
     var canGoUp: Bool { folder.path != files.drive.path }
 
     static func name(of folder: URL) -> String {
@@ -37,11 +45,11 @@ final class ExplorerModel {
         // 보고 있던 폴더가 지워졌으면 남아 있는 위쪽 폴더를 보여 준다.
         while canGoUp, !FileManager.default.fileExists(atPath: folder.path) { folder = folder.deletingLastPathComponent() }
         address = files.windowsPath(folder)
-        do { items = try files.list(folder) } catch {
+        do { items = try files.list(folder).sorted(by: order.comes) } catch {
             items = []
             mode?.show("폴더를 열지 못했습니다: \(error.localizedDescription)")
         }
-        selection.formIntersection(items.map(\.id))
+        picked.keep(shown.map(\.id))
     }
 
     func go(_ url: URL) {
@@ -122,6 +130,14 @@ struct ExplorerView: View {
                 ToolButton("character.cursor.ibeam", "이름 바꾸기", enabled: model.selection.count == 1) { model.renaming = model.selection.first }
                 ToolButton("trash", "맥 휴지통으로 옮기기", enabled: !model.selection.isEmpty) { mode.trash(model.selected) }
                 Divider().frame(height: 18)
+                Menu {
+                    ForEach(BottleFiles.Order.Key.allCases, id: \.self) { key in
+                        Button { model.order.choose(key) } label: {
+                            if model.order.key == key { Label(key.title, systemImage: model.order.isReversed ? "chevron.down" : "chevron.up") } else { Text(key.title) }
+                        }
+                    }
+                } label: { Label("정렬", systemImage: "arrow.up.arrow.down") }
+                    .menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 6)
                 ToolButton("square.and.arrow.down", "맥에서 파일 가져오기") { mode.importFromMac(into: model.folder) }
                 Spacer()
                 ToolButton(model.asList ? "square.grid.2x2" : "list.bullet", model.asList ? "큰 아이콘" : "자세히") { model.asList.toggle() }
@@ -147,7 +163,7 @@ struct ExplorerView: View {
         .focusEffectDisabled()
         .focused($focused)
         .onAppear { focused = true }
-        .onKeyPress(phases: .down) { press in key(press) }
+        .onKeyPress(phases: [.down, .repeat]) { press in key(press) }
         .onChange(of: mode.filesVersion) { model.reload() }
         .onChange(of: model.renaming) { if model.renaming == nil { focused = true } }
         // Wine 프로그램이 파일을 저장하고 돌아왔을 때 바로 보이게 한다.
@@ -157,6 +173,11 @@ struct ExplorerView: View {
     private func key(_ press: KeyPress) -> KeyPress.Result {
         guard model.renaming == nil else { return .ignored }
         let command = press.modifiers.contains(.command) || press.modifiers.contains(.control)
+        if !command, let steps = steps(press.key) {
+            model.picked.move(steps, in: model.shown.map(\.id), extending: press.modifiers.contains(.shift))
+            return .handled
+        }
+        guard press.phase == .down else { return .ignored }
         switch press.key {
         case .return where model.selection.count == 1: model.items.first { model.selection.contains($0.id) }.map(model.open)
         case .delete where press.modifiers.isEmpty: model.goUp()
@@ -169,6 +190,17 @@ struct ExplorerView: View {
         default: return .ignored
         }
         return .handled
+    }
+
+    /// 화살표 키가 몇 칸을 움직이는지. 자세히 보기에서는 위아래만 있다.
+    private func steps(_ key: KeyEquivalent) -> Int? {
+        switch key {
+        case .upArrow: model.asList ? -1 : -model.columns
+        case .downArrow: model.asList ? 1 : model.columns
+        case .leftArrow where !model.asList: -1
+        case .rightArrow where !model.asList: 1
+        default: nil
+        }
     }
 
     private func sidebar(_ theme: Theme) -> some View {
@@ -197,10 +229,11 @@ struct ExplorerView: View {
     }
 
     private func content(_ theme: Theme) -> some View {
+        ScrollViewReader { reader in
         ScrollView {
             if model.asList {
                 LazyVStack(spacing: 0) {
-                    row(theme, name: "이름", date: "수정한 날짜", size: "크기").foregroundStyle(theme.secondary).frame(height: 28)
+                    header(theme)
                     ForEach(model.shown) { item in
                         FileCell(item: item, files: model.files, isSelected: model.selection.contains(item.id), renaming: $model.renaming, asList: true, theme: theme)
                             .modifier(FileActions(item: item, model: model))
@@ -214,12 +247,15 @@ struct ExplorerView: View {
                             .modifier(FileActions(item: item, model: model))
                     }
                 }
+                .onGeometryChange(for: Int.self) { max(1, Int(($0.size.width + 6) / 106)) } action: { model.columns = $0 }
                 .padding(10)
             }
             if model.shown.isEmpty {
                 Text(model.query.isEmpty ? "이 폴더는 비어 있습니다." : "검색 결과가 없습니다.")
                     .font(.system(size: 12)).foregroundStyle(theme.secondary).padding(.top, 40).frame(maxWidth: .infinity)
             }
+        }
+        .onChange(of: model.picked.cursor) { if let id = model.picked.cursor { reader.scrollTo(id) } }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.layer)
@@ -235,15 +271,33 @@ struct ExplorerView: View {
         }
     }
 
-    private func row(_ theme: Theme, name: String, date: String, size: String) -> some View {
+    /// 누르면 그 기준으로 정렬하고, 다시 누르면 거꾸로 한다.
+    private func header(_ theme: Theme) -> some View {
         HStack {
-            Text(name).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 30)
-            Text(date).frame(width: 150, alignment: .leading)
-            Text(size).frame(width: 80, alignment: .trailing)
+            title(.name).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 30)
+            title(.date).frame(width: 150, alignment: .leading)
+            title(.size).frame(width: 80, alignment: .trailing)
         }
         .font(.system(size: 12))
+        .foregroundStyle(theme.secondary)
         .padding(.horizontal, 8)
+        .frame(height: 28)
     }
+
+    private func title(_ key: BottleFiles.Order.Key) -> some View {
+        Button { model.order.choose(key) } label: {
+            HStack(spacing: 4) {
+                Text(key.title)
+                if model.order.key == key { Image(systemName: model.order.isReversed ? "chevron.down" : "chevron.up").font(.system(size: 8)) }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private extension BottleFiles.Order.Key {
+    var title: String { switch self { case .name: "이름"; case .date: "수정한 날짜"; case .size: "크기" } }
 }
 
 extension WindowsMode {
@@ -252,15 +306,17 @@ extension WindowsMode {
         let (urls, moving) = clipboard
         if moving { self.clipboard = nil } // 두 번 붙여넣지 않게 먼저 비운다.
         // 게임 폴더처럼 큰 것을 복사하는 동안에도 화면이 멈추지 않게 뒤에서 한다.
+        let work = begin(moving ? "옮기는 중…" : "복사하는 중…", name: moving ? "파일 옮기기" : "파일 복사")
         Task {
             let slow = Task {
                 try await Task.sleep(for: .milliseconds(500))
-                show(moving ? "옮기는 중…" : "복사하는 중…", seconds: 3600)
+                showWork()
             }
             let problem = await Task.detached { () -> String? in
                 do { try files.paste(urls, into: folder, moving: moving); return nil } catch { return error.localizedDescription }
             }.value
             slow.cancel()
+            end(work)
             if let problem {
                 show(problem)
                 // 옮기지 못하고 남은 것은 다시 붙여넣을 수 있게 돌려놓는다.
@@ -278,10 +334,7 @@ extension WindowsMode {
 
     func rename(_ url: URL, to name: String) {
         guard let files else { return }
-        var name = name.trimmingCharacters(in: .whitespaces)
-        let type = url.pathExtension
-        // 확장자를 빠뜨리면 프로그램이나 문서로 열 수 없게 되므로 원래 것을 붙여 준다.
-        if !type.isEmpty, !url.hasDirectoryPath, !name.isEmpty, !name.contains(".") { name += "." + type }
+        let name = url.hasDirectoryPath ? name.trimmingCharacters(in: .whitespaces) : BottleFiles.keepingType(of: url.lastPathComponent, in: name)
         attempt { try files.rename(url, to: name) }
     }
 }
@@ -294,9 +347,8 @@ private struct FileActions: ViewModifier {
     func body(content: Content) -> some View {
         content
             .modifier(FileClick(open: { model.open(item) }) {
-                if NSEvent.modifierFlags.contains(.command) || NSEvent.modifierFlags.contains(.control) {
-                    model.selection.formSymmetricDifference([item.id])
-                } else { model.selection = [item.id] }
+                let keys = NSEvent.modifierFlags
+                model.picked.click(item.id, in: model.shown.map(\.id), toggling: keys.contains(.command) || keys.contains(.control), extending: keys.contains(.shift))
             })
             .contextMenu { FileMenu(url: item.url, open: { model.open(item) }, rename: { model.selection = [item.id]; model.renaming = item.id }) }
     }

@@ -26,14 +26,14 @@ public struct WineRunner: Sendable {
         let header = """
         보틀: \(bottle.name) (\(bottle.id))
         엔진: \(engine.manifest.name) \(engine.manifest.version)
-        실행: \(([program] + arguments).joined(separator: " "))
+        실행: \(([program] + arguments.map(LogFiles.shown)).joined(separator: " "))
         시작: \(Date().formatted(.iso8601))
         ----
 
         """
         try Data(header.utf8).write(to: log)
-        let output = try FileHandle(forWritingTo: log)
-        try output.seekToEnd()
+        LogFiles.tidy(workspace.logFiles(for: bottle)) { OpenFiles.paths(processes()) }
+        let output = try LogFiles.append(to: log), size = LogFiles.watch(log)
 
         let process = wineProcess([program] + arguments)
         process.currentDirectoryURL = startFolder(for: program)
@@ -41,17 +41,41 @@ public struct WineRunner: Sendable {
         process.standardError = output
         process.terminationHandler = { finished in
             let code = finished.terminationStatus
-            _ = try? output.seekToEnd()
+            size.cancel()
             try? output.write(contentsOf: Data("----\n종료: \(Date().formatted(.iso8601)), 코드 \(code)\n".utf8))
             try? output.close()
             onExit(code, log)
         }
-        try process.run()
+        do { try process.run() } catch {
+            size.cancel()
+            throw error
+        }
         return log
     }
 
+    /// 이 보틀에서 도는 모든 프로세스. Wine은 파일과 연결을 wineserver가 함께 들고 있어 그것도 든다.
+    private func processes() -> [pid_t] {
+        Leftovers.find(engine: engine.directory, bottle: bottle.directory)
+            + [Leftovers.server(program: engine.wineserver, bottle: bottle.prefix)].compactMap { $0 }
+    }
+
+    /// 이 보틀의 프로그램이 이 포트에서 연결을 기다리는지
+    public func isListening(on port: Int) -> Bool { OpenFiles.listeningPorts(processes()).contains(port) }
+
+    /// 프로그램 둘을 함께 켜도 같은 파일을 동시에 바꾸지 않게 한다.
+    private static let preparing = NSLock()
+
     /// 프로그램을 시작하기 전에 할 일. 꺼져 있던 보틀은 여기서 켜진다.
     func prepare() throws {
+        try Self.preparing.withLock { try prepareFiles() }
+        guard !isActive() else { return }
+        // Wine은 켜질 때마다 맥 이름(예: macbook.local)에서 도메인 'local'을 가져와 'wpad.local'이라는 프록시 서버를 찾는다.
+        // 없는 이름에도 주소를 돌려주는 통신사에서는 스팀 업데이트가 그 주소를 기다리다 멈추므로 도메인을 비운다.
+        try run(wineProcess(["reg.exe", "add", "HKLM\\System\\CurrentControlSet\\Services\\Tcpip\\Parameters",
+                             "/v", "Domain", "/d", "", "/f"]), name: "네트워크 준비", timeout: 60)
+    }
+
+    private func prepareFiles() throws {
         if !bottle.config.macFolderAccess {
             try Isolation.disconnect(prefix: bottle.prefix)
         }
@@ -59,12 +83,7 @@ public struct WineRunner: Sendable {
         KoreanFonts.linkFiles(prefix: bottle.prefix)
         KoreanFonts.linkSystemFonts(prefix: bottle.prefix, engine: engine.sharedData)
         try addGraphicsFiles()
-        try SharedRuntimes.install(engine: engine.sharedData, prefix: bottle.prefix)
-        guard !isActive() else { return }
-        // Wine은 켜질 때마다 맥 이름(예: macbook.local)에서 도메인 'local'을 가져와 'wpad.local'이라는 프록시 서버를 찾는다.
-        // 없는 이름에도 주소를 돌려주는 통신사에서는 스팀 업데이트가 그 주소를 기다리다 멈추므로 도메인을 비운다.
-        try run(wineProcess(["reg.exe", "add", "HKLM\\System\\CurrentControlSet\\Services\\Tcpip\\Parameters",
-                             "/v", "Domain", "/d", "", "/f"]), name: "네트워크 준비", timeout: 60)
+        try SharedRuntimes.install(engine: engine.sharedData, prefix: bottle.prefix, isActive: isActive)
     }
 
     /// Wine은 보틀의 시스템 폴더에 이름이 있는 DLL만 찾는다. DXMT가 더한 winemetal.dll은 보틀을 만들 때 들어가지 않으므로 넣어 준다.

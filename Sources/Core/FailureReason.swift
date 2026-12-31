@@ -5,8 +5,10 @@ public enum FailureReason {
     public static func find(in log: URL) -> String? {
         guard let file = try? FileHandle(forReadingFrom: log) else { return nil }
         defer { try? file.close() }
-        // 이유는 시작할 때나 끝날 때 적힌다. 로그가 아주 커도 앞의 일부만 읽는다.
-        guard let data = try? file.read(upToCount: 1 << 20) else { return nil }
+        // 이유는 시작할 때나 끝날 때 적힌다. 로그가 아주 커도 앞과 뒤의 1MB만 읽는다.
+        let part = 1 << 20
+        guard var data = try? file.read(upToCount: part), let size = try? file.seekToEnd() else { return nil }
+        if size > UInt64(part), (try? file.seek(toOffset: max(UInt64(part), size - UInt64(part)))) != nil, let end = try? file.readToEnd() { data += end }
         return find(in: String(decoding: data, as: UTF8.self))
     }
 
