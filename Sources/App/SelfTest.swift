@@ -142,6 +142,9 @@ enum SelfTest {
             default: break
             }
             print("explore", m.shown.map { (m.selection.contains($0.id) ? "*" : "") + $0.name }, "selected", m.selected.count, "columns", m.columns)
+        case "trash": mode.trash(words.dropFirst().compactMap { mode.files?.drive.appending(path: $0) }); print("trashed", mode.trashed.map { $0.map(\.old.lastPathComponent) }, "toast", mode.toast ?? "-")
+        case "untrash": mode.untrash(); print("trashed", mode.trashed.count, "toast", mode.toast ?? "-")
+        case "step": if case .viewer(let m)? = mode.shellWindows.last?.kind { m.step(Int(words[1])!); print("viewer", m.title) }
         case "works": print("works", mode.works.map(\.name), "toast", mode.toast ?? "-", "busy", mode.isBusy)
         case "paste": if let folder = mode.files?.folder(at: words[1]) { mode.paste(into: folder) }
         case "startmenu": mode.toggle(.start)

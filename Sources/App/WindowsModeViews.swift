@@ -185,7 +185,7 @@ struct DesktopView: View {
                             .frame(width: 92)
                             .modifier(FileClick(open: { mode.open(item.url) }) { selection = item.id })
                             // 바탕화면은 키보드를 받지 않으므로 이름은 탐색기에서 바꾼다.
-                            .contextMenu { FileMenu(url: item.url, open: { mode.open(item.url) }, rename: { mode.openExplorer(files.userFolder("Desktop")) }) }
+                            .contextMenu { FileMenu(urls: [item.url], open: { mode.open(item.url) }, rename: { mode.openExplorer(files.userFolder("Desktop")) }) }
                     }
                 }
                 .padding(.top, topInset + 8)
@@ -217,6 +217,7 @@ struct DesktopView: View {
             Button("새 폴더") { mode.attempt { try files.create(folder: true, named: "새 폴더", in: folder) } }
             Button("새 텍스트 문서") { mode.attempt { try files.create(folder: false, named: "새 텍스트 문서.txt", in: folder) } }
             Button("붙여넣기") { mode.paste(into: folder) }.disabled(mode.clipboard == nil)
+            if !mode.trashed.isEmpty { Button("지우기 취소") { mode.untrash() } }
             Divider()
             Button("맥에서 파일 가져오기…") { mode.importFromMac(into: folder) }
             Button("새로 고침") { mode.filesChanged() }
@@ -882,6 +883,7 @@ struct ProgramIcon: View {
             case .terminal: ("terminal.fill", Color(white: 0.2))
             case .browser: ("globe", Color(red: 0.05, green: 0.48, blue: 0.85))
             case .steam: ("arrow.down.circle.fill", Color(red: 0.10, green: 0.22, blue: 0.36))
+            case .viewer: ("photo.fill", Color(red: 0.18, green: 0.50, blue: 0.86))
             case .registry: ("square.stack.3d.up.fill", .cyan)
             case .installed, .files: ("app.fill", Color(red: 0.45, green: 0.55, blue: 0.68))
             }

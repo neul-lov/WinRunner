@@ -3,7 +3,7 @@ import Foundation
 /// 시작 메뉴나 바탕화면에서 실행할 수 있는 항목
 public struct BottleProgram: Equatable, Sendable, Identifiable {
     public enum Kind: Equatable, Sendable { case notepad, wordpad, files, minesweeper, tasks, control
-        case settings, terminal, registry, browser, steam, installed
+        case settings, terminal, registry, browser, steam, installed, viewer
     }
 
     public let name: String
@@ -69,6 +69,14 @@ public struct BottleProgram: Equatable, Sendable, Identifiable {
         }
         if started { words.append(word) }
         return (words.first ?? text, Array(words.dropFirst()))
+    }
+
+    /// 시작 메뉴에서 찾는 말에 맞는지. 진짜 윈도우의 영어 이름으로 찾아도 나온다.
+    public func matches(_ text: String) -> Bool {
+        if name.localizedCaseInsensitiveContains(text) { return true }
+        let other: [Kind: String] = [.notepad: "notepad", .wordpad: "wordpad", .files: "explorer 내 컴퓨터 내 pc", .minesweeper: "minesweeper", .tasks: "taskmgr task manager", .control: "control panel",
+                                     .settings: "settings", .terminal: "cmd command prompt 터미널", .registry: "regedit registry", .browser: "browser internet 브라우저 웹"]
+        return kind != .installed && other[kind]?.contains(text.lowercased()) == true
     }
 
     /// Wine에 들어 있는 프로그램

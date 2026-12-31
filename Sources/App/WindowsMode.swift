@@ -51,6 +51,8 @@ final class WindowsMode {
     /// 바탕화면과 탐색기가 다시 읽어야 할 때 올라간다.
     private(set) var filesVersion = 0
     var clipboard: (urls: [URL], moving: Bool)?
+    /// 휴지통으로 옮긴 것. 한 번에 옮긴 것끼리 묶어, 마지막 것부터 되돌린다.
+    var trashed: [[(trashed: URL, old: URL)]] = []
 
     @ObservationIgnored private(set) var runner: WineRunner?
     @ObservationIgnored private(set) var helper: BottleHelper?
@@ -133,6 +135,7 @@ final class WindowsMode {
             knownTray = []
             trayImages = [:]
             clipboard = nil
+            trashed = []
         }
         askedIcons = Set(icons.keys)
         iconRequests = [:]
@@ -293,7 +296,7 @@ final class WindowsMode {
             case .explorer(let model): value = model.folder.path
             case .browser(let model): value = WebAddress.site(of: model.address)
             case .settings: value = ""
-            case .run, .tasks: return nil
+            case .run, .tasks, .viewer: return nil
             }
             return SavedWindow(kind: window.kind.name, value: value, frame: window.normalFrame, isMinimized: window.isMinimizedInMode, isMaximized: window.isMaximizedInMode)
         }
@@ -322,8 +325,8 @@ final class WindowsMode {
         var stack: [Entry], bar: [Int]
     }
     private var orderKey: String { "shell.order." + (runner?.bottle.id ?? "") }
-    /// 다시 열 창. 실행 창과 작업 관리자는 다시 열지 않는다.
-    private var savedKinds: [ShellWindow] { shellWindows.filter { switch $0.kind { case .run, .tasks: false; default: true } } }
+    /// 다시 열 창. 실행 창과 작업 관리자, 보던 그림은 다시 열지 않는다.
+    private var savedKinds: [ShellWindow] { shellWindows.filter { switch $0.kind { case .run, .tasks, .viewer: false; default: true } } }
 
     private func restoreOrder() {
         guard let data = UserDefaults.standard.data(forKey: orderKey), let saved = try? JSONDecoder().decode(SavedOrder.self, from: data) else { return }
@@ -526,8 +529,14 @@ final class WindowsMode {
         guard let files else { return }
         var isFolder: ObjCBool = false
         FileManager.default.fileExists(atPath: file.path, isDirectory: &isFolder)
-        if isFolder.boolValue { openExplorer(file) } else { run(BottleProgram(file: file, in: files)) }
+        if isFolder.boolValue { openExplorer(file) }
+        else if Archive.opens(file) { unpack(file) }
+        else if ViewerModel.Content(file) != nil, files.contains(file) { openShell(.viewer(ViewerModel(file: file, files: files))) }
+        else { openInWindows(file) }
     }
+
+    /// 윈도우가 정한 프로그램으로 연다.
+    func openInWindows(_ file: URL) { if let files { run(BottleProgram(file: file, in: files)) } }
 
     func openExplorer(_ folder: URL? = nil) {
         guard let files else { return }
@@ -537,7 +546,7 @@ final class WindowsMode {
     func openShell(_ kind: ShellWindow.Kind) {
         closeFlyout()
         switch kind {
-        case .explorer, .browser: break // 여러 개를 열 수 있다.
+        case .explorer, .browser, .viewer: break // 여러 개를 열 수 있다.
         default: if let open = shellWindows.first(where: { $0.kind.name == kind.name }) { return bring(.shell(open)) }
         }
         guard let area = desktop.map({ workArea(in: $0.frame) }) else { return }
@@ -818,6 +827,9 @@ final class WindowsMode {
 
     /// 하는 중인 일을 알리는 글. 다른 알림이 덮거나 창이 떠도 끝날 때까지 다시 보여 준다.
     func showWork() { if let work = works.last { show(work.text, seconds: 3600, progress: true) } }
+
+    /// 일이 끝나 창으로 결과를 보여 줄 때는 알리는 글을 치운다.
+    func hideWork() { if toastIsProgress { works.isEmpty ? hideToast() : showWork() } }
 
     /// 앱을 끝내려 할 때 하던 일이 있으면 어떻게 할지 묻는다. 끝내지 말아야 하면 true.
     func waitsForWork() -> Bool {

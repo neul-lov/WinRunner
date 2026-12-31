@@ -7,25 +7,26 @@ import SwiftUI
 @MainActor @Observable
 final class ShellWindow: NSPanel {
     enum Kind {
-        case explorer(ExplorerModel), browser(BrowserModel), tasks(TaskManagerModel), settings, run
+        case explorer(ExplorerModel), browser(BrowserModel), tasks(TaskManagerModel), viewer(ViewerModel), settings, run
 
         var name: String {
-            switch self { case .explorer: "explorer"; case .browser: "browser"; case .tasks: "tasks"; case .settings: "settings"; case .run: "run" }
+            switch self { case .explorer: "explorer"; case .browser: "browser"; case .tasks: "tasks"; case .viewer: "viewer"; case .settings: "settings"; case .run: "run" }
         }
         @MainActor var title: String {
-            switch self { case .explorer(let model): model.title; case .browser(let model): model.title; case .tasks: "작업 관리자"; case .settings: "설정"; case .run: "실행" }
+            switch self { case .explorer(let model): model.title; case .browser(let model): model.title; case .tasks: "작업 관리자"; case .viewer(let model): model.title; case .settings: "설정"; case .run: "실행" }
         }
         var size: NSSize {
             switch self {
             case .explorer: NSSize(width: 980, height: 600)
             case .browser: NSSize(width: 1180, height: 760)
             case .tasks: NSSize(width: 960, height: 640)
+            case .viewer: NSSize(width: 980, height: 680)
             case .settings: NSSize(width: 900, height: 600)
             case .run: NSSize(width: 420, height: 190)
             }
         }
         var icon: BottleProgram.Kind {
-            switch self { case .explorer: .files; case .browser: .browser; case .tasks: .tasks; case .settings: .settings; case .run: .terminal }
+            switch self { case .explorer: .files; case .browser: .browser; case .tasks: .tasks; case .viewer: .viewer; case .settings: .settings; case .run: .terminal }
         }
     }
 
@@ -86,7 +87,7 @@ final class ShellWindow: NSPanel {
     override func resignKey() { super.resignKey(); isKey = false }
 
     override func close() {
-        switch kind { case .browser(let model): model.stop(); case .tasks(let model): model.stop(); default: break }
+        switch kind { case .browser(let model): model.stop(); case .tasks(let model): model.stop(); case .viewer(let model): model.stop(); default: break }
         super.close()
         mode?.shellClosed(self)
         // 창과 그 안의 화면이 서로를 붙잡고 있어, 끊지 않으면 닫은 창이 앱을 끌 때까지 남아 계속 폴더를 읽는다.
@@ -195,6 +196,7 @@ private struct ShellWindowView: View {
                 case .explorer(let model): ExplorerView(model: model)
                 case .browser(let model): BrowserView(model: model)
                 case .tasks(let model): TaskManagerView(model: model)
+                case .viewer(let model): ViewerView(model: model)
                 case .settings: SettingsView()
                 case .run: RunView(window: window)
                 }

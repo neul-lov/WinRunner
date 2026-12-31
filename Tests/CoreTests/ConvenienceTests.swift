@@ -1,0 +1,101 @@
+import Foundation
+import Testing
+@testable import Core
+
+private func drive() throws -> (BottleFiles, URL) {
+    let bottle = try makeBottle()
+    let downloads = bottle.prefix.appending(path: "drive_c/users/\(NSUserName())/Downloads", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+    let files = BottleFiles(bottle: bottle)
+    return (files, files.userFolder("Downloads"))
+}
+
+@discardableResult private func tool(_ path: String, _ arguments: [String], in folder: URL) throws -> Int32 {
+    let process = Process()
+    process.executableURL = URL(filePath: path)
+    process.arguments = arguments
+    process.currentDirectoryURL = folder
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    process.waitUntilExit()
+    return process.terminationStatus
+}
+
+/// 압축하지 않은 zip. 이름을 바이트 그대로, UTF-8 표시 없이 넣는다.
+private func zip(_ names: [Data]) -> Data {
+    func n(_ value: Int, _ size: Int) -> Data { Data((0..<size).map { UInt8(truncatingIfNeeded: value >> (8 * $0)) }) }
+    var out = Data(), list = Data()
+    for name in names {
+        let common = n(20, 2) + n(0, 2) + n(0, 2) + n(0, 4) + n(0, 4) + n(0, 4) + n(0, 4) + n(name.count, 2) + n(0, 2)
+        list += n(0x0201_4B50, 4) + n(20, 2) + common + n(0, 2) + n(0, 2) + n(0, 2) + n(0, 4) + n(out.count, 4) + name
+        out += n(0x0403_4B50, 4) + common + name
+    }
+    return out + list + n(0x0605_4B50, 4) + n(0, 4) + n(names.count, 2) + n(names.count, 2) + n(list.count, 4) + n(out.count, 4) + n(0, 2)
+}
+
+@Test func unpacksIntoOneNewFolder() throws {
+    let (files, folder) = try drive(), source = folder.appending(path: "src")
+    try FileManager.default.createDirectory(at: source.appending(path: "게임/data"), withIntermediateDirectories: true)
+    try Data("a".utf8).write(to: source.appending(path: "게임/data/a.txt"))
+    try Data("b".utf8).write(to: source.appending(path: "b.txt"))
+    for (name, what) in [("하나.zip", ["게임"]), ("둘.zip", ["게임", "b.txt"]), ("셋.tar.gz", ["b.txt"]), ("넷.7z", ["게임", "b.txt"])] {
+        #expect(try tool("/usr/bin/bsdtar", ["-a", "-cf", folder.appending(path: name).path] + what, in: source) == 0)
+    }
+    // 폴더 하나만 들었으면 그 폴더가, 아니면 압축 파일 이름의 폴더가 생긴다.
+    #expect(try Archive.unpack(folder.appending(path: "하나.zip"), in: files).lastPathComponent == "게임")
+    #expect(try Archive.unpack(folder.appending(path: "하나.zip"), in: files).lastPathComponent == "게임 (2)")
+    let two = try Archive.unpack(folder.appending(path: "둘.zip"), in: files)
+    #expect(two.lastPathComponent == "둘")
+    #expect(try String(contentsOf: two.appending(path: "게임/data/a.txt"), encoding: .utf8) == "a")
+    #expect(try Archive.unpack(folder.appending(path: "셋.tar.gz"), in: files).lastPathComponent == "셋")
+    #expect(try Archive.unpack(folder.appending(path: "넷.7z"), in: files).lastPathComponent == "넷")
+    #expect(!Archive.opens(URL(filePath: "/a/사진.png")) && !Archive.opens(URL(filePath: "/a/기록.gz")))
+}
+
+@Test func readsKoreanZipNames() throws {
+    let (files, folder) = try drive(), korean = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.dosKorean.rawValue)))
+    for (name, encoding) in [("옛날.zip", korean), ("맥.zip", .utf8)] {
+        let file = folder.appending(path: name)
+        try zip(["설명서.txt", "뷁 저장.txt"].map { $0.data(using: encoding)! }).write(to: file)
+        let names = try FileManager.default.contentsOfDirectory(atPath: Archive.unpack(file, in: files).path).map(\.precomposedStringWithCanonicalMapping)
+        #expect(Set(names) == ["설명서.txt", "뷁 저장.txt"])
+    }
+}
+
+@Test func unpackingStaysInsideAndLeavesNothingBehind() throws {
+    let (files, folder) = try drive(), source = folder.appending(path: "src"), outside = files.drive.deletingLastPathComponent().appending(path: "outside")
+    try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: source.appending(path: "link"), withDestinationURL: outside)
+    try Data("x".utf8).write(to: source.appending(path: "뭐?.txt"))
+    try tool("/usr/bin/bsdtar", ["-a", "-cf", folder.appending(path: "링크.tar").path, "link", "뭐?.txt"], in: source)
+    let made = try Archive.unpack(folder.appending(path: "링크.tar"), in: files)
+    let left = try FileManager.default.contentsOfDirectory(atPath: made.path).map(\.precomposedStringWithCanonicalMapping)
+    #expect(left == ["뭐_.txt"])
+    // 위로 나가는 이름은 어디에도 쓰지 않는다.
+    try zip([Data("../../../../../outside/evil.txt".utf8), Data("ok.txt".utf8)]).write(to: folder.appending(path: "나쁨.zip"))
+    _ = try? Archive.unpack(folder.appending(path: "나쁨.zip"), in: files)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
+    try Data("이것은 압축 파일이 아님".utf8).write(to: folder.appending(path: "가짜.zip"))
+    #expect(throws: Archive.Problem.self) { try Archive.unpack(folder.appending(path: "가짜.zip"), in: files) }
+    #expect(try !FileManager.default.contentsOfDirectory(atPath: folder.path).contains { $0.hasPrefix(".winrunner") })
+}
+
+@Test func asksForThePassword() throws {
+    let (files, folder) = try drive()
+    try Data("비밀".utf8).write(to: folder.appending(path: "a.txt"))
+    try #require(try tool("/usr/bin/zip", ["-P", "1234", "잠김.zip", "a.txt"], in: folder) == 0)
+    let file = folder.appending(path: "잠김.zip")
+    #expect(throws: Archive.Problem.needsPassword) { try Archive.unpack(file, in: files) }
+    #expect(throws: Archive.Problem.needsPassword) { try Archive.unpack(file, in: files, password: "틀림") }
+    #expect(try String(contentsOf: Archive.unpack(file, in: files, password: "1234").appending(path: "a.txt"), encoding: .utf8) == "비밀")
+}
+
+@Test func findsFilesByName() throws {
+    let (files, folder) = try drive(), hidden = files.drive.appending(path: "users/\(NSUserName())/AppData/Local")
+    try FileManager.default.createDirectory(at: hidden, withIntermediateDirectories: true)
+    for url in [folder.appending(path: "내 성적표.xlsx"), folder.appending(path: "성적.txt"), folder.appending(path: "사진.png"), hidden.appending(path: "성적.log")] { try Data().write(to: url) }
+    #expect(files.find("성적", limit: 10).map { $0.name.precomposedStringWithCanonicalMapping } == ["성적.txt", "내 성적표.xlsx"])
+    #expect(BottleProgram.builtIn.filter { $0.matches("notepad") }.map(\.name) == ["메모장"])
+}

@@ -139,10 +139,41 @@ public struct BottleFiles: Sendable {
         try FileManager.default.moveItem(at: url, to: target)
     }
 
-    /// 맥 휴지통으로 옮긴다. 되돌릴 수 있다.
-    public func trash(_ url: URL) throws {
+    /// 맥 휴지통으로 옮기고 휴지통 안의 자리를 알려 준다. 되돌릴 수 있다.
+    @discardableResult
+    public func trash(_ url: URL) throws -> URL? {
         try check(changing: url)
-        try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        var place: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &place)
+        return place as URL?
+    }
+
+    /// 휴지통에서 원래 자리로 되돌린다. 그 사이 같은 이름이 생겼으면 뒤에 숫자를 붙인다.
+    public func putBack(_ trashed: URL, to old: URL) throws {
+        let folder = old.deletingLastPathComponent()
+        guard contains(folder) else { throw RunnerError.outsideDrive }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: trashed, to: unused(old.lastPathComponent, in: folder))
+    }
+
+    /// 이름에 이 말이 든 것을 바탕 화면, 문서, 다운로드 같은 사용자 폴더에서 찾는다. 프로그램이 쓰는 AppData는 보지 않는다.
+    /// 이름이 그 말로 시작하는 것이 먼저, 그다음은 최근에 바뀐 것이 먼저다.
+    public func find(_ text: String, limit: Int) -> [Item] {
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey], began = Date()
+        var found: [(item: Item, starts: Bool)] = []
+        for folder in users.flatMap({ user in ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos"].map { drive.appending(path: "users/\(user)/\($0)", directoryHint: .isDirectory) } })
+        where contains(folder) && (try? folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true {
+            guard let all = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
+            for case let url as URL in all {
+                if Task.isCancelled || Date().timeIntervalSince(began) > 1.5 { break } // 파일이 아주 많아도 기다리게 하지 않는다.
+                let name = url.lastPathComponent
+                guard let range = name.range(of: text, options: [.caseInsensitive, .diacriticInsensitive]), name.lowercased() != "desktop.ini" else { continue }
+                let v = try? url.resourceValues(forKeys: keys)
+                guard v?.isSymbolicLink != true else { continue }
+                found.append((Item(url: url, isFolder: v?.isDirectory ?? false, size: v?.fileSize ?? 0, modified: v?.contentModificationDate ?? .distantPast), range.lowerBound == name.startIndex))
+            }
+        }
+        return found.sorted { $0.starts != $1.starts ? $0.starts : $0.item.modified > $1.item.modified }.prefix(limit).map(\.item)
     }
 
     /// 보틀 안에서 복사하거나 옮긴다. 이름이 겹치면 뒤에 숫자를 붙인다.
@@ -296,7 +327,9 @@ public struct BottleFiles: Sendable {
     }
 
     /// 이름이 겹치면 뒤에 숫자를 붙인다.
-    private func unused(_ name: String, in folder: URL, taken: Set<URL> = []) -> URL {
+    func unused(_ name: String, in folder: URL, taken: Set<URL> = []) -> URL { Self.unused(name, in: folder, taken: taken) }
+
+    static func unused(_ name: String, in folder: URL, taken: Set<URL> = []) -> URL {
         let first = folder.appending(path: name)
         let base = first.deletingPathExtension().lastPathComponent, type = first.pathExtension
         for number in 1... {

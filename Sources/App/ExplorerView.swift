@@ -195,6 +195,7 @@ struct ExplorerView: View {
         case "x" where command: mode.clipboard = (model.selected, true)
         case "v" where command: mode.paste(into: model.folder)
         case "a" where command: model.selection = Set(model.shown.map(\.id))
+        case "z" where command: mode.untrash()
         default: return .ignored
         }
         return .handled
@@ -274,6 +275,7 @@ struct ExplorerView: View {
             Button("새 텍스트 문서") { model.create(folder: false) }
             Divider()
             Button("붙여넣기") { mode.paste(into: model.folder) }.disabled(mode.clipboard == nil)
+            if !mode.trashed.isEmpty { Button("지우기 취소") { mode.untrash() } }
             Button("맥에서 파일 가져오기…") { mode.importFromMac(into: model.folder) }
             Button("새로 고침") { model.reload() }
         }
@@ -337,7 +339,52 @@ extension WindowsMode {
 
     func trash(_ urls: [URL]) {
         guard let files, !urls.isEmpty else { return }
-        attempt { try urls.forEach(files.trash) }
+        attempt {
+            var gone: [(trashed: URL, old: URL)] = []
+            defer { if !gone.isEmpty { trashed = trashed.suffix(9) + [gone] } }
+            for url in urls { if let place = try files.trash(url) { gone.append((place, url)) } }
+        }
+    }
+
+    /// 마지막에 지운 것을 원래 자리로 되돌린다.
+    func untrash() {
+        guard let files, let last = trashed.popLast() else { return }
+        attempt { for item in last { try files.putBack(item.trashed, to: item.old) } }
+    }
+
+    /// 압축을 풀고, 푼 폴더를 보여 준다. 암호가 있으면 물어본다.
+    func unpack(_ file: URL, password: String? = nil) {
+        guard let files else { return }
+        let work = begin("압축을 푸는 중…", name: "압축 풀기"), current = runner?.bottle.id
+        showWork()
+        Task {
+            let result = await Task.detached { Result { try Archive.unpack(file, in: files, password: password) } }.value
+            end(work)
+            guard runner?.bottle.id == current else { return }
+            switch result {
+            case .success(let folder):
+                hideWork()
+                filesChanged()
+                if isOn, !isLocked { openExplorer(folder) }
+            case .failure(Archive.Problem.needsPassword) where isOn && !isLocked:
+                hideWork()
+                if let password = askPassword(for: file, again: password != nil) { unpack(file, password: password) }
+            case .failure(let error): show(error.localizedDescription, seconds: 8)
+            }
+        }
+    }
+
+    private func askPassword(for file: URL, again: Bool) -> String? {
+        let alert = NSAlert(), field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        alert.messageText = "'\(file.lastPathComponent)'의 암호를 입력하세요."
+        alert.informativeText = again ? "암호가 맞지 않습니다." : "암호가 걸린 압축 파일입니다."
+        alert.addButton(withTitle: "확인")
+        alert.addButton(withTitle: "취소")
+        alert.accessoryView = field
+        alert.window.level = .modeFlyout
+        alert.window.initialFirstResponder = field
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn && !field.stringValue.isEmpty ? field.stringValue : nil
     }
 
     func rename(_ url: URL, to name: String) {
@@ -358,7 +405,7 @@ private struct FileActions: ViewModifier {
                 let keys = NSEvent.modifierFlags
                 model.click(item.id, toggling: keys.contains(.command) || keys.contains(.control), extending: keys.contains(.shift))
             })
-            .contextMenu { FileMenu(url: item.url, open: { model.open(item) }, rename: { model.selection = [item.id]; model.renaming = item.id }) }
+            .contextMenu { FileMenu(urls: model.selection.contains(item.id) ? model.selected : [item.url], open: { model.open(item) }, rename: { model.selection = [item.id]; model.renaming = item.id }) }
     }
 }
 
@@ -390,17 +437,23 @@ struct FileClick: ViewModifier {
 /// 탐색기와 바탕화면의 파일을 오른쪽 클릭했을 때
 struct FileMenu: View {
     @Environment(WindowsMode.self) private var mode
-    let url: URL
+    /// 여러 개를 골랐으면 고른 것 모두에 듣는다.
+    let urls: [URL]
     let open: () -> Void
     let rename: () -> Void
 
     var body: some View {
-        Button("열기", action: open)
-        Divider()
-        Button("잘라내기") { mode.clipboard = ([url], true) }
-        Button("복사") { mode.clipboard = ([url], false) }
-        Button("이름 바꾸기", action: rename)
-        Button("맥 휴지통으로 옮기기") { mode.trash([url]) }
+        if urls.count == 1, let url = urls.first {
+            Button("열기", action: open)
+            if Archive.opens(url) { Button("압축 풀기") { mode.unpack(url) } }
+            // 그림이나 동영상은 이 앱이 바로 보여 준다. 윈도우에 설치한 프로그램으로도 열 수 있게 한다.
+            if ViewerModel.Content(url) != nil { Button("윈도우 프로그램으로 열기") { mode.openInWindows(url) } }
+            Divider()
+        }
+        Button("잘라내기") { mode.clipboard = (urls, true) }
+        Button("복사") { mode.clipboard = (urls, false) }
+        if urls.count == 1 { Button("이름 바꾸기", action: rename) }
+        Button(urls.count == 1 ? "맥 휴지통으로 옮기기" : "\(urls.count)개를 맥 휴지통으로 옮기기") { mode.trash(urls) }
     }
 }
 
@@ -470,13 +523,14 @@ struct FileCell: View {
                 .frame(width: size, height: size)
         } else if ["exe", "lnk", "url", "ico"].contains(type) {
             ProgramIcon(program: BottleProgram(file: item.url, in: files), size: size)
+        } else if ViewerModel.Content(item.url)?.hasPicture == true {
+            Thumbnail(item: item, size: size)
         } else {
             let symbol = switch type {
             case "txt", "log", "ini", "rtf", "md": "doc.text"
-            case "png", "jpg", "jpeg", "gif", "bmp": "photo"
             case "zip", "7z", "rar", "cab": "doc.zipper"
             case "mp3", "wav", "ogg", "flac": "music.note"
-            case "mp4", "avi", "mkv", "wmv": "film"
+            case "avi", "mkv", "wmv": "film"
             case "msi": "shippingbox"
             case "dll", "sys": "gearshape"
             default: "doc"
