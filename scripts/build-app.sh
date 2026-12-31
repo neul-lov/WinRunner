@@ -1,5 +1,5 @@
 #!/bin/sh
-# dist/WinRunner.app과, 열면 바로 윈도우 모드로 가는 dist/윈도우.app을 만든다. 이 맥에서만 쓰는 임시 서명을 한다.
+# dist/WinRunner.app과, 열면 바로 윈도우 모드로 가는 dist/윈도우.app을 만든다. 이 맥의 작업 폴더 경로가 들어가고 이 맥에서만 쓰는 임시 서명을 하므로, 다른 맥에서는 거기서 새로 만든다.
 # 'debug'를 붙이면 자동 조작 시험(Sources/App/SelfTest.swift)이 든 .build/debug-app/WinRunner.app을 만든다.
 set -eu
 cd "$(dirname "$0")/.."

@@ -2,6 +2,8 @@
 
 맥에서 윈도우용 스팀 게임을 실행하는 개인용 프로그램. 보틀을 만들어 윈도우 프로그램을 실행하고, 맥 화면을 윈도우처럼 바꾸는 윈도우 모드가 있다.
 
+처음이라면 아래의 '처음 만드는 순서'부터 한다.
+
     scripts/build-app.sh        # dist/WinRunner.app과 바탕화면용 dist/윈도우.app 만들기
     swift test                  # 시험. Wine으로 임시 보틀을 만드는 시험도 있어 약 30초 걸림
     swift run winrunner         # 명령줄 도구 사용법
@@ -15,7 +17,44 @@
 
 - `engines/<이름>/manifest.json`: 엔진 위치와 지원 기능. 이 파일이 있는 엔진만 쓴다.
 - `bottles/<ID>/bottle.json`, `bottles/<ID>/prefix`: 보틀 설정과 윈도우 파일
-- `logs/<ID>/`: 실행할 때마다 하나씩 생기는 로그
+- `logs/<ID>/`: 실행할 때마다 하나씩 생기는 로그. 보틀마다 최근 20개만 남기고, 하나가 50MB를 넘으면 시작 1MB와 마지막 10MB만 남긴다(`LogFiles.swift`).
+  실행 인자 가운데 주소와 값에는 로그인 정보가 들 수 있어 `…`로 가린다.
+
+## 처음 만드는 순서
+
+앱에는 만든 맥의 작업 폴더 경로가 들어가고 서명도 그 맥에서만 쓰는 임시 서명이다. 그래서 `WinRunner.app`만 다른 사람에게 주면 엔진을 찾지 못한다. 쓰는 맥마다 아래 순서로 만든다.
+
+1. macOS 26 이상인 Apple Silicon 맥에 Rosetta(`softwareupdate --install-rosetta`), Xcode, Metal 도구(`xcodebuild -downloadComponent MetalToolchain`)를 넣는다. Rosetta와 Xcode는 설치하면서 Apple 약관을 묻는다.
+2. `brew install bison gettext llvm lld freetype cmake ninja pkgconf python@3.14 libclc spirv-tools spirv-llvm-translator`
+3. 빈 작업 폴더를 만들고 그 안에 이 저장소를 받는다. `engines`, `bottles`, `logs`는 저장소가 아니라 작업 폴더에 생긴다.
+
+       mkdir -p ~/develop/win-runner && cd ~/develop/win-runner
+       git clone -b windows-mode https://github.com/neul-lov/WinRunner app && cd app
+
+4. `scripts/build-engine.sh`: 기본 엔진을 받아 게임용 엔진을 만든다. 빠진 도구가 있으면 처음에 알리고 멈춘다.
+   이 스크립트는 아직 처음부터 끝까지 돌려 본 적이 없다. 멈추면 아래의 기본 엔진만 직접 두어도 앱은 켜진다. 이때 게임은 대부분 되지 않는다.
+5. `scripts/build-app.sh`로 앱을 만들고 `dist/WinRunner.app`을 연다. 처음 열면 윈도우를 만드느라 1분쯤 걸린다.
+
+기본 엔진은 [Gcenx의 Wine 11.23](https://github.com/Gcenx/macOS_Wine_builds/releases/tag/11.23)이다. 직접 두려면
+[wine-devel-11.23-macos-x64.tar.xz](https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.23/wine-devel-11.23-macos-x64.tar.xz)를 받아
+SHA-256이 `65b8b5c9a3efce2c9048e3f1210d2e16800266fd641b4ed608a74332fad23a40`인지 `shasum -a 256`으로 확인하고, 풀어서 나온 `Wine Devel.app`을
+`engines/wine-devel-11.23/`에 넣는다. 그 옆에 아래 내용으로 `manifest.json`을 만든다.
+
+```json
+{
+  "formatVersion": 1,
+  "id": "wine-devel-11.23",
+  "name": "Wine Devel",
+  "version": "11.23",
+  "cpuMode": "rosetta",
+  "supports32Bit": true,
+  "directXVersions": [],
+  "winePath": "Wine Devel.app/Contents/Resources/wine/bin/wine",
+  "wineserverPath": "Wine Devel.app/Contents/Resources/wine/bin/wineserver"
+}
+```
+
+엔진을 다시 만들면 쓰던 엔진은 `engines-old/<이름>-<날짜>`에 남는다. 되돌리려면 윈도우 프로그램을 모두 끄고 그 폴더를 `engines/<이름>`으로 옮긴다.
 
 ## 맥 폴더 차단
 
@@ -48,6 +87,7 @@
 - 전체 화면 창이 앞에 오면 게임으로 보고 작업 표시줄과 제목 줄을 치우고, Control+Option+M, Command+Tab, Command+Shift+Esc만 남기고 단축키를 끈다. 게임에서 다른 창으로 가면 게임을 최소화한다.
   게임이 연 인터넷 주소(계정 연결의 로그인 페이지)는 게임을 최소화하지 않고 그 위(39)에 바로 띄운다. 미루면 게임이 기다리다 실패로 끝낸다. 창을 닫거나 내리면 게임으로 돌아간다.
   넥슨은 연결 결과를 https 페이지 안의 숨은 틀로 `http://127.0.0.1:포트`에 보낸다. WebKit은 이것을 막으므로 `BrowserModel.answerProgram`이 같은 요청을 대신 보낸다.
+  아무 웹페이지나 맥에서 도는 다른 서버를 부르지 못하게, 윈도우 프로그램이 연 창에서 이 보틀의 프로그램이 기다리는 포트로만 보낸다(`WineRunner.isListening`).
 
 - 바탕화면의 빈 곳을 누르면 열린 창을 모두 최소화한다. 작업 표시줄 오른쪽 끝(바탕화면 보기)을 누르면 되돌아온다. 메뉴를 닫으려고 누른 것이면 메뉴만 닫힌다.
 
@@ -71,7 +111,7 @@
 - 맥으로 돌아가면 앱을 숨긴다(`NSApp.hide`). 숨긴 앱은 macOS가 저절로 앞으로 부르지 않으므로, 숨김이 풀리면 사용자가 고른 것으로 본다.
 - 새 엔진 파일은 Rosetta가 처음 열 때 번역하느라 스팀 첫 실행이 1분 가까이 걸린다. 엔진을 만들거나 복사한 뒤 `scripts/warm-engine.sh <엔진 폴더>`로 미리 연다(`build-engine.sh`는 스스로 한다).
 - 스팀 화면(`Helper/steamwebhelper.c`)은 `--disable-stack-profiler`로 켠다. 크로미움의 속도 재기가 Wine에서 가끔 죽어 스팀이 화면을 다시 켰다.
-- 앱을 새로 만들면, 켜져 있던 옛 앱은 맥에서 윈도우로 들어갈 때 스스로 새 앱으로 바뀐다(`AppUpdate.swift`). 엔진은 윈도우 프로그램을 다시 켜야 바뀌며, 옛 엔진을 쓰는 프로그램이 있으면 알려 준다.
+- 앱을 새로 만들면, 켜져 있던 옛 앱은 맥에서 윈도우로 들어갈 때 스스로 새 앱으로 바뀐다(`AppUpdate.swift`). 파일을 받거나 복사하는 중, 스팀을 설치하는 중에는 바꾸지 않는다. 엔진은 윈도우 프로그램을 다시 켜야 바뀌며, 옛 엔진을 쓰는 프로그램이 있으면 알려 준다.
 - `윈도우.app`: 맥 바탕화면에 두는 아이콘. `winrunner://windows`를 열어 바로 들어간다. `WinRunner.app`을 옮기면 다시 만들어야 한다.
 - 맥 바탕화면의 빈 곳에서 두 손가락으로 오른쪽으로 쓸면 윈도우로, 윈도우 잠금화면에서 왼쪽으로 쓸면 맥으로 간다. WinRunner가 켜져 있어야 한다.
 - 진짜 맥 잠금화면에서는 macOS가 다른 앱의 화면과 입력을 막아 넘어갈 수 없다.
@@ -94,7 +134,7 @@ WinRunner가 1초 안에 답하면 WinRunner의 작업 관리자가 열리고, �
 
 Command+Tab(`CommandTab.swift`): 윈도우 모드 동안 맥 것을 비공개 함수 `CGSSetSymbolicHotKeyEnabled`로 끄고 우리 것을 등록한다. 권한은 필요 없다.
 창 전환 화면이 떠 있는 동안에는 맥의 Option+Esc와 Command+Esc(게임 오버레이)도 같은 방법으로 끄고 취소 키로 쓴다.
-앱이 강제로 꺼져도 함께 띄운 프로세스가 되돌린다. Wine 프로그램이 맥의 Command+Tab과 Dock에 나오지 않는 것은
+앱이 강제로 꺼져도 함께 띄운 프로세스가 되돌린다. 끄기 전에 켜져 있던 것만 다시 켠다. 다른 창 전환 앱이 꺼 둔 것은 건드리지 않는다. Wine 프로그램이 맥의 Command+Tab과 Dock에 나오지 않는 것은
 `engine/winemac-mac-apps.patch` 덕분이며, `scripts/build-engine.sh`가 두 엔진에 모두 넣는다.
 
 창 전환 화면의 그림(`Previews.swift`): 맥은 화면 기록 권한이 없는 앱에 다른 앱의 창 그림을 주지 않지만 자기 창은 찍게 해 준다. 그래서 앱이 알림
@@ -123,13 +163,14 @@ Command+Tab(`CommandTab.swift`): 윈도우 모드 동안 맥 것을 비공개 �
 
   | 엔진 | DirectX 9 | 10, 11 | 12 |
   |---|---|---|---|
-  | `wine-devel-11.23-dxmt-fast` (빠른 게임용) | 됨 | 됨(기능 수준 11_1까지) | 안 됨 |
+  | `wine-devel-11.23-dxmt-fast` (빠른 게임용) | 됨(8도) | 됨(기능 수준 11_1까지) | 됨 |
   | `wine-devel-11.23-dxmt` (게임용) | 됨 | 됨(기능 수준 11_1까지) | 안 됨 |
   | `wine-devel-11.23` (기본) | 됨 | 9_3까지만 | 11_0까지만 |
 
-- 게임용 엔진은 `scripts/build-engine.sh`로 만든다. [DXMT](https://github.com/3Shain/dxmt)가 DirectX를 Metal로 그린다. 공식 Wine의
+- 게임용 엔진은 `scripts/build-engine.sh`로 만든다. [DXMT](https://github.com/3Shain/dxmt) 4e7b2c7이 DirectX 10~12를 Metal로 그리고,
+  [DXVK](https://github.com/doitsujin/dxvk) 3.2.1과 Mesa 26.3.3의 KosmicKrisp가 DirectX 8, 9를 그린다. 만드는 법은 `engine/graphics/README.md`에 있다. 공식 Wine의
   `winemac.so`에는 DXMT가 찾는 함수가 없어 `engine/winemac-dxmt.patch`로 더했다. 프레임마다 Wine에 알리지 않으면 Wine이 게임 화면을 숨긴다.
-- DXMT의 `dxgi.dll`이 Wine 것을 대신하므로 게임용 엔진에서는 Wine의 DirectX 12가 만들어지지 않는다.
+- 예전 게임용 엔진(`wine-devel-11.23-dxmt`)은 DXMT 0.81이라 DirectX 12가 없다. DXMT의 `dxgi.dll`이 Wine 것을 대신하므로 Wine의 DirectX 12도 만들어지지 않는다.
 - Wine 메모장은 원래 BOM 없는 UTF-8 파일을 CP949로 읽는다. `engine/notepad-utf8.patch`로 고쳤고, 저장할 때도 BOM을 붙이지 않는다.
 - 윈도우 프로그램이 연 http 주소는 맥 브라우저 대신 인터넷 창이 받는다(`WebLinks.swift`).
 - 설치 프로그램은 보이지 않는 창에 딸린 창을 쓰는 일이 많다. 주인 창이 보이지 않으면 대화 상자가 아니라 본 창으로 본다(`helper.c`).
@@ -163,8 +204,12 @@ Microsoft의 로고, 배경 사진, 아이콘, 글꼴 파일도 넣지 않는다
 | 쓴 것 | 라이선스 | 쓰임 |
 |---|---|---|
 | [Wine](https://www.winehq.org) | LGPL-2.1 이상 | 윈도우 프로그램 실행. 별도 프로그램으로 부르며 저장소에는 없다. |
-| [DXMT](https://github.com/3Shain/dxmt) 0.81 | LGPL-2.1 이상 | 게임용 엔진의 DirectX 10, 11. 저장소에는 없다. 엔진을 배포하면 고친 Wine 소스(`engine/`)도 공개한다. |
-| [anvilmac-runtime](https://github.com/Mhd-tz/anvilmac-runtime) cc8cb5a의 Wine 패치 | LGPL-2.1 이상 | `engine/ntdll-sync.patch`(빠른 동기화 msync와 짧은 대기), `wow64cpu-rosetta.patch`, `winemac-start-race.patch`. 원작자는 각 파일 머리에 있다. 모두 빠른 게임용 엔진에 넣었다. |
+| [DXMT](https://github.com/3Shain/dxmt) 4e7b2c7 | LGPL-2.1 이상 | 게임용 엔진의 DirectX 10~12. 저장소에는 고친 부분(패치)만 있다. 엔진을 배포하면 고친 Wine 소스(`engine/`)도 공개한다. |
+| [anvilmac-runtime](https://github.com/Mhd-tz/anvilmac-runtime) cc8cb5a의 Wine 패치 | LGPL-2.1 이상 | `engine/ntdll-sync.patch`(빠른 동기화 msync와 짧은 대기), `wow64cpu-rosetta.patch`, `winemac-start-race.patch`(원본은 아래의 athei/wine). 원작자는 각 파일 머리에 있다. 모두 빠른 게임용 엔진에 넣었다. |
+| [athei/wine](https://github.com/athei/wine) df416a6 | LGPL-2.1 이상 | `engine/winemac-start-race.patch`. 원작자는 Alexander Theissen이다. |
+| [DXVK](https://github.com/doitsujin/dxvk) 3.2.1 | zlib | 게임용 엔진의 DirectX 8, 9. 저장소에는 고친 부분만 있다. |
+| [Mesa](https://gitlab.freedesktop.org/mesa/mesa) 26.3.3 (KosmicKrisp) | MIT | DXVK가 쓰는 Vulkan. 저장소에는 고친 부분만 있다. |
+| [Twemoji Mozilla](https://github.com/mozilla/twemoji-colr) 0.7.0 | 글꼴 Apache-2.0, 그림 CC BY 4.0 | 이모지 글꼴 `engine/fonts/TwemojiMozilla.ttf`. 저작권 표시는 `engine/fonts/LICENSE.md`에 있다. |
 | [Proton의 Wine](https://github.com/ValveSoftware/wine) 164af86d | LGPL-2.1 이상 | `engine/mfreadwrite-shared.patch`(유니티 영상). 원작자는 Rémi Bernon이다. |
 | [libinotify-kqueue](https://github.com/libinotify-kqueue/libinotify-kqueue) 20240724 | MIT | wineserver를 만들 때 머리 파일만 받는다. 라이브러리는 받은 Wine에 들어 있다. |
 | [win11React](https://github.com/blueedgetechno/win11React) | CC0-1.0 | 작업 표시줄과 메뉴의 크기, 색을 참고했다. 코드는 복사하지 않았다. |
