@@ -1,0 +1,23 @@
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -194,7 +194,9 @@
+   sampler_desc.normalizedCoordinates = info->normalized_coords;
+   sampler_desc.supportArgumentBuffers = info->support_argument_buffers;
+ #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+-  if (info->reduction_mode != WMTSamplerReductionModeWeightedAverage) {
++  /* Metal looks up the name of an unknown value in a table and crashes inside the Objective-C runtime, which then stays
++   * locked for the whole process. */
++  if (info->reduction_mode == WMTSamplerReductionModeMinimum || info->reduction_mode == WMTSamplerReductionModeMaximum) {
+     if (@available(macOS 26.0, *))
+       sampler_desc.reductionMode = (MTLSamplerReductionMode)info->reduction_mode;
+   }
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -54,6 +54,7 @@
+   dummy_sampler_info_.lod_max_clamp = FLT_MAX;
+   dummy_sampler_info_.max_anisotroy = 1;
+   dummy_sampler_info_.lod_average = false;
++  dummy_sampler_info_.reduction_mode = WMTSamplerReductionModeWeightedAverage;
+   dummy_sampler_ = device.newSamplerState(dummy_sampler_info_);
+   dummy_cbuffer_host_ = wsi::aligned_malloc(65536, DXMT_PAGE_SIZE);
+   dummy_cbuffer_info_.length = 65536;
