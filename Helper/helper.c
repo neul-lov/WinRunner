@@ -8,8 +8,15 @@
 //   목록은 앞에 있는 창부터 나온다. 상태 글자는 f=앞, m=최소화, x=최대화, c=제목 줄 있음, n=최소화 버튼,
 //   z=최대화 버튼, s=크기 조절 가능, o=다른 창에 딸린 창(대화 상자), q=알림처럼 조용히 뜨는 창, 아무것도 아니면 -
 // 아이콘 답: I \t 요청 번호 \t 크기 \t BGRA 픽셀(16진수). 아이콘이 없으면 크기가 0
+// 트레이: 작업 표시줄 오른쪽에 숨는 프로그램이 바뀔 때마다
+//   T \t 창번호 \t 아이콘 번호 \t 알림 번호 \t 판 \t 실행 파일 경로 \t 이름
+//   ...
+//   TEND
+//   J \t 창번호 \t 아이콘 번호 \t 크기 \t BGRA 픽셀(16진수). 그림이 새로 왔을 때만
 // 입력: "activate 창번호" "minimize 창번호" "maximize 창번호" "restore 창번호" "close 창번호"
 //       "move 창번호 x y" "place 창번호 x y 너비 높이" "taskbar 높이" "icon 요청번호 순서 파일 경로"
+//       "tray 창번호 아이콘번호 단추 횟수 x y" (단추는 0이 왼쪽, 1이 오른쪽)
+//       "trayadd 창번호 아이콘번호 알림번호 판 이름" (앞서 돌던 도우미가 알던 아이콘을 이어받는다)
 //
 // 윈도우용 헤더 없이 빌드하도록 필요한 선언만 직접 적었다.
 
@@ -57,6 +64,21 @@ API HANDLE CreateCompatibleDC(HANDLE);
 API int GetDIBits(HANDLE, HANDLE, unsigned, unsigned, void *, BITMAPINFOHEADER *, unsigned);
 API BOOL DeleteObject(HANDLE);
 API BOOL DeleteDC(HANDLE);
+typedef struct { unsigned style; LPARAM (*proc)(HANDLE, unsigned, unsigned long long, LPARAM); int class_extra, window_extra;
+                 HANDLE instance, icon, cursor, brush; const WCHAR *menu, *name; } WNDCLASSW;
+typedef struct { HANDLE window; unsigned message; unsigned long long w; LPARAM l; DWORD time; int x, y; DWORD more; } MSG;
+typedef struct { unsigned long long kind; DWORD size; const void *data; } COPYDATASTRUCT;
+API unsigned short RegisterClassW(const WNDCLASSW *);
+API HANDLE CreateWindowExW(DWORD, const WCHAR *, const WCHAR *, DWORD, int, int, int, int, HANDLE, HANDLE, HANDLE, void *);
+API LPARAM DefWindowProcW(HANDLE, unsigned, unsigned long long, LPARAM);
+API BOOL GetMessageW(MSG *, HANDLE, unsigned, unsigned);
+API LPARAM DispatchMessageW(const MSG *);
+API LPARAM SendMessageW(HANDLE, unsigned, unsigned long long, LPARAM);
+API BOOL SendNotifyMessageW(HANDLE, unsigned, unsigned long long, LPARAM);
+API unsigned RegisterWindowMessageW(const WCHAR *);
+API HANDLE FindWindowExW(HANDLE, HANDLE, const WCHAR *, const WCHAR *);
+API HANDLE CreateIcon(HANDLE, int, int, unsigned char, unsigned char, const unsigned char *, const unsigned char *);
+API HANDLE CopyImage(HANDLE, unsigned, int, int, unsigned);
 
 static char now[65536], before[65536];
 static int used, before_used = -1;
@@ -165,6 +187,27 @@ static BOOL each(HANDLE window, LPARAM unused) {
     return 1;
 }
 
+// 아이콘의 픽셀을 읽는다. side는 아이콘의 실제 크기와 같아야 한다.
+static int read_icon(HANDLE icon, int side, unsigned char *pixels, unsigned char *mask) {
+    ICONINFO info;
+    int found = 0, size = side * side * 4;
+    if (!icon || !GetIconInfo(icon, &info)) return 0;
+    BITMAPINFOHEADER header = { sizeof header, side, -side, 1, 32, { 0 } };
+    HANDLE dc = CreateCompatibleDC(0);
+    if (info.color && GetDIBits(dc, info.color, 0, side, pixels, &header, 0) == side) {
+        int alpha = 0;
+        for (int i = 3; i < size; i += 4) alpha |= pixels[i];
+        // 옛날 아이콘은 투명도가 따로 있는 마스크에 들어 있다.
+        if (!alpha && GetDIBits(dc, info.mask, 0, side, mask, &header, 0) == side)
+            for (int i = 0; i < size; i += 4) pixels[i + 3] = mask[i] ? 0 : 255;
+        found = 1;
+    }
+    DeleteDC(dc);
+    if (info.color) DeleteObject(info.color);
+    if (info.mask) DeleteObject(info.mask);
+    return found;
+}
+
 // 아이콘 하나를 읽어 바로 보낸다.
 static void send_icon(int token, int index, const char *file) {
     enum { SIDE = 64 };
@@ -175,23 +218,8 @@ static void send_icon(int token, int index, const char *file) {
     int length = 0, found = 0;
     HANDLE icon = 0;
     unsigned id;
-    ICONINFO info;
     if (MultiByteToWideChar(65001, 0, file, -1, path, 1024) &&
-        PrivateExtractIconsW(path, index, SIDE, SIDE, &icon, &id, 1, 0) == 1 && icon && GetIconInfo(icon, &info)) {
-        BITMAPINFOHEADER header = { sizeof header, SIDE, -SIDE, 1, 32, { 0 } };
-        HANDLE dc = CreateCompatibleDC(0);
-        if (info.color && GetDIBits(dc, info.color, 0, SIDE, pixels, &header, 0) == SIDE) {
-            int alpha = 0;
-            for (int i = 3; i < (int)sizeof pixels; i += 4) alpha |= pixels[i];
-            // 옛날 아이콘은 투명도가 따로 있는 마스크에 들어 있다.
-            if (!alpha && GetDIBits(dc, info.mask, 0, SIDE, mask, &header, 0) == SIDE)
-                for (int i = 0; i < (int)sizeof pixels; i += 4) pixels[i + 3] = mask[i] ? 0 : 255;
-            found = 1;
-        }
-        DeleteDC(dc);
-        if (info.color) DeleteObject(info.color);
-        if (info.mask) DeleteObject(info.mask);
-    }
+        PrivateExtractIconsW(path, index, SIDE, SIDE, &icon, &id, 1, 0) == 1) found = read_icon(icon, SIDE, pixels, mask);
     if (icon) DestroyIcon(icon);
 
     char digits[12];
@@ -211,6 +239,225 @@ static void send_icon(int token, int index, const char *file) {
     send(reply, length);
 }
 
+// MARK: 트레이
+//
+// 프로그램은 트레이 아이콘을 Shell_TrayWnd라는 창에 보낸다. Wine에서 그 창을 가진 explorer.exe는 아이콘을 맥의 메뉴 막대에 두는데,
+// 윈도우 모드에서는 메뉴 막대가 덮여 있어 숨은 프로그램을 꺼낼 수 없다. 그래서 같은 이름의 창을 더 앞에 두고 먼저 받는다.
+// 받은 것은 explorer.exe에도 그대로 넘겨서, 이 도우미가 없는 동안에도 프로그램이 보내는 것이 이어지게 한다.
+
+enum { TRAY_MAX = 32, TRAY_SIDE = 32 };
+static struct {
+    HANDLE owner;
+    unsigned id, message, version;
+    int used, adopted, hidden, has_icon, fresh;
+    WCHAR tip[128];
+    unsigned char pixels[TRAY_SIDE * TRAY_SIDE * 4];
+} tray[TRAY_MAX];
+static volatile int tray_changed, tray_lock;
+static HANDLE tray_window;
+static const WCHAR tray_class[] = L"Shell_TrayWnd";
+
+static void lock(void) { while (__atomic_exchange_n(&tray_lock, 1, __ATOMIC_ACQUIRE)) Sleep(1); }
+static void unlock(void) { __atomic_store_n(&tray_lock, 0, __ATOMIC_RELEASE); }
+
+// Wine의 shell32가 보내는 모양(dlls/shell32/systray.c의 notify_data)
+struct notify {
+    int window;
+    unsigned id, flags, message;
+    struct { unsigned width, height, planes, bits; } icon;
+    WCHAR tip[128];
+    DWORD state, state_mask;
+    WCHAR info[256];
+    unsigned version;
+    WCHAR info_title[64];
+    DWORD info_flags;
+    unsigned char guid[16];
+    unsigned balloon[4];
+    unsigned char bits[];
+};
+
+static HANDLE tray_icon(const struct notify *n, DWORD size) {
+    unsigned long long w = n->icon.width, h = n->icon.height;
+    if (!w || !h || w > 256 || h > 256 || n->icon.planes > 4 || n->icon.bits > 32) return 0;
+    unsigned long long mask = (w * h + 15) / 16 * 2, color = (n->icon.planes * w * h * n->icon.bits + 15) / 16 * 2;
+    if (size < sizeof *n + mask + color) return 0;
+    HANDLE icon = CreateIcon(0, (int)w, (int)h, n->icon.planes, n->icon.bits, n->bits, n->bits + mask);
+    if (!icon || (w == TRAY_SIDE && h == TRAY_SIDE)) return icon;
+    HANDLE scaled = CopyImage(icon, 1 /* IMAGE_ICON */, TRAY_SIDE, TRAY_SIDE, 0);
+    DestroyIcon(icon);
+    return scaled;
+}
+
+// 아는 아이콘이 아니어도 고치라고 하면 새로 만든다. 도우미가 켜지기 전부터 있던 아이콘일 수 있다.
+static BOOL tray_message(unsigned kind, const struct notify *n, DWORD size, BOOL forwarded) {
+    static unsigned char pixels[TRAY_SIDE * TRAY_SIDE * 4], mask[TRAY_SIDE * TRAY_SIDE * 4];
+    HANDLE owner = (HANDLE)(LPARAM)n->window;
+    int i, has_icon = 0;
+    BOOL ok = 1;
+    if (kind > 2 && kind != 4) return forwarded;
+    if (kind < 2 && (n->flags & 2 /* NIF_ICON */)) {
+        HANDLE icon = tray_icon(n, size);
+        has_icon = read_icon(icon, TRAY_SIDE, pixels, mask);
+        if (icon) DestroyIcon(icon);
+    }
+    lock();
+    for (i = 0; i < TRAY_MAX; i++) if (tray[i].used && tray[i].owner == owner && tray[i].id == n->id) break;
+    int known = i < TRAY_MAX;
+    if (kind == 2 /* NIM_DELETE */ || kind == 4 /* NIM_SETVERSION */) {
+        if (!known) ok = 0;
+        else if (kind == 2) { tray[i].used = 0; tray_changed = 1; }
+        else tray[i].version = n->version;
+        unlock();
+        return ok || forwarded;
+    }
+    if (kind == 0 /* NIM_ADD */ && known) {
+        // 이어받은 아이콘은 그 프로그램에게는 처음 넣는 것이다.
+        if (tray[i].adopted) tray[i].adopted = 0; else ok = 0;
+    }
+    if (!known && (kind == 0 || forwarded) && IsWindow(owner)) {
+        for (i = 0; i < TRAY_MAX && tray[i].used; i++);
+        if (i < TRAY_MAX) {
+            tray[i].owner = owner;
+            tray[i].id = n->id;
+            tray[i].message = tray[i].version = 0;
+            tray[i].hidden = tray[i].has_icon = tray[i].fresh = tray[i].adopted = 0;
+            tray[i].tip[0] = 0;
+            tray[i].used = 1;
+            known = 1;
+        }
+    }
+    if (!known) { unlock(); return forwarded; }
+    if (n->flags & 1 /* NIF_MESSAGE */) tray[i].message = n->message;
+    if (n->flags & 4 /* NIF_TIP */) {
+        int c = 0;
+        for (; c < 127 && n->tip[c]; c++) tray[i].tip[c] = n->tip[c];
+        tray[i].tip[c] = 0;
+    }
+    if (n->flags & 8 /* NIF_STATE */ && n->state_mask & 1 /* NIS_HIDDEN */) tray[i].hidden = n->state & 1;
+    if (has_icon) {
+        for (int c = 0; c < (int)sizeof pixels; c++) tray[i].pixels[c] = pixels[c];
+        tray[i].has_icon = tray[i].fresh = 1;
+    }
+    tray_changed = 1;
+    unlock();
+    return ok || forwarded;
+}
+
+// 맥에 다녀오면 도우미가 새로 켜진다. TaskbarCreated를 듣지 않는 옛 프로그램의 아이콘도 남아 있게 앱이 알던 것을 돌려준다.
+static void adopt_tray(HANDLE owner, unsigned id, unsigned message, unsigned version, const char *name) {
+    int i, slot = -1;
+    if (!IsWindow(owner)) return;
+    lock();
+    for (i = TRAY_MAX - 1; i >= 0; i--) {
+        if (!tray[i].used) slot = i;
+        else if (tray[i].owner == owner && tray[i].id == id) break;
+    }
+    if (i < 0 && slot >= 0) {
+        tray[slot].owner = owner;
+        tray[slot].id = id;
+        tray[slot].message = message;
+        tray[slot].version = version;
+        tray[slot].hidden = tray[slot].has_icon = tray[slot].fresh = 0;
+        if (!MultiByteToWideChar(65001, 0, name, -1, tray[slot].tip, 128)) tray[slot].tip[0] = 0;
+        tray[slot].tip[127] = 0;
+        tray[slot].used = tray[slot].adopted = 1;
+        tray_changed = 1;
+    }
+    unlock();
+}
+
+static LPARAM tray_proc(HANDLE window, unsigned message, unsigned long long w, LPARAM l) {
+    if (message == 0x10 /* WM_CLOSE */) return 0;
+    HANDLE next = 0;
+    // 트레이 말고 이 이름의 창이 받는 것(모두 최소화 등)은 원래 주인에게 넘긴다.
+    if (message == 0x4A /* WM_COPYDATA */ || message == 0x111 /* WM_COMMAND */ || (message >= 0x400 /* WM_USER */ && message < 0x8000)) {
+        while ((next = FindWindowExW(0, next, tray_class, 0)) && next == window);
+        LPARAM result = next ? SendMessageW(next, message, w, l) : 0;
+        const COPYDATASTRUCT *copy = (const COPYDATASTRUCT *)l;
+        if (message != 0x4A || !copy || copy->size < sizeof(struct notify)) return result;
+        return tray_message((unsigned)copy->kind, copy->data, copy->size, result != 0);
+    }
+    return DefWindowProcW(window, message, w, l);
+}
+
+static DWORD host_tray(void *unused) {
+    WNDCLASSW c = { 0, tray_proc, 0, 0, 0, 0, 0, 0, 0, tray_class };
+    MSG m;
+    if (!RegisterClassW(&c)) return 0;
+    // 보이지 않지만 항상 위에 있는 창이라 이름으로 찾으면 explorer.exe의 창보다 먼저 나온다.
+    tray_window = CreateWindowExW(0x8000088 /* NOACTIVATE | TOOLWINDOW | TOPMOST */, tray_class, 0, 0x80000000 /* WS_POPUP */, 0, 0, 0, 0, 0, 0, 0, 0);
+    if (!tray_window) return 0;
+    // 진짜 윈도우에서 explorer.exe가 다시 켜졌을 때처럼, 이미 켜져 있는 프로그램에 아이콘을 다시 보내 달라고 한다.
+    PostMessageW((HANDLE)0xFFFF /* HWND_BROADCAST */, RegisterWindowMessageW(L"TaskbarCreated"), 0, 0);
+    while (GetMessageW(&m, 0, 0, 0) > 0) DispatchMessageW(&m);
+    return 0;
+}
+
+// 바뀐 것이 있으면 목록과 새 그림을 보낸다. 1/7초에 한 번만 부르므로 아이콘을 계속 움직이는 프로그램이 있어도 많이 보내지 않는다.
+static void send_tray(void) {
+    static WCHAR tip[128];
+    static unsigned char pixels[sizeof tray[0].pixels];
+    const char *hex = "0123456789abcdef";
+    for (int i = 0; i < TRAY_MAX; i++)
+        if (tray[i].used && !IsWindow(tray[i].owner)) { lock(); tray[i].used = 0; tray_changed = 1; unlock(); }
+    if (!__atomic_exchange_n(&tray_changed, 0, __ATOMIC_ACQ_REL)) return;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < TRAY_MAX; i++) {
+            lock();
+            int shown = tray[i].used && !tray[i].hidden && tray[i].message, fresh = shown && tray[i].fresh, length = 0;
+            HANDLE owner = tray[i].owner;
+            unsigned id = tray[i].id, message = tray[i].message, version = tray[i].version;
+            for (; tray[i].tip[length]; length++) tip[length] = tray[i].tip[length];
+            if (pass && fresh) {
+                for (int c = 0; c < (int)sizeof pixels; c++) pixels[c] = tray[i].pixels[c];
+                tray[i].fresh = 0;
+            }
+            unlock();
+            if (!shown || (pass && !fresh)) continue;
+            used = 0;
+            puts_(pass ? "J\t" : "T\t");
+            put_number((long long)owner);
+            put('\t');
+            put_number(id);
+            put('\t');
+            if (pass) {
+                put_number(TRAY_SIDE);
+                put('\t');
+                for (int c = 0; c < (int)sizeof pixels; c++) { put(hex[pixels[c] >> 4]); put(hex[pixels[c] & 15]); }
+            } else {
+                put_number(message);
+                put('\t');
+                put_number(version);
+                put('\t');
+                put_path(owner);
+                put('\t');
+                if (length) put_wide(tip, length);
+            }
+            put('\n');
+            send(now, used);
+        }
+        if (!pass) send("TEND\n", 5);
+    }
+}
+
+// 숨은 프로그램의 아이콘을 누른 것처럼 알린다. 창을 다시 띄우거나 메뉴를 여는 것은 그 프로그램이 한다.
+static void click_tray(HANDLE owner, unsigned id, int right, int count, int x, int y) {
+    unsigned message = 0, version = 0;
+    lock();
+    for (int i = 0; i < TRAY_MAX; i++)
+        if (tray[i].used && tray[i].owner == owner && tray[i].id == id) { message = tray[i].message; version = tray[i].version; }
+    unlock();
+    if (!message) return;
+    unsigned down = right ? 0x204 /* WM_RBUTTONDOWN */ : 0x201 /* WM_LBUTTONDOWN */;
+    unsigned events[4] = { 0x200 /* WM_MOUSEMOVE */, count > 1 ? down + 2 /* DBLCLK */ : down, down + 1 /* UP */, 0 };
+    if (version) events[3] = right ? 0x7B /* WM_CONTEXTMENU */ : 0x400 /* NIN_SELECT */;
+    for (int i = 0; i < 4; i++) {
+        if (!events[i]) continue;
+        if (version >= 4) SendNotifyMessageW(owner, message, (x & 0xFFFF) | (unsigned long long)(y & 0xFFFF) << 16, (LPARAM)(events[i] | (id & 0xFFFF) << 16));
+        else SendNotifyMessageW(owner, message, id, events[i]);
+    }
+}
+
 /// 명령 이름이 맞으면 뒤따르는 숫자들을 읽는다. 숫자 다음 위치를 돌려준다.
 static const char *match(const char *line, const char *word, long long *numbers, int count) {
     while (*word) if (*line++ != *word++) return 0;
@@ -228,10 +475,12 @@ static const char *match(const char *line, const char *word, long long *numbers,
 static volatile int hurry; // 닫으라고 한 뒤 빨리 확인할 횟수
 
 static void command(const char *line) {
-    long long n[5];
+    long long n[6];
     const char *rest;
     if (match(line, "taskbar", n, 1)) { taskbar = (int)n[0]; return; }
     if ((rest = match(line, "icon", n, 2))) { if (*rest == ' ') send_icon((int)n[0], (int)n[1], rest + 1); return; }
+    if (match(line, "tray", n, 6)) { click_tray((HANDLE)n[0], (unsigned)n[1], (int)n[2], (int)n[3], (int)n[4], (int)n[5]); return; }
+    if ((rest = match(line, "trayadd", n, 4))) { adopt_tray((HANDLE)n[0], (unsigned)n[1], (unsigned)n[2], (unsigned)n[3], *rest == ' ' ? rest + 1 : ""); return; }
     // 나머지 명령은 모두 첫 숫자가 창 번호다.
     for (rest = line; *rest && *rest != ' '; rest++);
     if (!match(rest, "", n, 1)) return;
@@ -280,7 +529,9 @@ static int changed(void) {
 void start(void) {
     output = GetStdHandle((DWORD)-11);
     CreateThread(0, 0, listen, GetStdHandle((DWORD)-10), 0, 0);
+    CreateThread(0, 0, host_tray, 0, 0, 0);
     for (;;) {
+        send_tray();
         used = 0;
         EnumWindows(each, 0);
         puts_("END\n");

@@ -1,4 +1,6 @@
 import AudioToolbox
+import Carbon.HIToolbox
+import Core
 import Foundation
 import IOKit.ps
 import Network
@@ -6,23 +8,38 @@ import Observation
 
 /// 작업 표시줄 오른쪽에 보이는 맥의 소리, 배터리, 인터넷 상태
 @MainActor @Observable
-final class SystemStatus {
+final class SystemStatus: NSObject {
     private(set) var battery: Int?
     private(set) var charging = false
     private(set) var online = true
     /// 소리를 조절할 수 없는 장치(HDMI 등)면 nil
     private(set) var volume: Float?
     private(set) var muted = false
+    /// 지금 글자를 치면 나올 말. 한글이면 '한', 영어면 'A'
+    private(set) var inputLetter: String?
 
     @ObservationIgnored private let monitor = NWPathMonitor()
 
-    init() {
+    override init() {
+        super.init()
         monitor.pathUpdateHandler = { [weak self] path in
             let ok = path.status == .satisfied
             Task { @MainActor in self?.online = ok }
         }
         monitor.start(queue: .main)
+        // 윈도우 프로그램이 앞에 있을 때도 바로 바뀌어야 하므로, 이 앱이 활성이 아니어도 알림을 받는다.
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(inputChanged), name: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+                                                            object: nil, suspensionBehavior: .deliverImmediately)
         refresh()
+    }
+
+    @objc private func inputChanged() { set(\.inputLetter, Self.currentInput()) }
+
+    private static func currentInput() -> String? {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else { return nil }
+        func value(_ key: CFString) -> AnyObject? { TISGetInputSourceProperty(source, key).map { Unmanaged<AnyObject>.fromOpaque($0).takeUnretainedValue() } }
+        let language = (value(kTISPropertyInputSourceLanguages) as? [String])?.first
+        return InputLetter.of(language: language)
     }
 
     func refresh() {
@@ -32,6 +49,7 @@ final class SystemStatus {
         set(\.battery, source?[kIOPSCurrentCapacityKey] as? Int)
         set(\.charging, source?[kIOPSPowerSourceStateKey] as? String == kIOPSACPowerValue)
         set(\.volume, read(kAudioHardwareServiceDeviceProperty_VirtualMainVolume, Float32(0)))
+        inputChanged()
         set(\.muted, read(kAudioDevicePropertyMute, UInt32(0)) == 1)
     }
 

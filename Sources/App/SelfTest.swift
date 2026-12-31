@@ -62,7 +62,7 @@ enum SelfTest {
     private static func perform(_ words: [String], _ model: AppModel) {
         let mode = model.windowsMode
         var panels: [String: NSWindow?] = ["desktop": mode.desktop, "taskbar": mode.taskbar, "lock": mode.lock,
-                                           "switcher": mode.switcherPanels.last, "blank": mode.switcherPanels.first, "shutdown": mode.shutdownPanel]
+                                           "switcher": mode.switcherPanels.last, "blank": mode.switcherPanels.first, "shutdown": mode.shutdownPanel, "toast": mode.toastPanel]
         for kind in WindowsMode.Flyout.allCases { panels["\(kind)"] = mode.flyouts[kind] }
         for window in mode.shellWindows { panels[window.kind.name] = window }
         for bar in mode.titleBars.bars.values { panels["bar:" + (bar.window.executable.split(separator: "\\").last?.lowercased() ?? "")] = bar.panel }
@@ -103,6 +103,18 @@ enum SelfTest {
         case "cancelshutdown": mode.cancelShutdown()
         case "forceshutdown": mode.forceShutdown()
         case "toast": print("toast", mode.toast ?? "-")
+        case "say": mode.show(words.dropFirst().joined(separator: " "), seconds: 6)
+        case "front": // 우리 창과 Wine 창이 겹친 순서. 앞에서부터
+            let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+            print("front", list.filter { (29...41).contains($0[kCGWindowLayer as String] as? Int ?? 0) || $0[kCGWindowOwnerName as String] as? String == "wine" }.map {
+                "\($0[kCGWindowLayer as String] ?? 0):\($0[kCGWindowOwnerName as String] ?? "-"):\((CGRect(dictionaryRepresentation: $0[kCGWindowBounds as String] as! NSDictionary) ?? .zero))" })
+        case "tray": print("tray", mode.tray.map { "\($0.name)|\($0.executable)|\(mode.trayImages[$0.id] != nil)" }); fflush(stdout)
+        case "press": // press <몇 번째> <right|left> <횟수>
+            guard let panel = mode.flyouts[.tray], mode.tray.indices.contains(Int(words[1])!) else { return print("no tray") }
+            mode.press(mode.tray[Int(words[1])!], right: words[2] == "right", clicks: Int(words[3])!, at: NSPoint(x: panel.frame.midX, y: panel.frame.midY))
+        case "input": print("input", mode.status.inputLetter ?? "-")
+        case "import": if let folder = mode.files?.folder(at: words[1]) { mode.importFromMac(words.dropFirst(2).map { URL(filePath: $0) }, into: folder) }
+        case "flyout": WindowsMode.Flyout.allCases.first { "\($0)" == words[1] }.map(mode.toggle)
         case "clipboard": print("clipboard", mode.clipboard?.urls.map(\.lastPathComponent) ?? [])
         case "showdesktop": mode.showDesktop()
         case "runbox": mode.openShell(.run)

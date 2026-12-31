@@ -116,9 +116,99 @@ public struct BottleFiles: Sendable {
         }
     }
 
-    /// 사용자가 고른 맥 파일을 보틀 안으로 복사한다. 원본은 그대로 둔다.
-    public func importFromMac(_ urls: [URL], into folder: URL) throws {
-        for url in urls { try FileManager.default.copyItem(at: url, to: free(url.lastPathComponent, in: folder)) }
+    /// 맥에서 가져온 결과. 사용자에게 무엇이 달라졌는지 알려 준다.
+    public struct ImportReport: Equatable, Sendable {
+        /// 고른 것 가운데 들어간 수. 폴더는 하나로 센다.
+        public var copied = 0
+        /// 이름을 바꿔 넣은 것. 폴더 안의 것도 든다.
+        public var renamed: [Renamed] = []
+        public var skipped: [Skipped] = []
+        public struct Renamed: Equatable, Sendable { public let from, to: String }
+        public struct Skipped: Equatable, Sendable { public let name, reason: String }
+
+        public var message: String {
+            func list(_ items: [String]) -> String { items.prefix(3).joined(separator: ", ") + (items.count > 3 ? " 외 \(items.count - 3)개" : "") }
+            var lines = [copied > 0 ? "\(copied)개를 복사했습니다." : "복사한 파일이 없습니다."]
+            if !renamed.isEmpty { lines.append("윈도우에서 쓸 수 없는 이름은 바꿔 넣었습니다: " + list(renamed.map { "\($0.from) → \($0.to)" })) }
+            if !skipped.isEmpty { lines.append("복사하지 못했습니다: " + list(skipped.map { "\($0.name)(\($0.reason))" })) }
+            return lines.joined(separator: "\n")
+        }
+    }
+
+    /// 사용자가 고른 맥 파일을 보틀 안으로 복사한다. 원본은 그대로 둔다. 하나가 안 되어도 나머지는 계속한다.
+    public func importFromMac(_ urls: [URL], into folder: URL) throws -> ImportReport {
+        guard contains(folder) else { throw RunnerError.outsideDrive }
+        var report = ImportReport()
+        for url in urls where bringIn(url, to: folder, &report) { report.copied += 1 }
+        return report
+    }
+
+    private func bringIn(_ url: URL, to folder: URL, _ report: inout ImportReport) -> Bool {
+        let old = url.lastPathComponent, name = Self.windowsName(old)
+        var target = unused(name, in: folder)
+        // 맥은 이름의 /를 :로 적어 둔다. Finder에서 보이는 대로 알려 준다.
+        let shown = old.replacingOccurrences(of: ":", with: "/")
+        do {
+            let type = try FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType
+            switch type {
+            case .typeDirectory?:
+                if Self.isPlain(url), (try? FileManager.default.copyItem(at: url, to: target)) != nil { break }
+                // 안에 이름을 바꾸거나 읽지 못하는 것이 있으면 하나씩 옮긴다.
+                try? FileManager.default.removeItem(at: target)
+                target = unused(name, in: folder)
+                let items = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
+                try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+                if name != old { report.renamed.append(.init(from: shown, to: target.lastPathComponent)) }
+                for item in items { _ = bringIn(item, to: target, &report) }
+                return true
+            case .typeRegular?, .typeSymbolicLink?:
+                do { try FileManager.default.copyItem(at: url, to: target) } catch {
+                    try? FileManager.default.removeItem(at: target) // 복사하다 만 파일을 남기지 않는다.
+                    throw error
+                }
+            default:
+                report.skipped.append(.init(name: shown, reason: "파일이 아님"))
+                return false
+            }
+            if name != old { report.renamed.append(.init(from: shown, to: target.lastPathComponent)) }
+            return true
+        } catch {
+            let code = (error as? CocoaError)?.code
+            let reason = switch code {
+            case .fileReadNoPermission?, .fileWriteNoPermission?: "읽을 권한이 없음"
+            case .fileNoSuchFile?, .fileReadNoSuchFile?: "파일이 없어짐"
+            case .fileWriteOutOfSpace?: "맥의 저장 공간이 부족함"
+            default: error.localizedDescription
+            }
+            report.skipped.append(.init(name: shown, reason: reason))
+            return false
+        }
+    }
+
+    /// 폴더 안의 이름이 모두 그대로 쓸 수 있는지. 그러면 통째로 복사하는 쪽이 훨씬 빠르다.
+    private static func isPlain(_ folder: URL) -> Bool {
+        var failed = false
+        guard let all = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey],
+                                                       errorHandler: { _, _ in failed = true; return false }) else { return false }
+        for case let url as URL in all {
+            let v = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey])
+            guard v?.isRegularFile == true || v?.isDirectory == true || v?.isSymbolicLink == true,
+                  windowsName(url.lastPathComponent) == url.lastPathComponent else { return false }
+        }
+        return !failed
+    }
+
+    /// 윈도우가 쓸 수 있는 이름. 쓸 수 없는 글자는 _로 바꾸고, 끝의 점과 빈칸은 윈도우가 떼어 버리므로 미리 뗀다.
+    public static func windowsName(_ name: String) -> String {
+        // 이모지를 잇는 글자처럼 이름에 써도 되는 것까지 바꾸지 않게 제어 문자는 윈도우가 막는 것만 본다.
+        var clean = String(String.UnicodeScalarView(name.unicodeScalars.map { $0.value < 32 || "\\/:*?\"<>|".unicodeScalars.contains($0) ? "_" : $0 }))
+        while clean.hasSuffix(".") || clean.hasSuffix(" ") { clean.removeLast() }
+        if clean.isEmpty { return "_" }
+        // CON이나 COM1은 확장자를 붙여도 장치 이름으로 읽힌다.
+        let base = clean.prefix { $0 != "." }.trimmingCharacters(in: .whitespaces).uppercased()
+        let isDevice = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(base)
+            || (base.count == 4 && (base.hasPrefix("COM") || base.hasPrefix("LPT")) && "0123456789¹²³".contains(base.last!))
+        return isDevice ? "_" + clean : clean
     }
 
     /// 인터넷에서 받을 파일의 자리. 사이트가 준 이름에서 윈도우나 맥이 특별하게 보는 글자는 뺀다.
@@ -160,7 +250,12 @@ public struct BottleFiles: Sendable {
 
     private func free(_ name: String, in folder: URL, taken: Set<URL> = []) throws -> URL {
         guard contains(folder) else { throw RunnerError.outsideDrive }
-        let first = folder.appending(path: try valid(name))
+        return unused(try valid(name), in: folder, taken: taken)
+    }
+
+    /// 이름이 겹치면 뒤에 숫자를 붙인다.
+    private func unused(_ name: String, in folder: URL, taken: Set<URL> = []) -> URL {
+        let first = folder.appending(path: name)
         let base = first.deletingPathExtension().lastPathComponent, type = first.pathExtension
         for number in 1... {
             let url = number == 1 ? first : folder.appending(path: "\(base) (\(number))" + (type.isEmpty ? "" : ".\(type)"))

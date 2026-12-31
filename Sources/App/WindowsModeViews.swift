@@ -111,6 +111,31 @@ struct StatusIcons: View {
     }
 }
 
+/// 창 위에 잠깐 뜨는 글
+struct ToastView: View {
+    let text: String
+
+    /// 짧은 글은 그 길이에 맞추고, 긴 글은 줄을 바꾼다.
+    private var width: CGFloat {
+        let size = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13)])
+            .boundingRect(with: NSSize(width: 380, height: 10_000), options: [.usesLineFragmentOrigin])
+        return min(380, size.width.rounded(.up) + 2)
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 13))
+            .foregroundStyle(.white)
+            .lineLimit(12)
+            .frame(width: width, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(Color(white: 0.12).opacity(0.94), in: .rect(cornerRadius: 8))
+            .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.16)) }
+    }
+}
+
 // MARK: 바탕화면
 
 struct DesktopView: View {
@@ -167,18 +192,6 @@ struct DesktopView: View {
                 .padding(.leading, 8)
                 .padding(.bottom, bottomInset + 8)
                 .fixedSize(horizontal: true, vertical: false)
-            }
-            if let toast = mode.toast {
-                Text(toast)
-                    .font(.system(size: 13))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .background(.black.opacity(0.75), in: .rect(cornerRadius: 8))
-                    .foregroundStyle(.white)
-                    .padding(.trailing, 16)
-                    .padding(.bottom, bottomInset + 16)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                    .allowsHitTesting(false)
             }
         }
         .onChange(of: mode.filesVersion, initial: true) { reload() }
@@ -251,12 +264,24 @@ struct TaskbarView: View {
                 ForEach(entries) { entry in button(entry, theme) }
             }
             .frame(maxWidth: .infinity, alignment: mode.settings.centered ? .center : .leading)
-            .padding(.leading, mode.settings.centered ? 260 : 10)
-            .padding(.trailing, 260)
+            .padding(.leading, mode.settings.centered ? 340 : 10)
+            .padding(.trailing, 340)
             HStack(spacing: 4) {
                 Spacer()
+                if !mode.tray.isEmpty {
+                    TaskbarButton(theme: theme, isActive: mode.flyout == .tray, help: "숨겨진 프로그램 표시") { mode.toggle(.tray) } label: {
+                        Image(systemName: "chevron.up").font(.system(size: 12, weight: .semibold))
+                    }
+                }
                 TaskbarButton(theme: theme, isActive: false, help: "맥으로 돌아가기(Control+Option+M)") { mode.leave() } label: {
                     Label("맥으로", systemImage: "arrow.uturn.backward").font(.system(size: 12)).padding(.horizontal, 4)
+                }
+                if let letter = mode.status.inputLetter {
+                    Text(letter)
+                        .font(.system(size: 14, weight: .medium))
+                        .frame(width: 30, height: 40)
+                        .help(letter == "한" ? "지금 한글로 써집니다" : letter == "A" ? "지금 영어로 써집니다" : "지금 입력 언어")
+                        .accessibilityLabel(letter == "한" ? "한글 입력" : letter == "A" ? "영어 입력" : letter)
                 }
                 TaskbarButton(theme: theme, isActive: mode.flyout == .quick, help: "빠른 설정") { mode.toggle(.quick) } label: {
                     HStack(spacing: 8) { StatusIcons() }.font(.system(size: 13)).padding(.horizontal, 4)
@@ -393,6 +418,73 @@ private struct FlyoutBackground: ViewModifier {
             .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(theme.line) }
             .environment(\.colorScheme, theme.dark ? .dark : .light)
     }
+}
+
+/// 창을 숨기고 뒤에서 도는 프로그램. 진짜 윈도우의 '숨겨진 아이콘 표시'와 같고, 알아보기 쉽게 이름도 보인다.
+struct TrayView: View {
+    @Environment(WindowsMode.self) private var mode
+    private static let row: CGFloat = 40
+
+    /// 창이 작업 표시줄 위로 길어지지 않게 여덟 개까지만 한 번에 보인다.
+    static func size(count: Int) -> NSSize { NSSize(width: 270, height: row * CGFloat(max(1, min(8, count))) + 16) }
+
+    var body: some View {
+        let theme = mode.settings.theme
+        ScrollView {
+            VStack(spacing: 0) {
+                ForEach(mode.tray) { icon in Row(icon: icon, theme: theme).frame(height: Self.row) }
+            }
+            .padding(8)
+        }
+        .scrollIndicators(.never)
+        .modifier(FlyoutBackground(theme: theme))
+    }
+
+    private struct Row: View {
+        @Environment(WindowsMode.self) private var mode
+        let icon: TrayIcon
+        let theme: Theme
+        @State private var hovering = false
+
+        var body: some View {
+            HStack(spacing: 10) {
+                if let image = mode.trayImages[icon.id] { Image(nsImage: image).resizable().interpolation(.high).frame(width: 20, height: 20) }
+                else { WindowIcon(executable: icon.executable, size: 20) }
+                Text(icon.name).font(.system(size: 12)).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(hovering ? theme.hover : .clear, in: .rect(cornerRadius: 4))
+            .overlay { TrayClicks { right, clicks, mouse in mode.press(icon, right: right, clicks: clicks, at: mouse) } }
+            .onHover { hovering = $0 }
+            .accessibilityElement()
+            .accessibilityLabel(icon.name)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { mode.press(icon, right: false, clicks: 2, at: NSEvent.mouseLocation) }
+        }
+    }
+}
+
+/// 왼쪽과 오른쪽 단추, 두 번 누르기를 가려 받는다.
+private struct TrayClicks: NSViewRepresentable {
+    let action: (Bool, Int, NSPoint) -> Void
+
+    final class Pad: NSView {
+        var action: (Bool, Int, NSPoint) -> Void = { _, _, _ in }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {}
+        override func rightMouseDown(with event: NSEvent) {}
+        override func mouseUp(with event: NSEvent) { send(event, right: event.modifierFlags.contains(.control)) }
+        override func rightMouseUp(with event: NSEvent) { send(event, right: true) }
+        private func send(_ event: NSEvent, right: Bool) {
+            guard let window, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+            action(right, right ? 1 : max(1, min(2, event.clickCount)), window.convertPoint(toScreen: event.locationInWindow))
+        }
+    }
+
+    func makeNSView(context: Context) -> Pad { Pad() }
+    func updateNSView(_ pad: Pad, context: Context) { pad.action = action }
 }
 
 /// 윈도우를 끄는 동안의 화면. 앱이 닫히기를 기다릴 때는 작은 카드, 마지막에는 화면 전체다.

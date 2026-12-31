@@ -55,16 +55,41 @@ public struct BottleIcon: Equatable, Sendable {
     }
 }
 
+/// 창을 숨기고 작업 표시줄 오른쪽(트레이)에 아이콘만 남긴 프로그램
+public struct TrayIcon: Equatable, Sendable, Identifiable {
+    /// 아이콘을 가진 창과, 그 프로그램 안에서의 번호
+    public struct ID: Hashable, Sendable { let window: Int, icon: UInt32 }
+    public let id: ID
+    let message: Int, version: Int
+    public let executable: String
+    /// 프로그램이 붙인 이름. 여러 줄이면 첫 줄만, 없으면 실행 파일 이름
+    public let name: String
+
+    init?(line: String) {
+        let f = line.split(separator: "\t", maxSplits: 6, omittingEmptySubsequences: false).map(String.init)
+        guard f.count == 7, f[0] == "T", let window = Int(f[1]), let icon = UInt32(f[2]), let message = Int(f[3]), let version = Int(f[4]) else { return nil }
+        id = ID(window: window, icon: icon)
+        self.message = message
+        self.version = version
+        executable = f[5]
+        let tip = f[6].trimmingCharacters(in: .whitespaces)
+        name = tip.isEmpty ? WineRunner.fileName(f[5]) : tip
+    }
+}
+
 public enum HelperMessage: Equatable, Sendable {
     /// 앞에 있는 창부터
     case windows([BottleWindow])
     case icon(request: Int, BottleIcon?)
+    case tray([TrayIcon])
+    case trayImage(TrayIcon.ID, BottleIcon)
 }
 
 /// 조각으로 들어오는 도우미 출력을 모아 완성된 것만 돌려준다.
 struct HelperParser {
     private var buffer = Data()
     private var pending: [BottleWindow] = []
+    private var tray: [TrayIcon] = []
 
     mutating func feed(_ data: Data) -> [HelperMessage] {
         var messages: [HelperMessage] = []
@@ -81,6 +106,15 @@ struct HelperParser {
                 let f = line.split(separator: "\t", omittingEmptySubsequences: false)
                 guard f.count == 4, let request = Int(f[1]), let side = Int(f[2]) else { continue }
                 messages.append(.icon(request: request, BottleIcon(side: side, hex: f[3])))
+            } else if line == "TEND" {
+                messages.append(.tray(tray))
+                tray = []
+            } else if line.hasPrefix("J\t") {
+                let f = line.split(separator: "\t", omittingEmptySubsequences: false)
+                guard f.count == 5, let window = Int(f[1]), let id = UInt32(f[2]), let side = Int(f[3]), let icon = BottleIcon(side: side, hex: f[4]) else { continue }
+                messages.append(.trayImage(.init(window: window, icon: id), icon))
+            } else if let icon = TrayIcon(line: line) {
+                tray.append(icon)
             } else if let window = BottleWindow(line: line) {
                 pending.append(window)
             }
@@ -99,6 +133,10 @@ public final class BottleHelper: Sendable {
         case icon(request: Int, index: Int, path: String)
         /// 최대화한 창이 남겨 둘 화면 아래쪽 높이
         case taskbar(Int)
+        /// 트레이 아이콘을 누른 것처럼 알린다. 위치는 주 화면 왼쪽 위에서 잰다.
+        case tray(TrayIcon.ID, right: Bool, clicks: Int, CGPoint)
+        /// 앞서 돌던 도우미가 알던 아이콘을 새 도우미에 넘긴다.
+        case adopt(TrayIcon)
 
         var line: String {
             switch self {
@@ -111,7 +149,9 @@ public final class BottleHelper: Sendable {
             case .place(let id, let r): "place \(id) \(Int(r.minX)) \(Int(r.minY)) \(Int(r.width)) \(Int(r.height))\n"
             case .icon(let request, let index, let path):
                 "icon \(request) \(index) \(path.replacingOccurrences(of: "\n", with: ""))\n"
+            case .adopt(let icon): "trayadd \(icon.id.window) \(icon.id.icon) \(icon.message) \(icon.version) \(icon.name)\n"
             case .taskbar(let height): "taskbar \(height)\n"
+            case .tray(let id, let right, let clicks, let p): "tray \(id.window) \(id.icon) \(right ? 1 : 0) \(clicks) \(Int(p.x)) \(Int(p.y))\n"
             }
         }
     }

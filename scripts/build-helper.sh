@@ -17,7 +17,9 @@ imports kernel32 GetStdHandle ReadFile WriteFile CreateThread Sleep ExitProcess 
 imports user32 EnumWindows IsWindow IsWindowVisible IsIconic IsZoomed GetWindow GetWindowLongW \
   InternalGetWindowText GetWindowRect GetWindowThreadProcessId GetForegroundWindow SetForegroundWindow \
   ShowWindowAsync PostMessageW SetWindowPos GetSystemMetrics \
-  PrivateExtractIconsW GetIconInfo DestroyIcon
+  PrivateExtractIconsW GetIconInfo DestroyIcon CreateIcon CopyImage \
+  RegisterClassW CreateWindowExW DefWindowProcW GetMessageW DispatchMessageW SendMessageW SendNotifyMessageW \
+  RegisterWindowMessageW FindWindowExW
 imports gdi32 CreateCompatibleDC GetDIBits DeleteObject DeleteDC
 build() { # C 파일, 만들 exe
   "$llvm/clang" -target x86_64-pc-windows-gnu -Os -Wall -ffreestanding -fno-builtin -mno-stack-arg-probe \

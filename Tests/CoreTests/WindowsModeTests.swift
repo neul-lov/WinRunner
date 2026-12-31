@@ -4,7 +4,7 @@ import Testing
 
 private var fm: FileManager { .default }
 
-private func makeBottle() throws -> Bottle {
+func makeBottle() throws -> Bottle {
     let root = fm.temporaryDirectory.appending(path: "winrunner-test-\(UUID().uuidString)").resolvingSymlinksInPath()
     let bottle = Bottle(config: BottleConfig(id: "b", name: "b", createdAt: Date(), engineID: "e", engineVersion: "1"), directory: root)
     for folder in ["windows/system32", "users/\(NSUserName())/Desktop", "users/Public/Desktop", "Games"] {
@@ -145,7 +145,7 @@ func 도우미가_창을_찾고_닫는다() async throws {
         Issue.record("시간 초과: \(what)")
         return nil
     }
-    let window = try #require(try await wait("열기") { !$0.isEmpty })
+    let window = try #require(try await wait("열기") { $0.first?.title.contains("a b") == true }) // 메모장은 창을 먼저 띄우고 제목을 바꾼다.
     #expect(window.title.contains("a b"))
     #expect(window.executable.lowercased().hasSuffix("notepad.exe"))
     helper.send(.minimize(window.id))

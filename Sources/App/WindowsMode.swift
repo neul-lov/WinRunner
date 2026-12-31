@@ -12,7 +12,7 @@ struct ScreenWindow { let number: Int; let pid: pid_t; let layer: Int; let frame
 /// Dock과 메뉴 막대는 설정을 바꿔 숨기지 않고 더 높은 창으로 덮는다. 앱이 갑자기 꺼져도 되돌릴 것이 없다.
 @MainActor @Observable
 final class WindowsMode {
-    enum Flyout: CaseIterable { case start, quick, calendar }
+    enum Flyout: CaseIterable { case start, quick, calendar, tray }
     /// 윈도우를 끄는 단계. 앱에 닫으라고 하고 기다리는 동안에는 취소할 수 있다.
     enum Shutdown: Equatable { case closing([String]), final }
 
@@ -36,6 +36,15 @@ final class WindowsMode {
     @ObservationIgnored private(set) var shutdownPanel: ModePanel?
     @ObservationIgnored private var forcesShutdown = false
     @ObservationIgnored private var toastTurn = 0
+    @ObservationIgnored private(set) var toastPanel: ModePanel?
+    @ObservationIgnored private var toastIsProgress = false
+    /// 맥에 있거나 잠긴 동안 생긴 알림. 맥 화면에 띄우지 않고, 윈도우로 돌아오면 보여 준다.
+    @ObservationIgnored private var heldToast: (message: String, seconds: Double)?
+    /// 창을 숨기고 아이콘만 남긴 프로그램
+    private(set) var tray: [TrayIcon] = []
+    private(set) var trayImages: [TrayIcon.ID: NSImage] = [:]
+    /// 맥에 다녀오는 동안 기억해 두는 트레이. 돌아와서 켠 도우미에 넘긴다.
+    @ObservationIgnored private var knownTray: [TrayIcon] = []
     private(set) var switcher: (items: [TaskWindow], index: Int, layout: SwitcherLayout)?
     /// 창 전환 화면에 나오는 창 그림. 다음에 열 때 새 그림이 올 때까지 보여 주려고 남겨 둔다.
     private(set) var previews: [TaskWindow.ID: NSImage] = [:]
@@ -115,6 +124,8 @@ final class WindowsMode {
             shellWindows.forEach { $0.close() }
             shellWindows = []
             icons = [:]
+            knownTray = []
+            trayImages = [:]
             clipboard = nil
         }
         askedIcons = Set(icons.keys)
@@ -161,6 +172,7 @@ final class WindowsMode {
         setInput(on: true)
         takeCommandTab()
         startHelper()
+        showHeldToast()
         let current = session
         loop = Task { [weak self] in
             while !Task.isCancelled {
@@ -184,7 +196,10 @@ final class WindowsMode {
         tabKeys.forEach { $0.remove() }
         tabKeys = []
         flyout = nil
-        toast = nil
+        // 읽기 전에 나갔으면 돌아왔을 때 다시 보여 준다.
+        if let toast, !toastIsProgress { heldToast = (toast, 8) }
+        hideToast()
+        clearTray()
         closeSwitcher()
         loop?.cancel()
         setInput(on: false)
@@ -354,6 +369,7 @@ final class WindowsMode {
                 guard self.session == current, self.isOn, !self.isLocked else { return }
                 lock.orderOut(nil)
                 self.raiseWine()
+                self.showHeldToast()
             }
         }
     }
@@ -398,6 +414,8 @@ final class WindowsMode {
     func showLock() {
         guard isOn, !isLocked, let lock, let desktop else { return }
         closeFlyout()
+        if let toast, !toastIsProgress { heldToast = (toast, 8) }
+        hideToast()
         now = Date()
         rememberOrder(screenWindows())
         isRestoring = true // 풀면 raiseWine이 되돌리고 끝낸다.
@@ -415,6 +433,7 @@ final class WindowsMode {
         guard opening, isOn, !isLocked else { return }
         if kind == .start, let bottle = runner?.bottle { catalog = ProgramCatalog(bottle: bottle) }
         status.refresh()
+        if kind == .tray { placeTray() }
         flyout = kind
         flyouts[kind]?.makeKeyAndOrderFront(nil)
     }
@@ -448,7 +467,7 @@ final class WindowsMode {
         }
         guard let runner else { return }
         let started = Date(), current = session
-        show("\(program.name) 여는 중…")
+        show("\(program.name) 여는 중…", progress: true)
         Task {
             do {
                 _ = try await Task.detached {
@@ -458,7 +477,7 @@ final class WindowsMode {
                         Task { @MainActor in
                             guard self.session == current else { return }
                             self.show("\(program.name)이(가) 오류로 끝났습니다(코드 \(code))." + (reason.map { "\n" + $0 } ?? ""),
-                                      seconds: reason == nil ? 5 : 12)
+                                      seconds: reason == nil ? 8 : 12)
                         }
                     }
                 }.value
@@ -476,7 +495,7 @@ final class WindowsMode {
         let steam = BottleProgram(name: "Steam", kind: .installed, command: SteamInstall.program, arguments: [])
         if SteamInstall.isInstalled(in: runner.bottle) { return run(steam) }
         isInstallingSteam = true
-        show("스팀을 받아 설치하는 중… 1분쯤 걸립니다.", seconds: 180)
+        show("스팀을 받아 설치하는 중… 1분쯤 걸립니다.", seconds: 180, progress: true)
         Task {
             do {
                 try await SteamInstall.run(runner)
@@ -485,7 +504,7 @@ final class WindowsMode {
                 if isOn, self.runner?.bottle.id == runner.bottle.id { run(steam) }
                 show("스팀을 켜는 중… 처음에는 업데이트를 받느라 몇 분 걸립니다.", seconds: 15)
             } catch {
-                show("스팀을 설치하지 못했습니다. \(error.localizedDescription)")
+                show("스팀을 설치하지 못했습니다. \(error.localizedDescription)", seconds: 12)
             }
             isInstallingSteam = false
         }
@@ -517,6 +536,10 @@ final class WindowsMode {
 
     func shellClosed(_ window: ShellWindow) {
         shellWindows.removeAll { $0 === window }
+        let id = TaskWindow.shell(window).id
+        previews[id] = nil
+        stack.removeAll { $0.id == id }
+        desktopHidden?.removeAll { $0 == id }
         refreshSwitcher()
         returnToGame()
     }
@@ -538,7 +561,7 @@ final class WindowsMode {
         if isLocked { unlock() }
         closeFlyout()
         closeSwitcher()
-        toast = nil
+        hideToast()
         forcesShutdown = false
         shutdown = .closing([])
         showShutdownPanel()
@@ -668,7 +691,7 @@ final class WindowsMode {
 
     /// 맥에서 파일을 골라 보틀 안으로 복사한다. 실행하지는 않는다.
     func importFromMac(into folder: URL) {
-        guard let files else { return }
+        guard files != nil else { return }
         let picker = NSOpenPanel()
         picker.allowsMultipleSelection = true
         picker.canChooseDirectories = true
@@ -679,15 +702,67 @@ final class WindowsMode {
         picker.begin { response in
             guard response == .OK else { return }
             let urls = picker.urls
-            self.show("복사하는 중…")
-            Task {
-                do {
-                    try await Task.detached { try files.importFromMac(urls, into: folder) }.value
-                    self.show("\(urls.count)개를 복사했습니다.")
-                } catch {
-                    self.show(error.localizedDescription)
+            self.importFromMac(urls, into: folder)
+        }
+    }
+
+    func importFromMac(_ urls: [URL], into folder: URL) {
+        guard let files else { return }
+        show("복사하는 중…", seconds: 3600, progress: true)
+        Task {
+            do {
+                let report = try await Task.detached { try files.importFromMac(urls, into: folder) }.value
+                show(report.message, seconds: report.renamed.isEmpty && report.skipped.isEmpty ? 5 : 15)
+            } catch {
+                show(error.localizedDescription)
+            }
+            filesChanged()
+        }
+    }
+
+    // MARK: 트레이
+
+    private func updateTray(_ new: [TrayIcon]) {
+        if tray != new { tray = new }
+        knownTray = new
+        trayImages = trayImages.filter { id, _ in new.contains { $0.id == id } }
+        if new.isEmpty, flyout == .tray { closeFlyout() }
+        placeTray()
+    }
+
+    private func clearTray() {
+        tray = []
+    }
+
+    private func placeTray() {
+        guard let panel = flyouts[.tray], let taskbar else { return }
+        let size = TrayView.size(count: tray.count)
+        panel.setFrame(NSRect(x: taskbar.frame.maxX - size.width - 12, y: taskbar.frame.maxY + 12, width: size.width, height: size.height), display: true)
+    }
+
+    /// 숨은 프로그램의 아이콘을 누른다. 창을 다시 띄우거나 메뉴를 여는 것은 그 프로그램이 한다.
+    /// 한 번 눌러야 나오는 프로그램과 두 번 눌러야 나오는 프로그램이 있어, 한 번 누른 뒤에는 잠깐 더 열어 둔다.
+    func press(_ icon: TrayIcon, right: Bool, clicks: Int, at mouse: NSPoint) {
+        raiseTurn += 1
+        desktopHidden = nil
+        helper?.send(.tray(icon.id, right: right, clicks: clicks, flipped(NSRect(origin: mouse, size: .zero)).origin))
+        wake()
+        findWine()
+        let current = session, turn = raiseTurn, before = Set(screenWindows().map(\.number))
+        if right || clicks > 1 { closeFlyout() }
+        Task {
+            let start = Date()
+            for _ in 0..<25 {
+                try? await Task.sleep(for: .milliseconds(60))
+                guard session == current, turn == raiseTurn, isOn, !isLocked else { return }
+                // 다시 나온 창은 새로 열린 창으로 보고 앞으로 가져온다. 메뉴는 목록에 없으므로 여기서 그 프로그램을 활성으로 만든다.
+                // 그러지 않으면 메뉴 바깥을 눌러도 메뉴가 닫히지 않는다.
+                if right, let menu = screenWindows().first(where: { wine[$0.pid] != nil && !before.contains($0.number) }), let app = wine[menu.pid] {
+                    NSApp.activate()
+                    activate(app)
+                    return
                 }
-                self.filesChanged()
+                if !right, Date().timeIntervalSince(start) > NSEvent.doubleClickInterval, flyout == .tray { closeFlyout() }
             }
         }
     }
@@ -714,12 +789,17 @@ final class WindowsMode {
     @ObservationIgnored private var lastRequest = 0
 
     private func received(_ icon: BottleIcon, request: Int) {
-        guard let key = iconRequests.removeValue(forKey: request), let provider = CGDataProvider(data: icon.pixels as CFData) else { return }
+        guard let key = iconRequests.removeValue(forKey: request), let image = Self.image(icon) else { return }
+        icons[key] = image
+    }
+
+    private static func image(_ icon: BottleIcon) -> NSImage? {
+        guard let provider = CGDataProvider(data: icon.pixels as CFData) else { return nil }
         let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.first.rawValue).union(.byteOrder32Little)
         guard let image = CGImage(width: icon.side, height: icon.side, bitsPerComponent: 8, bitsPerPixel: 32,
                                   bytesPerRow: icon.side * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info,
-                                  provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return }
-        icons[key] = NSImage(cgImage: image, size: NSSize(width: icon.side, height: icon.side))
+                                  provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return nil }
+        return NSImage(cgImage: image, size: NSSize(width: icon.side, height: icon.side))
     }
 
     // MARK: 창
@@ -931,7 +1011,7 @@ final class WindowsMode {
             if shown.contains(entry.id) { return false }
             switch entry.id {
             case .wine(let id): return windows.contains { $0.id == id && !$0.isMinimized }
-            case .shell(let id): return shellWindows.contains { ObjectIdentifier($0) == id && !$0.isMinimizedInMode }
+            case .shell(let id): return shellWindows.contains { $0.id == id && !$0.isMinimizedInMode }
             }
         }
         if isMissing {
@@ -1029,7 +1109,7 @@ final class WindowsMode {
         switch present.first(where: { $0.id == target }) ?? present.first {
         case (.shell(let id), _)?:
             NSApp.activate()
-            shellWindows.first { ObjectIdentifier($0) == id }?.makeKeyAndOrderFront(nil)
+            shellWindows.first { $0.id == id }?.makeKeyAndOrderFront(nil)
         case (.wine(let id), let number)?:
             guard let pid = list.first(where: { $0.number == number })?.pid, let app = wine[pid] else { return }
             if list.first(where: { window in window.pid == pid && present.contains { $0.number == window.number } })?.number != number {
@@ -1071,6 +1151,7 @@ final class WindowsMode {
                 self.helper = helper
                 askedIcons = Set(icons.keys)
                 helper.send(.taskbar(height))
+                knownTray.forEach { helper.send(.adopt($0)) }
                 filesChanged() // 아이콘을 다시 요청하게 한다.
                 if await Task.detached(operation: { runner.isEngineOutdated }).value {
                     show("엔진이 새 버전으로 바뀌었습니다. 쓰던 것을 저장하고 시작 메뉴의 전원에서 종료한 뒤 다시 켜면 적용됩니다.", seconds: 12)
@@ -1096,6 +1177,8 @@ final class WindowsMode {
             // 아직 설치 중이라 파일이 없었을 수 있으니 다음에 다시 묻는다.
             else if let key = iconRequests.removeValue(forKey: request) { askedIcons.remove(key) }
         case .windows(let new): update(new)
+        case .tray(let new): updateTray(new)
+        case .trayImage(let id, let icon): if let image = Self.image(icon) { trayImages[id] = image }
         }
     }
 
@@ -1115,7 +1198,7 @@ final class WindowsMode {
         // 알림이나, 전체 화면 게임을 하는 동안 뒤에서 뜬 창은 하던 것에서 키보드를 빼앗지 않는다.
         let screen = desktop.map { flipped($0.frame) } ?? .null
         if !first, !isLocked, let window = opened.first(where: { !$0.isMinimized && !$0.isQuiet && (!isGaming || $0.frame.contains(screen)) }) {
-            toast = nil
+            if toastIsProgress { hideToast() } // 오류를 알리는 글은 다른 창이 떠도 남겨 둔다.
             bring(window)
         }
     }
@@ -1124,6 +1207,7 @@ final class WindowsMode {
         guard session == self.session, isOn, shutdown != .final else { return } // 끄는 중에 도우미를 다시 켜면 Wine이 되살아난다.
         helper = nil
         windows = []
+        clearTray()
         links = [:]
         receivedWindows = false // 다시 읽은 창을 새로 열린 창으로 보고 앞으로 가져오지 않게 한다.
         // 한참 잘 돌다가 끝난 것은 실패로 세지 않는다.
@@ -1305,6 +1389,7 @@ final class WindowsMode {
             case .start: NSSize(width: 640, height: min(720, full.height - height - top - 24))
             case .quick: NSSize(width: 360, height: 300)
             case .calendar: NSSize(width: 334, height: 400)
+            case .tray: TrayView.size(count: tray.count)
             }
             let x = kind == .start ? (settings.centered ? full.midX - size.width / 2 : full.minX + 12) : full.maxX - size.width - 12
             let frame = NSRect(x: x, y: bar.maxY + 12, width: size.width, height: size.height)
@@ -1312,6 +1397,7 @@ final class WindowsMode {
             case .start: AnyView(StartMenuView().environment(self))
             case .quick: AnyView(QuickSettingsView().environment(self))
             case .calendar: AnyView(CalendarView().environment(self))
+            case .tray: AnyView(TrayView().environment(self))
             }
             let panel = ModePanel(frame: frame, level: .modeFlyout, takesKeys: true, content: content)
             panel.hasShadow = true
@@ -1468,7 +1554,7 @@ final class WindowsMode {
         guard !items.isEmpty, let desktop else { return }
         closeFlyout()
         previews = previews.filter { id, _ in items.contains { $0.id == id } }
-        for case .shell(let window) in items where !window.isMinimizedInMode { previews[.shell(ObjectIdentifier(window))] = Previews.capture(window) }
+        for case .shell(let window) in items where !window.isMinimizedInMode { previews[.shell(window.id)] = Previews.capture(window) }
         let source = runner.map { Previews(bottle: $0.bottle) }
         source?.ask()
         closing = []
@@ -1639,6 +1725,7 @@ final class WindowsMode {
         if isGaming { (covers + [taskbar].compactMap { $0 }).forEach { $0.orderOut(nil) } }
         old.forEach { $0.close() }
         if shutdown != nil { showShutdownPanel() }
+        placeToast()
         if let taskbar { helper?.send(.taskbar(Int(taskbar.frame.height))) }
         // 모니터를 뽑거나 해상도를 바꾸면 화면 밖에 남는 창이 생기므로 안으로 옮긴다.
         let area = workArea(in: screen.frame), inside = flipped(area)
@@ -1653,24 +1740,57 @@ final class WindowsMode {
         sync()
     }
 
-    func show(_ message: String, seconds: Double = 5) {
+    /// 창과 게임 위에 잠깐 글을 띄운다. progress는 '여는 중'처럼 창이 뜨면 필요 없어지는 글이다.
+    func show(_ message: String, seconds: Double = 5, progress: Bool = false) {
+        guard isOn, !isLocked, shutdown != .final, desktop?.isOnActiveSpace != false else {
+            if !progress { heldToast = (message, max(seconds, 8)) }
+            return
+        }
+        heldToast = nil
         toast = message
+        toastIsProgress = progress
         toastTurn += 1
         let turn = toastTurn
+        placeToast()
         Task {
             try? await Task.sleep(for: .seconds(seconds))
-            if toastTurn == turn { toast = nil }
+            if toastTurn == turn { hideToast() }
         }
+    }
+
+    private func showHeldToast() {
+        if let held = heldToast { show(held.message, seconds: held.seconds) }
+    }
+
+    /// 바탕화면에 그리면 창에 가려지므로 따로 판을 만들어 모든 창 위에 둔다. 누르는 것은 아래의 창으로 지나간다.
+    private func placeToast() {
+        let old = toastPanel
+        toastPanel = nil
+        if isOn, let toast, let desktop, let taskbar {
+            let panel = ModePanel(frame: NSRect(x: 0, y: 0, width: 10, height: 10), level: .modeSwitcher, content: ToastView(text: toast))
+            panel.ignoresMouseEvents = true
+            let size = panel.contentView?.fittingSize ?? .zero
+            let bottom = isGaming ? desktop.frame.minY : taskbar.frame.maxY
+            panel.setFrame(NSRect(x: desktop.frame.maxX - size.width - 16, y: bottom + 16, width: size.width, height: size.height), display: true)
+            panel.orderFrontRegardless()
+            toastPanel = panel
+        }
+        old?.close()
+    }
+
+    private func hideToast() {
+        toast = nil
+        placeToast()
     }
 }
 
 /// 작업 표시줄에 나오는 창 하나
 enum TaskWindow: Identifiable {
     case wine(BottleWindow), shell(ShellWindow)
-    enum ID: Hashable { case wine(Int), shell(ObjectIdentifier) }
+    enum ID: Hashable { case wine(Int), shell(Int) }
 
     var id: ID {
-        switch self { case .wine(let w): .wine(w.id); case .shell(let w): .shell(ObjectIdentifier(w)) }
+        switch self { case .wine(let w): .wine(w.id); case .shell(let w): .shell(w.id) }
     }
     @MainActor var title: String {
         switch self { case .wine(let w): w.title; case .shell(let w): w.kind.title }

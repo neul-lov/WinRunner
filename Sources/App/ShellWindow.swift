@@ -29,6 +29,9 @@ final class ShellWindow: NSPanel {
     }
 
     @ObservationIgnored let kind: Kind
+    /// 창마다 다른 번호. 닫은 창의 메모리 자리를 새 창이 물려받을 수 있어 주소로는 구별하지 못한다.
+    @ObservationIgnored let id: Int
+    private static var lastID = 0
     var isMinimizedInMode = false
     private(set) var isKey = false
     var isOverGame: Bool { level == .modeOverGame && !isMinimizedInMode }
@@ -41,6 +44,8 @@ final class ShellWindow: NSPanel {
 
     init(kind: Kind, area: NSRect, offset: CGFloat, mode: WindowsMode) {
         self.kind = kind
+        Self.lastID += 1
+        id = Self.lastID
         self.area = area
         self.mode = mode
         let size = NSSize(width: min(kind.size.width, area.width - 40), height: min(kind.size.height, area.height - 40))
@@ -83,6 +88,9 @@ final class ShellWindow: NSPanel {
         if case .browser(let model) = kind { model.stop() }
         super.close()
         mode?.shellClosed(self)
+        // 창과 그 안의 화면이 서로를 붙잡고 있어, 끊지 않으면 닫은 창이 앱을 끌 때까지 남아 계속 폴더를 읽는다.
+        // 닫기 단추를 누른 것을 처리하는 중인 화면이 바로 사라지지 않게 한다.
+        Task { contentView = nil }
     }
 
     func toggleMaximize() {
