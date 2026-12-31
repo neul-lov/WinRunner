@@ -62,7 +62,7 @@ enum SelfTest {
     private static func perform(_ words: [String], _ model: AppModel) {
         let mode = model.windowsMode
         var panels: [String: NSWindow?] = ["desktop": mode.desktop, "taskbar": mode.taskbar, "lock": mode.lock,
-                                           "switcher": mode.switcherPanels.last, "blank": mode.switcherPanels.first, "shutdown": mode.shutdownPanel, "toast": mode.toastPanel]
+                                           "switcher": mode.switcherPanels.last, "blank": mode.switcherPanels.first, "shutdown": mode.shutdownPanel, "toast": mode.toastPanel, "peek": mode.peekPanel]
         for kind in WindowsMode.Flyout.allCases { panels["\(kind)"] = mode.flyouts[kind] }
         for window in mode.shellWindows { panels[window.kind.name] = window }
         for bar in mode.titleBars.bars.values { panels["bar:" + (bar.window.executable.split(separator: "\\").last?.lowercased() ?? "")] = bar.panel }
@@ -144,6 +144,10 @@ enum SelfTest {
             print("explore", m.shown.map { (m.selection.contains($0.id) ? "*" : "") + $0.name }, "selected", m.selected.count, "columns", m.columns)
         case "trash": mode.trash(words.dropFirst().compactMap { mode.files?.drive.appending(path: $0) }); print("trashed", mode.trashed.map { $0.map(\.old.lastPathComponent) }, "toast", mode.toast ?? "-")
         case "untrash": mode.untrash(); print("trashed", mode.trashed.count, "toast", mode.toast ?? "-")
+        case "peek": // peek <단추의 x> <제목> | peek off
+            if words[1] == "off" { mode.closePeek() } else { mode.hover(mode.taskWindows.filter { $0.title.contains(words[2]) }, x: Double(words[1])!, inside: true) }
+        case "peeks": print("peek", mode.peek?.items.map { "\($0.title) \(mode.previews[$0.id] != nil)" } ?? [], mode.peekPanel?.frame ?? .zero)
+        case "hint": mode.hint(Snap(rawValue: words[1]))
         case "step": if case .viewer(let m)? = mode.shellWindows.last?.kind { m.step(Int(words[1])!); print("viewer", m.title) }
         case "works": print("works", mode.works.map(\.name), "toast", mode.toast ?? "-", "busy", mode.isBusy)
         case "paste": if let folder = mode.files?.folder(at: words[1]) { mode.paste(into: folder) }

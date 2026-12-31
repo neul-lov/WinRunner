@@ -121,10 +121,12 @@ final class TitleBars {
             panel.setFrameOrigin(mode.flipped(CGRect(origin: spot, size: panel.frame.size)).origin)
             bar.holdUntil = Date().addingTimeInterval(0.2)
             ModeSignal.drag(window: bar.number, to: spot)
+            if bar.window.canResize { mode.hint(mode.snap(at: mouse)) }
         }
         panel.onMouseUp = { [weak self, weak bar] _ in
             guard let self, let bar, let drag = bar.drag else { return }
             bar.drag = nil
+            mode.hint(nil)
             guard drag.moved, !bar.window.isMaximized else { return }
             ModeSignal.drag(window: bar.number, to: nil)
             if bar.window.canResize, let snap = mode.snap(at: Self.mouse) {

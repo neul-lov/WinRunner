@@ -426,6 +426,7 @@ final class WindowsMode {
     func showLock() {
         guard isOn, !isLocked, let lock, let desktop else { return }
         closeFlyout()
+        closePeek()
         if let toast, !toastIsProgress { heldToast = (toast, 8) }
         hideToast()
         now = Date()
@@ -443,6 +444,7 @@ final class WindowsMode {
         let opening = flyout != kind
         closeFlyout()
         guard opening, isOn, !isLocked else { return }
+        closePeek()
         if kind == .start, let bottle = runner?.bottle { catalog = ProgramCatalog(bottle: bottle) }
         status.refresh()
         if kind == .tray { placeTray() }
@@ -613,6 +615,7 @@ final class WindowsMode {
         stack.removeAll { $0.id == id }
         desktopHidden?.removeAll { $0 == id }
         refreshSwitcher()
+        refreshPeek()
         returnToGame()
     }
 
@@ -941,6 +944,97 @@ final class WindowsMode {
     /// 작업 표시줄과 창 전환에 나오는 모든 창
     var taskWindows: [TaskWindow] {
         windows.filter { !$0.isDialog }.map(TaskWindow.wine) + shellWindows.map(TaskWindow.shell)
+    }
+
+    // MARK: 작업 표시줄 미리보기
+
+    /// 작업 표시줄의 단추에 마우스를 올렸을 때 그 위에 나오는 창 그림
+    private(set) var peek: (items: [TaskWindow], layout: SwitcherLayout)?
+    @ObservationIgnored private(set) var peekPanel: ModePanel?
+    @ObservationIgnored private var peekX: CGFloat = 0
+    @ObservationIgnored private var peekTurn = 0
+    @ObservationIgnored private var peekAsked = Date.distantPast
+
+    /// 단추에 마우스가 들어오거나 나갔을 때. 지나가기만 할 때는 뜨지 않게 잠깐 기다리고, 이미 떠 있으면 바로 바꾼다.
+    func hover(_ windows: [TaskWindow], x: CGFloat, inside: Bool) {
+        peekTurn += 1
+        let turn = peekTurn, wait = !inside ? 250 : peek == nil ? 400 : 60
+        Task {
+            try? await Task.sleep(for: .milliseconds(wait))
+            guard turn == peekTurn else { return }
+            if inside, !windows.isEmpty { showPeek(windows, x: x) } else { closePeek() }
+        }
+    }
+
+    /// 미리보기 위에 마우스가 있는 동안에는 닫지 않는다.
+    func hoverPeek(inside: Bool) { if inside { peekTurn += 1 } else { hover([], x: 0, inside: false) } }
+
+    func closePeek() {
+        peekTurn += 1
+        guard peek != nil else { return }
+        peek = nil
+        let old = peekPanel
+        peekPanel = nil
+        old?.orderOut(nil)
+        Task { old?.close() } // 누른 것을 처리하는 중인 판이 바로 사라지지 않게 한다.
+        if switcher == nil { runner.map { Previews(bottle: $0.bottle) }?.clear() }
+    }
+
+    func showPeek(_ windows: [TaskWindow], x: CGFloat) {
+        guard isOn, !isLocked, !isGaming, flyout == nil, switcher == nil, shutdown == nil, let desktop, let taskbar else { return closePeek() }
+        for case .shell(let window) in windows where !window.isMinimizedInMode { previews[.shell(window.id)] = Previews.capture(window) }
+        let screen = desktop.frame
+        let layout = SwitcherLayout(aspects: windows.map(aspect), in: CGSize(width: screen.width - 24, height: screen.height * 0.6), height: 120, padding: 12)
+        peek = (windows, layout)
+        peekX = x
+        let left = max(screen.minX + 12, min(screen.minX + x - layout.size.width / 2, screen.maxX - layout.size.width - 12))
+        let frame = NSRect(origin: NSPoint(x: left, y: taskbar.frame.maxY + 8), size: layout.size)
+        if let peekPanel { peekPanel.setFrame(frame, display: true) } else {
+            let panel = ModePanel(frame: frame, level: .modeFlyout, content: PeekView().environment(self))
+            panel.hasShadow = true
+            panel.orderFrontRegardless()
+            peekPanel = panel
+            peekAsked = .distantPast
+        }
+        guard Date().timeIntervalSince(peekAsked) > 1, let source = runner.map({ Previews(bottle: $0.bottle) }) else { return }
+        // 한 번 부탁하면 모든 창의 그림이 오므로, 옆 단추로 옮겨 갈 때마다 다시 부탁하지 않는다.
+        peekAsked = Date()
+        source.ask()
+        let asked = peekAsked, current = session
+        Task {
+            for _ in 0..<40 {
+                try? await Task.sleep(for: .milliseconds(30))
+                guard peek != nil, asked == peekAsked, session == current else { return }
+                source.take().forEach { previews[.wine($0)] = $1 }
+            }
+        }
+    }
+
+    /// 보던 창이 닫히면 남은 것만 보여 준다.
+    private func refreshPeek() {
+        guard let old = peek else { return }
+        let live = taskWindows, items = old.items.compactMap { item in live.first { $0.id == item.id } }
+        if items.isEmpty { closePeek() } else if items.count != old.items.count { showPeek(items, x: peekX) }
+    }
+
+    // MARK: 붙을 자리
+
+    @ObservationIgnored private var hintPanel: (snap: Snap, panel: ModePanel)?
+
+    /// 끌던 창을 지금 놓으면 붙을 자리를 비춰 준다.
+    func hint(_ snap: Snap?) {
+        guard hintPanel?.snap != snap else { return }
+        let old = hintPanel?.panel
+        hintPanel = nil
+        if let snap, let desktop {
+            let frame = flipped(snap.frame(in: flipped(workArea(in: desktop.frame)))).insetBy(dx: 6, dy: 6), theme = settings.theme
+            let panel = ModePanel(frame: frame, level: .modeOnTop, content: RoundedRectangle(cornerRadius: 8).fill(theme.accent.opacity(0.22))
+                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(theme.accent.opacity(0.7), lineWidth: 2) })
+            panel.ignoresMouseEvents = true
+            panel.orderFrontRegardless()
+            hintPanel = (snap, panel)
+        }
+        old?.close()
     }
 
     /// 작업 표시줄 버튼: 앞에 있는 창이면 최소화하고, 아니면 앞으로 가져온다.
@@ -1329,6 +1423,7 @@ final class WindowsMode {
         if windows != next { windows = next }
         if !opened.isEmpty { findWine() }
         refreshSwitcher(opened: opened)
+        refreshPeek()
         wake()
         // 알림이나, 전체 화면 게임을 하는 동안 뒤에서 뜬 창은 하던 것에서 키보드를 빼앗지 않는다.
         let screen = desktop.map { flipped($0.frame) } ?? .null
@@ -1391,6 +1486,7 @@ final class WindowsMode {
             }
             if game {
                 closeFlyout()
+                closePeek()
                 titleBars.removeAll()
             } else {
                 shellWindows.forEach { $0.level = level(of: $0, overGame: false) }
@@ -1517,6 +1613,7 @@ final class WindowsMode {
 
         let bar = NSRect(x: full.minX, y: full.minY, width: full.width, height: height)
         let taskbar = ModePanel(frame: bar, level: .modeBar, content: TaskbarView().environment(self))
+        taskbar.onMouseDown = { [weak self] _ in self?.closePeek() }
         taskbar.orderFrontRegardless()
         self.taskbar = taskbar
 
@@ -1560,6 +1657,8 @@ final class WindowsMode {
 
     private func closePanels() {
         closeSwitcher()
+        closePeek()
+        hint(nil)
         panels.forEach { $0.close() }
         titleBars.removeAll()
         desktop = nil
@@ -1711,6 +1810,7 @@ final class WindowsMode {
         let items = frontToBack(), games = fullScreenWindows
         guard !items.isEmpty, let desktop else { return }
         closeFlyout()
+        closePeek()
         previews = previews.filter { id, _ in items.contains { $0.id == id } }
         for case .shell(let window) in items where !window.isMinimizedInMode { previews[.shell(window.id)] = Previews.capture(window) }
         let source = runner.map { Previews(bottle: $0.bottle) }
@@ -1875,6 +1975,7 @@ final class WindowsMode {
         let received = receivedWindows, old = panels
         flyout = nil
         closeSwitcher()
+        closePeek()
         titleBars.removeAll()
         // 새 판으로 덮은 뒤에 옛 판을 치워야 그 사이 맥 화면이 비치지 않는다.
         buildPanels(on: screen)

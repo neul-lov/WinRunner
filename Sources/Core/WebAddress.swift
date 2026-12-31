@@ -22,6 +22,11 @@ public enum WebAddress {
         let parts = host.split(separator: ".", omittingEmptySubsequences: false)
         let looksLikeHost = parts.count > 1 && parts.allSatisfy { !$0.isEmpty } && !text.contains(" ") && parts.last!.contains { $0.isLetter }
         if looksLikeHost || host.hasPrefix("localhost"), let url = URL(string: "https://" + text), url.host() != nil { return url }
+        return search(for: text)
+    }
+
+    /// 주소처럼 보여도('setup.exe') 언제나 검색한다.
+    public static func search(for text: String) -> URL? {
         var search = URLComponents(string: "https://www.google.com/search")!
         search.queryItems = [URLQueryItem(name: "q", value: text)]
         return search.url

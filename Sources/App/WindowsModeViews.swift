@@ -319,7 +319,8 @@ struct TaskbarView: View {
     @ViewBuilder private func button(_ entry: Entry, _ theme: Theme) -> some View {
         let isFront = entry.windows.contains { $0.id == mode.focused }
         let title = entry.windows.count == 1 ? entry.windows[0].title : entry.program?.name ?? entry.windows.first?.title ?? ""
-        TaskbarButton(theme: theme, isActive: isFront, windowCount: entry.windows.count, help: title) {
+        TaskbarButton(theme: theme, isActive: isFront, windowCount: entry.windows.count, help: title,
+                      hover: { x, inside in mode.hover(entry.windows, x: x, inside: inside) }) {
             if entry.windows.isEmpty, let program = entry.program { mode.run(program) }
             else if entry.windows.count == 1 { mode.toggle(entry.windows[0]) }
             // 여러 창이면 누를 때마다 다음 창으로 넘어간다.
@@ -383,9 +384,12 @@ private struct TaskbarButton<Label: View>: View {
     let isActive: Bool
     var windowCount = 0
     let help: String
+    /// 단추의 가운데 자리와, 마우스가 들어왔는지
+    var hover: ((CGFloat, Bool) -> Void)?
     let action: () -> Void
     @ViewBuilder let label: Label
     @State private var hovering = false
+    @State private var middle: CGFloat = 0
 
     var body: some View {
         Button(action: action) {
@@ -405,9 +409,40 @@ private struct TaskbarButton<Label: View>: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .help(help)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midX } action: { middle = $0 }
+        .onHover {
+            hovering = $0
+            hover?(middle, $0)
+        }
+        .help(windowCount > 0 ? "" : help) // 창이 있으면 미리보기가 제목까지 보여 준다.
         .accessibilityLabel(help)
+    }
+}
+
+/// 작업 표시줄의 단추 위에 나오는 창 그림. 누르면 그 창으로 가고, X를 누르면 닫는다.
+struct PeekView: View {
+    @Environment(WindowsMode.self) private var mode
+
+    var body: some View {
+        let theme = mode.settings.theme
+        VStack(spacing: SwitcherLayout.spacing) {
+            if let (items, layout) = mode.peek {
+                ForEach(layout.rows, id: \.lowerBound) { row in
+                    HStack(spacing: SwitcherLayout.spacing) {
+                        ForEach(row, id: \.self) { index in
+                            SwitcherCard(window: items[index], size: layout.sizes[index], isSelected: false, theme: theme) { mode.close(items[index]) }
+                                .onTapGesture {
+                                    mode.closePeek()
+                                    mode.bring(items[index])
+                                }
+                                .id(items[index].id)
+                        }
+                    }
+                }
+            }
+        }
+        .modifier(FlyoutBackground(theme: theme))
+        .onHover { mode.hoverPeek(inside: $0) }
     }
 }
 
@@ -539,7 +574,16 @@ struct StartMenuView: View {
     @State private var query = ""
     @State private var showAll = false
     @State private var showPower = false
+    @State private var files: [BottleFiles.Item] = []
+    @State private var pick = 0
     @FocusState private var searching: Bool
+
+    /// 검색 결과 하나
+    private enum Found: Identifiable {
+        case app(BottleProgram), file(BottleFiles.Item), web(URL)
+        var id: String { switch self { case .app(let p): "a" + p.id; case .file(let f): "f" + f.id; case .web: "w" } }
+        var group: String { switch self { case .app: "앱"; case .file: "파일"; case .web: "인터넷" } }
+    }
 
     private var all: [BottleProgram] {
         (mode.catalog.installed + BottleProgram.builtIn).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -550,8 +594,23 @@ struct StartMenuView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(theme.secondary)
-                TextField("앱 검색", text: $query).textFieldStyle(.plain).focused($searching)
-                    .onSubmit { results.first.map(mode.run) }
+                TextField("앱, 파일, 인터넷 검색", text: $query).textFieldStyle(.plain).focused($searching)
+                    .onSubmit { let all = results; if all.indices.contains(pick) { open(all[pick]) } }
+                    .onKeyPress(phases: [.down, .repeat]) { press in
+                        guard !query.isEmpty, press.key == .downArrow || press.key == .upArrow else { return .ignored }
+                        pick = max(0, min(results.count - 1, pick + (press.key == .downArrow ? 1 : -1)))
+                        return .handled
+                    }
+                    .onChange(of: query) { pick = 0 }
+                    .task(id: query) {
+                        let text = query.trimmingCharacters(in: .whitespaces)
+                        guard !text.isEmpty, let drive = mode.files else { files = []; return }
+                        try? await Task.sleep(for: .milliseconds(120)) // 글자를 이어서 치는 동안에는 찾지 않는다.
+                        guard !Task.isCancelled else { return }
+                        let search = Task.detached { drive.find(text, limit: 8) }
+                        let found = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
+                        if !Task.isCancelled { files = found }
+                    }
             }
             .font(.system(size: 13))
             .padding(.horizontal, 14)
@@ -562,12 +621,19 @@ struct StartMenuView: View {
             .padding(.top, 28)
             .padding(.bottom, 20)
 
+            ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if !query.isEmpty {
-                        Text("검색 결과").font(.system(size: 14, weight: .semibold))
-                        rows(results, theme)
-                        if results.isEmpty { Text("찾은 앱이 없습니다.").font(.system(size: 13)).foregroundStyle(theme.secondary) }
+                        let all = results
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(Array(all.enumerated()), id: \.element.id) { index, found in
+                                if index == 0 || all[index - 1].group != found.group {
+                                    Text(found.group).font(.system(size: 14, weight: .semibold)).padding(.top, index == 0 ? 0 : 12).padding(.bottom, 4)
+                                }
+                                result(found, isPicked: index == pick, theme)
+                            }
+                        }
                     } else if showAll {
                         header("모두", "뒤로", theme) { showAll = false }
                         rows(all, theme)
@@ -597,6 +663,8 @@ struct StartMenuView: View {
                 .padding(.horizontal, 32)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .onChange(of: pick) { let all = results; if all.indices.contains(pick) { reader.scrollTo(all[pick].id) } }
+            }
 
             HStack {
                 Text(NSFullUserName().prefix(1)).font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.onAccent)
@@ -624,7 +692,62 @@ struct StartMenuView: View {
         }
     }
 
-    private var results: [BottleProgram] { all.filter { $0.name.localizedCaseInsensitiveContains(query) } }
+    private var results: [Found] {
+        let text = query.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return [] }
+        // 이름이 그 말로 시작하는 앱이 먼저 나온다.
+        let apps = all.filter { $0.matches(text) }, first = apps.filter { $0.name.lowercased().hasPrefix(text.lowercased()) }
+        return (first + apps.filter { !first.contains($0) }).map(Found.app) + files.map(Found.file) + (WebAddress.search(for: text).map { [.web($0)] } ?? [])
+    }
+
+    private func open(_ found: Found) {
+        switch found {
+        case .app(let program): mode.run(program)
+        case .file(let item):
+            mode.closeFlyout()
+            mode.open(item.url)
+        case .web(let url):
+            let model = BrowserModel(mode: mode)
+            model.load(url)
+            mode.openShell(.browser(model))
+        }
+    }
+
+    @ViewBuilder private func result(_ found: Found, isPicked: Bool, _ theme: Theme) -> some View {
+        Tile(theme: theme) { open(found) } label: {
+            HStack(spacing: 12) {
+                switch found {
+                case .app(let program):
+                    ProgramIcon(program: program, size: 26)
+                    Text(program.name)
+                case .file(let item):
+                    if let files = mode.files {
+                        FileIcon(item: item, files: files, size: 26, color: theme.secondary)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(item.name)
+                            Text(ExplorerModel.name(of: item.url.deletingLastPathComponent())).font(.system(size: 11)).foregroundStyle(theme.secondary)
+                        }
+                    }
+                case .web:
+                    ProgramIcon(kind: .browser, size: 26)
+                    Text("인터넷에서 '\(query)' 찾기")
+                }
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 12))
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 42)
+            .background(isPicked ? theme.pressed : .clear, in: .rect(cornerRadius: 4))
+        }
+        .contextMenu {
+            switch found {
+            case .app(let program): pin(program)
+            case .file(let item): Button("파일 위치 열기") { mode.openExplorer(item.url.deletingLastPathComponent()) }
+            case .web: EmptyView()
+            }
+        }
+    }
 
     private func header(_ title: String, _ button: String, _ theme: Theme, action: @escaping () -> Void) -> some View {
         HStack {
@@ -656,6 +779,10 @@ struct StartMenuView: View {
             if mode.settings.pinned.contains(program.id) {
                 Button("작업 표시줄에서 제거") { mode.settings.pinned.removeAll { $0 == program.id } }
             } else { Button("작업 표시줄에 고정") { mode.settings.pinned.append(program.id) } }
+        }
+        if program.kind == .installed {
+            if let file = program.target.flatMap({ mode.files?.file(at: $0) }) { Button("파일 위치 열기") { mode.openExplorer(file.deletingLastPathComponent()) } }
+            Button("프로그램 제거") { mode.run(BottleProgram(name: "프로그램 제거", kind: .control, command: "uninstaller.exe", arguments: [])) }
         }
     }
 }

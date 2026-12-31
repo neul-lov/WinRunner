@@ -142,7 +142,9 @@ final class ShellWindow: NSPanel {
             let wanted = NSRect(x: origin.x + mouse.x - start.x, y: origin.y + mouse.y - start.y, width: frame.width, height: frame.height)
             let spot = mode.clamped(mode.flipped(wanted).origin)
             setFrameOrigin(mode.flipped(CGRect(origin: spot, size: frame.size)).origin)
+            if resizable(kind) { mode.hint(mode.snap(at: mouse)) }
         }
+        mode.hint(nil)
         guard moved, resizable(kind), let snap = mode.snap(at: TitleBars.mouse) else { return }
         place(snap)
         if snap == .full { frameBefore = before }
@@ -187,7 +189,8 @@ private struct ShellWindowView: View {
                 CaptionButtons(theme: theme, focused: window.isKey, isMaximized: window.isMaximizedInMode,
                                minimize: resizable(window.kind) && mode.keeper == nil ? { mode.minimize(.shell(window)) } : nil,
                                maximize: resizable(window.kind) ? { window.toggleMaximize() } : nil,
-                               close: { window.close() })
+                               close: { window.close() },
+                               snap: resizable(window.kind) && mode.keeper == nil ? { window.place($0) } : nil)
             }
             .padding(.leading, 12)
             .frame(height: 32)

@@ -12,14 +12,14 @@ public struct SwitcherLayout: Equatable, Sendable {
     public let size: CGSize
 
     /// aspects는 창마다 너비 / 높이. 다 들어갈 때까지 미리보기를 줄인다.
-    public init(aspects: [CGFloat], in area: CGSize) {
-        var height: CGFloat = 170
+    public init(aspects: [CGFloat], in area: CGSize, height: CGFloat = 170, padding: CGFloat = Self.padding) {
+        var height = height
         while true {
             let sizes = aspects.map { CGSize(width: (height * min(max($0, 0.9), 2.4)).rounded(), height: height) }
             var rows: [Range<Int>] = [], start = 0, width: CGFloat = 0, widest: CGFloat = 0
             for (i, card) in sizes.enumerated() {
                 let next = i == start ? card.width : width + Self.spacing + card.width
-                if i > start, next + Self.padding * 2 > area.width {
+                if i > start, next + padding * 2 > area.width {
                     rows.append(start..<i)
                     (start, width) = (i, card.width)
                 } else { width = next }
@@ -27,7 +27,7 @@ public struct SwitcherLayout: Equatable, Sendable {
             }
             if start < sizes.count { rows.append(start..<sizes.count) }
             let lines = CGFloat(rows.count)
-            let size = CGSize(width: widest + Self.padding * 2, height: lines * (height + Self.title) + max(0, lines - 1) * Self.spacing + Self.padding * 2)
+            let size = CGSize(width: widest + padding * 2, height: lines * (height + Self.title) + max(0, lines - 1) * Self.spacing + padding * 2)
             if size.height <= area.height || height <= 50 {
                 (self.rows, self.sizes, self.size) = (rows, sizes, size)
                 return

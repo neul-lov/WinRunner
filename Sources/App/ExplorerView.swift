@@ -514,8 +514,17 @@ struct FileCell: View {
         return ["lnk", "url"].contains(item.url.pathExtension.lowercased()) ? item.url.deletingPathExtension().lastPathComponent : item.name
     }
 
-    @ViewBuilder private var icon: some View {
-        let size: CGFloat = asList ? 18 : 44
+    private var icon: some View { FileIcon(item: item, files: files, size: asList ? 18 : 44, color: onDesktop ? .white : theme.secondary) }
+}
+
+/// 파일의 종류를 알리는 그림. 프로그램은 자기 아이콘, 사진은 작은 사진이다.
+struct FileIcon: View {
+    let item: BottleFiles.Item
+    let files: BottleFiles
+    let size: CGFloat
+    let color: Color
+
+    var body: some View {
         let type = item.url.pathExtension.lowercased()
         if item.isFolder {
             Image(systemName: "folder.fill").resizable().scaledToFit()
@@ -536,7 +545,7 @@ struct FileCell: View {
             default: "doc"
             }
             Image(systemName: symbol).resizable().scaledToFit()
-                .foregroundStyle(onDesktop ? .white : theme.secondary)
+                .foregroundStyle(color)
                 .padding(size * 0.1)
                 .frame(width: size, height: size)
         }
