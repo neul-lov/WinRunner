@@ -196,7 +196,9 @@ Command+Tab(`CommandTab.swift`): 윈도우 모드 동안 맥 것을 비공개 �
   실행하기 전에 맥에 있는 Arial과 Arial Unicode MS를 그 폴더에 연결한다(`KoreanFonts.linkFiles`). 글꼴 파일은 복사하지 않는다.
 - DXMT의 셰이더 캐시는 맥의 사용자 캐시 폴더(`getconf DARWIN_USER_CACHE_DIR`)의 `dxmt/<exe>`에 저장된다. 격리(sandbox) 안에서도 된다.
 
-## 라이선스 규칙
+## 라이선스
+
+앱 코드(`Sources`, `Helper`, `scripts`, `Tests`)는 MIT(`LICENSE`)이다. `engine` 폴더의 Wine과 DXMT 패치는 원래 프로젝트와 같은 LGPL-2.1 이상이고, 나머지는 `engine/LICENSE.md`에 있다.
 
 GPL 코드(Whisky, Explorer++, ReactOS, alt-tab-macos 등)는 복사하지 않는다. Apple D3DMetal은 저장소에 넣지 않는다.
 Microsoft의 로고, 배경 사진, 아이콘, 글꼴 파일도 넣지 않는다. 배경과 아이콘은 직접 그리거나 macOS의 SF Symbols를 쓴다.
