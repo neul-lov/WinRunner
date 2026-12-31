@@ -115,6 +115,10 @@ done
 for fix in winegstreamer-2d-samples ntdll-memory-usage; do
   patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
 done
+# 메모장이 옛 한글 파일의 마지막 글자를 깨뜨리던 것과, 위의 패치들에 남아 있던 문제를 고친다. 이유는 각 파일의 앞부분에 있다.
+for fix in notepad-ansi-tail win32u-menu-lock-copy ntdll-msync-remove-wait ntdll-thread-pool-load; do
+  patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
+done
 mkdir -p "$work/inotify/sys"
 cp "$downloads/libinotify-20240724.h" "$work/inotify/sys/inotify.h"
 ln -s "$base/Wine Devel.app/Contents/Resources/wine/lib/libinotify.0.dylib" "$work/inotify/libinotify.dylib"
@@ -132,9 +136,9 @@ sed -i '' -e 's|/\* #undef HAVE_FT2BUILD_H \*/|#define HAVE_FT2BUILD_H 1|' \
   -e 's|/\* #undef SONAME_LIBFREETYPE \*/|#define SONAME_LIBFREETYPE "libfreetype.6.dylib"|' \
   -e 's|/\* #undef SONAME_LIBVULKAN \*/|#define SONAME_LIBVULKAN "libvulkan.1.dylib"|' include/config.h
 export C_INCLUDE_PATH="$brew/opt/freetype/include/freetype2"
-arch -x86_64 /usr/bin/make -j8 dlls/winemac.drv/winemac.so dlls/winecoreaudio.drv/winecoreaudio.so programs/notepad/x86_64-windows/notepad.exe \
+arch -x86_64 /usr/bin/make -j8 dlls/winemac.drv/winemac.so dlls/winecoreaudio.drv/winecoreaudio.so programs/notepad/x86_64-windows/notepad.exe programs/notepad/i386-windows/notepad.exe \
   dlls/win32u/win32u.so dlls/ntdll/x86_64-windows/ntdll.dll dlls/ntdll/i386-windows/ntdll.dll \
-  dlls/mmdevapi/x86_64-windows/mmdevapi.dll dlls/winebus.sys/x86_64-windows/winebus.sys \
+  dlls/mmdevapi/x86_64-windows/mmdevapi.dll dlls/mmdevapi/i386-windows/mmdevapi.dll dlls/winebus.sys/x86_64-windows/winebus.sys \
   dlls/ntdll/ntdll.so server/wineserver dlls/wow64cpu/x86_64-windows/wow64cpu.dll \
   dlls/mfreadwrite/x86_64-windows/mfreadwrite.dll dlls/msvproc/x86_64-windows/msvproc.dll \
   dlls/winegstreamer/x86_64-windows/winegstreamer.dll \
@@ -174,6 +178,8 @@ cp -R "$graphics/lib" "$graphics/share" "$wine/"
 # Rosetta에서 다른 스레드가 멈춰 세운 순간 스레드가 끝없이 도는 오류도 고쳤다(스팀이 코어 하나를 계속 쓰던 것). 시험은 engine/tests/suspend-spin.c.
 cp dlls/ntdll/ntdll.so dlls/win32u/win32u.so "$lib/x86_64-unix/"
 cp dlls/mmdevapi/x86_64-windows/mmdevapi.dll dlls/winebus.sys/x86_64-windows/winebus.sys "$lib/x86_64-windows/"
+# 32비트 프로그램도 게임별 소리 지연 설정을 따르고, 32비트 프로그램이 연 메모장도 한글 파일을 바로 읽게 한다.
+cp dlls/mmdevapi/i386-windows/mmdevapi.dll programs/notepad/i386-windows/notepad.exe "$lib/i386-windows/"
 # Rosetta에서 32비트 프로그램이 64비트 코드로 넘어갈 때 잘못된 모드로 이어져 무한 반복하는 오류를 막는다.
 cp dlls/wow64cpu/x86_64-windows/wow64cpu.dll "$lib/x86_64-windows/"
 # Unity 게임의 영상이 까맣게 나오거나 색이 번지지 않게 한다. 64비트 게임에만 적용된다.

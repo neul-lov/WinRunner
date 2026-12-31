@@ -1,0 +1,83 @@
+win32u-menu-lock.patch가 메뉴의 잠금을 푼 뒤에도 그 메뉴를 읽던 것을 고친다. 그 사이 다른 스레드가 지운 메뉴일 수 있다. 필요한 값은 잠근 동안 베껴 둔다.
+코드를 읽고 고쳤다(잘못되는 것을 재현하지는 못했다). win32u-menu-lock.patch 다음에 넣는다. 시험: engine/tests/ownmenu.c, menu-race.c
+
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -536,17 +536,25 @@
+ }
+ 
+ /* Recompute the layout of a menu bar if its height has been invalidated */
+-static void update_invalid_menu_bar_layout( struct menu *menu, HWND hwnd )
++static void draw_invalid_menu_bar( HWND hwnd, RECT rect )
+ {
+-    RECT rect = menu->items_rect;
+     HDC hdc;
+ 
+-    if ((menu->wFlags & MF_POPUP) || menu->Height) return;
+     hdc = NtUserGetDCEx( hwnd, 0, DCX_CACHE | DCX_WINDOW );
+     NtUserDrawMenuBarTemp( hwnd, hdc, &rect, 0, 0 );
+     NtUserReleaseDC( hwnd, hdc );
+ }
+ 
++static BOOL is_invalid_menu_bar( const struct menu *menu )
++{
++    return !(menu->wFlags & MF_POPUP) && !menu->Height;
++}
++
++static void update_invalid_menu_bar_layout( struct menu *menu, HWND hwnd )
++{
++    if (is_invalid_menu_bar( menu )) draw_invalid_menu_bar( hwnd, menu->items_rect );
++}
++
+ /***********************************************************************
+  *           find_item_by_coords
+  *
+@@ -837,8 +845,9 @@
+ {
+     struct menu *menu;
+     UINT pos;
+-    RECT window_rect;
++    RECT window_rect, items_rect;
+     HWND menu_hwnd;
++    BOOL invalid;
+ 
+     TRACE( "(%p,%p,%d,%p)\n", hwnd, handle, item, rect );
+ 
+@@ -849,12 +858,15 @@
+         return FALSE;
+ 
+     menu_hwnd = menu->hWnd;
++    invalid = is_invalid_menu_bar( menu );
++    items_rect = menu->items_rect;
+     release_menu_ptr( menu );
+     if (!hwnd) hwnd = menu_hwnd;
+     if (!hwnd) return FALSE;
+ 
+-    /* This may send WM_MEASUREITEM for owner drawn items, it can't be done while holding the lock. */
+-    update_invalid_menu_bar_layout( menu, menu_hwnd );
++    /* This may send WM_MEASUREITEM for owner drawn items, it can't be done while holding the lock.
++     * Another thread may destroy the menu meanwhile, so that it can't be used here. */
++    if (invalid) draw_invalid_menu_bar( menu_hwnd, items_rect );
+ 
+     if (!(menu = find_menu_item( handle, item, MF_BYPOSITION, &pos )))
+         return FALSE;
+@@ -1601,14 +1613,18 @@
+ {
+     POINT pt = { .x = x, .y = y };
+     struct menu *menu;
++    RECT items_rect;
+     HWND menu_hwnd;
++    BOOL invalid;
+     UINT pos;
+ 
+     if (!(menu = grab_menu_ptr(handle))) return -1;
+     menu_hwnd = menu->hWnd;
++    invalid = is_invalid_menu_bar( menu );
++    items_rect = menu->items_rect;
+     release_menu_ptr( menu );
+     /* as in NtUserGetMenuItemRect, this can't be done while holding the lock */
+-    update_invalid_menu_bar_layout( menu, menu_hwnd );
++    if (invalid) draw_invalid_menu_bar( menu_hwnd, items_rect );
+ 
+     if (!(menu = grab_menu_ptr(handle))) return -1;
+     if (find_item_by_coords( menu, pt, &pos ) != ht_item) pos = -1;

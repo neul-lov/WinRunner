@@ -1,0 +1,89 @@
+ntdll-thread-pool.patch의 예비 스레드를 다듬는다.
+- 아직 스레드를 하나도 못 받은 작업은 예비 스레드의 10ms를 기다리지 않는다(다른 작업이 밀리는 시간의 90% 값 12.5~16.6ms -> 0.5~1.3ms).
+- 프로그램이 프로세서를 거의 다 쓰고 있으면 예비 스레드를 10ms가 아니라 100ms마다 하나씩 늘린다. 바쁜 작업 150개에서 동시에 도는 스레드 52~143 -> 21~38개.
+기다림을 3ms로 줄이는 것은 스레드가 더 늘어 화면이 더 끊겨서 쓰지 않았다. 서로 기다리는 작업 40개는 전처럼 약 0.24초에 모두 돈다.
+ntdll-thread-pool.patch 다음에 넣는다. 시험: engine/tests/thread-pool.c
+
+--- a/dlls/ntdll/threadpool.c
++++ b/dlls/ntdll/threadpool.c
+@@ -2432,6 +2432,14 @@
+         if (object_is_finished( object, FALSE ))
+             RtlWakeAllConditionVariable( &object->finished_event );
+     }
++}
++
++static ULONGLONG get_process_cpu_time(void)
++{
++    KERNEL_USER_TIMES times;
++
++    if (NtQueryInformationProcess( GetCurrentProcess(), ProcessTimes, &times, sizeof(times), NULL )) return 0;
++    return times.KernelTime.QuadPart + times.UserTime.QuadPart;
+ }
+ 
+ /***********************************************************************
+@@ -2439,33 +2447,57 @@
+  *
+  * A worker thread beyond the number of processors. It only starts to work when
+  * no other thread has taken an item for a while, because they all wait.
++ * While the process keeps the processors busy, the callbacks are more likely at
++ * work than waiting, and one more thread would only take time from the others.
++ * It still starts after a while, as they may wait actively for each other.
+  */
+ static void CALLBACK threadpool_reserve_proc( void *param )
+ {
+     struct threadpool *pool = param;
+-    LARGE_INTEGER timeout;
++    LARGE_INTEGER timeout, start, now;
++    ULONGLONG cpu_start, cpu;
+     unsigned int started;
+ 
+     timeout.QuadPart = -10 * 10000;
+     RtlEnterCriticalSection( &pool->cs );
++    started = pool->num_started_items;
++    cpu_start = get_process_cpu_time();
++    NtQuerySystemTime( &start );
+     while (!pool->shutdown && threadpool_get_next_item( pool ))
+     {
+-        started = pool->num_started_items;
+-        if (RtlSleepConditionVariableCS( &pool->update_event, &pool->cs, &timeout ) == STATUS_TIMEOUT &&
+-            started == pool->num_started_items)
+-            break;
++        NTSTATUS status = RtlSleepConditionVariableCS( &pool->update_event, &pool->cs, &timeout );
++
++        if (started != pool->num_started_items)
++        {
++            started = pool->num_started_items;
++            cpu_start = get_process_cpu_time();
++            NtQuerySystemTime( &start );
++            continue;
++        }
++        if (status != STATUS_TIMEOUT) continue;
++        cpu = get_process_cpu_time() - cpu_start;
++        NtQuerySystemTime( &now );
++        now.QuadPart -= start.QuadPart;
++        if (now.QuadPart < 0 || now.QuadPart >= 100 * 10000 ||
++            cpu < now.QuadPart * NtCurrentTeb()->Peb->NumberOfProcessors * 3 / 4) break;
+     }
+     RtlLeaveCriticalSection( &pool->cs );
+     threadpool_worker_proc( pool );
+ }
+ 
+ /* Called with the pool locked after taking an item. An object that was submitted several times is in the queue only
+- * once, so that it didn't get enough threads then. Its callbacks may run at the same time and wait for each other. */
++ * once, so that it didn't get enough threads then. Its callbacks may run at the same time and wait for each other.
++ * An object that has no thread at all yet does not wait for a reserve thread. */
+ static void tp_start_more_workers( struct threadpool *pool )
+ {
++    struct list *ptr;
++    BOOL reserve;
++
+     if (pool->shutdown || pool->num_busy_workers <= pool->num_workers || pool->num_workers >= pool->max_workers) return;
+-    tp_new_worker_thread( pool, pool->num_workers < NtCurrentTeb()->Peb->NumberOfProcessors ? threadpool_worker_proc
+-                                                                                          : threadpool_reserve_proc );
++    reserve = pool->num_workers >= NtCurrentTeb()->Peb->NumberOfProcessors;
++    if (reserve && (ptr = threadpool_get_next_item( pool )) &&
++        !LIST_ENTRY( ptr, struct threadpool_object, pool_entry )->num_running_callbacks) reserve = FALSE;
++    tp_new_worker_thread( pool, reserve ? threadpool_reserve_proc : threadpool_worker_proc );
+ }
+ 
+ /***********************************************************************

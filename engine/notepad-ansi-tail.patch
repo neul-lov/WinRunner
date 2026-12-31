@@ -1,0 +1,88 @@
+notepad-utf8.patch가 "100원", "hello 가"처럼 한글이 맨 끝에 한 글자만 있는 옛 한글(CP949) 파일을 UTF-8로 잘못 읽던 것을 고친다.
+그대로 저장하면 마지막 글자가 깨진 채 남았다. 끝의 잘린 글자는 파일의 앞부분만 읽었을 때만 봐준다. 열기 창에서도 앞 255바이트가 아니라 1MB까지 본다.
+32비트 메모장(syswow64)도 함께 만들어 넣어야 한다. 넣지 않으면 32비트 프로그램이 연 UTF-8 파일의 한글이 저장할 때 ??가 된다.
+notepad-utf8.patch 다음에 넣는다. 시험: engine/tests/notepad-encoding.c
+
+--- a/programs/notepad/dialog.c
++++ b/programs/notepad/dialog.c
+@@ -337,19 +337,25 @@
+ }
+ 
+ /* WinRunner: files without a byte order mark that hold valid UTF-8 are UTF-8, as in current Notepad.
+- * The buffer may end in the middle of a character. */
+-static BOOL is_plain_utf8(const char *text, int size)
+-{
+-    int i, cut;
++ * Only when the buffer is just the start of a file it may end in the middle of a character. At the end of a whole
++ * file such bytes are a character of the ANSI code page, and taking them for UTF-8 would destroy it. */
++static BOOL is_plain_utf8(const char *text, int size, BOOL whole)
++{
++    int i;
+ 
++    if (!whole && size)
++    {
++        for (i = size - 1; i > 0 && i > size - 4 && (text[i] & 0xc0) == 0x80; i--) ;
++        /* leave out the last character if its first byte asks for more bytes than there are */
++        if ((text[i] & 0xc0) == 0xc0 && size - i < ((text[i] & 0xe0) == 0xc0 ? 2 : (text[i] & 0xf0) == 0xe0 ? 3 : 4))
++            size = i;
++    }
+     for (i = 0; i < size && !(text[i] & 0x80); i++) ;
+     if (i == size) return FALSE;
+-    for (cut = 0; cut < 4 && cut < size; cut++)
+-        if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, size - cut, NULL, 0)) return TRUE;
+-    return FALSE;
++    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, size, NULL, 0) != 0;
+ }
+ 
+-static inline ENCODING detect_encoding_of_buffer(const void* buffer, int size)
++static inline ENCODING detect_encoding_of_buffer(const void* buffer, int size, BOOL whole)
+ {
+     static const char bom_utf8[] = { 0xef, 0xbb, 0xbf };
+     if (size >= sizeof(bom_utf8) && !memcmp(buffer, bom_utf8, sizeof(bom_utf8)))
+@@ -364,7 +370,7 @@
+             return ENCODING_UTF16LE;
+         else if (flags & IS_TEXT_UNICODE_REVERSE_SIGNATURE)
+             return ENCODING_UTF16BE;
+-        else if (is_plain_utf8(buffer, size))
++        else if (is_plain_utf8(buffer, size, whole))
+             return ENCODING_UTF8;
+         else
+             return ENCODING_ANSI;
+@@ -422,10 +428,10 @@
+     CloseHandle(hFile);
+ 
+     size = dwNumRead;
+-    keep_plain_utf8 = is_plain_utf8(pTemp, size) && memcmp(pTemp, "\xef\xbb\xbf", 3);
++    keep_plain_utf8 = is_plain_utf8(pTemp, size, TRUE) && memcmp(pTemp, "\xef\xbb\xbf", 3);
+ 
+     if (enc == ENCODING_AUTO)
+-        enc = detect_encoding_of_buffer(pTemp, size);
++        enc = detect_encoding_of_buffer(pTemp, size, TRUE);
+     else if (size >= 2 && (enc==ENCODING_UTF16LE || enc==ENCODING_UTF16BE))
+     {
+         /* If UTF-16 (BE or LE) is selected, and there is a UTF-16 BOM,
+@@ -529,14 +535,21 @@
+     else
+     {
+         DWORD dwNumRead;
+-        BYTE buffer[MAX_STRING_LEN];
+-        if (!ReadFile(hFile, buffer, min(size, sizeof(buffer)), &dwNumRead, NULL))
++        /* WinRunner: enough to find the first Korean letter of nearly any file, 255 bytes were not */
++        DWORD len = min(size, 1024 * 1024);
++        BYTE *buffer = malloc(len + 1);
++        ENCODING enc;
++
++        if (!buffer || !ReadFile(hFile, buffer, len, &dwNumRead, NULL))
+         {
++            free(buffer);
+             CloseHandle(hFile);
+             return ENCODING_AUTO;
+         }
+         CloseHandle(hFile);
+-        return detect_encoding_of_buffer(buffer, dwNumRead);
++        enc = detect_encoding_of_buffer(buffer, dwNumRead, dwNumRead == size);
++        free(buffer);
++        return enc;
+     }
+ }
+ 

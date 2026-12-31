@@ -1,0 +1,27 @@
+여럿을 기다리려다 그 사이 하나가 켜져 바로 돌아갈 때, wineserver에 남긴 기다림 등록을 지운다.
+지우지 않으면 켜지지 않는 물건의 목록에 계속 쌓여 wineserver의 메모리가 늘고, 나중에 그 물건을 켤 때 쌓인 수만큼 깨우느라 늦어졌다(15초 시험 뒤 47~64ms, 고친 뒤 0.07ms).
+ntdll-sync-fixes.patch와 ntdll-msync-signaled-first.patch 다음에 넣는다. 시험: engine/tests/wait-registrations.c
+
+--- a/dlls/ntdll/unix/msync.c
++++ b/dlls/ntdll/unix/msync.c
+@@ -374,17 +374,9 @@
+     {
+         if (check_shm_contention( objs_shm, alert_obj_shm, count, tid ))
+         {
+-            int i;
+-            for (i = 0; i < count; i++)
+-            {
+-                struct event *obj = (struct event *)objs_shm[i];
+-
+-                int refs = __atomic_sub_fetch( &obj->multiple_waiters, 1, __ATOMIC_SEQ_CST);
+-                if (refs < 0)
+-                    __atomic_store_n( &obj->multiple_waiters, 0, __ATOMIC_SEQ_CST);
+-            }
+-            if (alert_obj)
+-                __atomic_sub_fetch( &((struct event *)alert_obj_shm)->multiple_waiters, 1, __ATOMIC_SEQ_CST );
++            /* The server may already have, or will have, this thread in the list of every object. Without this it
++             * would stay in the lists of those that are never signaled, once more for each wait. */
++            server_remove_wait( msgh_id, objs, objs_shm, alert_obj, alert_obj_shm, count );
+             return STATUS_PENDING;
+         }
+     }
