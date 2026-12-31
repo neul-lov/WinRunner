@@ -134,7 +134,7 @@ enum SelfTest {
             let ids = m.shown.map(\.id), shift = words.last == "shift"
             switch words.count > 1 ? words[1] : "" {
             case "arrow": m.picked.move(Int(words[2])!, in: ids, extending: shift)
-            case "click": m.picked.click(ids[Int(words[2])!], in: ids, toggling: words.last == "command", extending: shift)
+            case "click": m.click(ids[Int(words[2])!], toggling: words.last == "command", extending: shift)
             case "sort": BottleFiles.Order.Key(rawValue: words[2]).map { m.order.choose($0) }
             case "find": m.query = words.dropFirst(2).joined(separator: " ")
             case "list": m.asList = words[2] == "1"
@@ -263,7 +263,7 @@ enum SelfTest {
             guard let window = mode.shellWindows.last else { return print("no window") }
             func fields(_ view: NSView) -> [NSTextField] { ((view as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? []) + view.subviews.flatMap(fields) }
             let all = window.contentView.map(fields) ?? [], field = words[0] == "field" ? all[Int(words[1])!] : nil
-            let codes = ["36": "\r", "51": "\u{7f}", "117": "\u{F728}", "123": "\u{F702}", "125": "\u{F701}", "126": "\u{F700}", "0": "a", "8": "c"]
+            let codes = ["36": "\r", "51": "\u{7f}", "117": "\u{F728}", "123": "\u{F702}", "124": "\u{F703}", "125": "\u{F701}", "126": "\u{F700}", "0": "a", "8": "c"]
             if let field { window.makeFirstResponder(field) }
             for word in (field == nil ? [] : [words[2]]) + words.dropFirst(3) {
                 let command = word.hasPrefix("c") && word.count > 1, code = command ? String(word.dropFirst()) : word, text = codes[code] ?? word

@@ -19,6 +19,8 @@ final class ExplorerModel {
     /// 찾는 말을 바꿔 가려진 파일은 고른 것에서도 뺀다. 보이지 않는 파일을 지우거나 옮기지 않게 한다.
     var query = "" { didSet { if query != oldValue { picked.keep(shown.map(\.id)) } } }
     var order = BottleFiles.Order() { didSet { items.sort(by: order.comes) } }
+    /// 파일을 누를 때마다 올린다. 찾기 칸에 있던 커서를 목록으로 옮겨야 화살표와 지우기 키가 고른 파일에 듣는다.
+    private(set) var clicks = 0
     /// 큰 아이콘으로 볼 때 한 줄에 놓인 수
     @ObservationIgnored var columns = 1
     var asList = false
@@ -77,6 +79,11 @@ final class ExplorerModel {
         selection = []
         renaming = nil
         reload()
+    }
+
+    func click(_ id: String, toggling: Bool = false, extending: Bool = false) {
+        picked.click(id, in: shown.map(\.id), toggling: toggling, extending: extending)
+        clicks += 1
     }
 
     func open(_ item: BottleFiles.Item) { if item.isFolder { go(item.url) } else { mode?.open(item.url) } }
@@ -164,6 +171,7 @@ struct ExplorerView: View {
         .focused($focused)
         .onAppear { focused = true }
         .onKeyPress(phases: [.down, .repeat]) { press in key(press) }
+        .onChange(of: model.clicks) { focused = true }
         .onChange(of: mode.filesVersion) { model.reload() }
         .onChange(of: model.renaming) { if model.renaming == nil { focused = true } }
         // Wine 프로그램이 파일을 저장하고 돌아왔을 때 바로 보이게 한다.
@@ -348,7 +356,7 @@ private struct FileActions: ViewModifier {
         content
             .modifier(FileClick(open: { model.open(item) }) {
                 let keys = NSEvent.modifierFlags
-                model.picked.click(item.id, in: model.shown.map(\.id), toggling: keys.contains(.command) || keys.contains(.control), extending: keys.contains(.shift))
+                model.click(item.id, toggling: keys.contains(.command) || keys.contains(.control), extending: keys.contains(.shift))
             })
             .contextMenu { FileMenu(url: item.url, open: { model.open(item) }, rename: { model.selection = [item.id]; model.renaming = item.id }) }
     }
