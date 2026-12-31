@@ -21,7 +21,7 @@ extension WineRunner {
     public func runningGame(hidden: Set<SteamGame.ID>) -> RunningGame? {
         var found: RunningGame?, cover: SteamGame.ID?
         for pid in Leftovers.find(engine: engine.directory, bottle: bottle.directory) {
-            guard let path = Leftovers.program(of: pid), let place = SteamLibrary.place(of: path),
+            guard let path = Leftovers.windowsPath(of: pid, files: BottleFiles(bottle: bottle)), let place = SteamLibrary.place(of: path),
                   let start = Leftovers.startDate(of: pid), start > found?.start ?? .distantPast,
                   let game = SteamLibrary.games(steamapps: place.steamapps, files: BottleFiles(bottle: bottle))
                       .first(where: { $0.folder.caseInsensitiveCompare(place.game) == .orderedSame }), !hidden.contains(game.id) else { continue }

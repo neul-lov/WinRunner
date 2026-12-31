@@ -171,7 +171,7 @@ struct ExplorerView: View {
     }
 
     private func key(_ press: KeyPress) -> KeyPress.Result {
-        guard model.renaming == nil else { return .ignored }
+        guard model.renaming == nil, !ShellWindow.isTyping else { return .ignored }
         let command = press.modifiers.contains(.command) || press.modifiers.contains(.control)
         if !command, let steps = steps(press.key) {
             model.picked.move(steps, in: model.shown.map(\.id), extending: press.modifiers.contains(.shift))
@@ -180,9 +180,9 @@ struct ExplorerView: View {
         guard press.phase == .down else { return .ignored }
         switch press.key {
         case .return where model.selection.count == 1: model.items.first { model.selection.contains($0.id) }.map(model.open)
-        case .delete where press.modifiers.isEmpty: model.goUp()
+        case _ where press.isDelete && !command: model.goUp()
         case .deleteForward: mode.trash(model.selected)
-        case .delete where command: mode.trash(model.selected)
+        case _ where press.isDelete: mode.trash(model.selected)
         case "c" where command: mode.clipboard = (model.selected, false)
         case "x" where command: mode.clipboard = (model.selected, true)
         case "v" where command: mode.paste(into: model.folder)

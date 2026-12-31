@@ -93,6 +93,14 @@ enum SelfTest {
                     print("  \(g.section.name)|\(g.name)|\(g.isHung ? "응답 없음" : "")|cpu \(g.cpu.map { String(format: "%.3f", $0) } ?? "-")|mem \(g.memory >> 20)|gpu \(g.gpu.map { String(format: "%.3f", $0) } ?? "-")|disk \(g.disk.map { "\(Int($0))" } ?? "-")|\(g.processes.map { "\($0.id.pid):\(tasks.status($0))" })")
                 }
                 print("  machine", tasks.snapshot.machine)
+            case "storm": // 쉬지 않고 재면서 막 켜지는 프로세스를 잡는다. 끝에 경로가 이상한 것을 적는다.
+                let monitor = TaskMonitor(runner: mode.runner!)
+                Task.detached {
+                    let end = Date() + Double(name)!
+                    var last = TaskSnapshot(), count = 0
+                    while Date() < end { last = await monitor.sample(); count += 1 }
+                    print("storm", count, last.processes.filter { !$0.path.contains("\\") }.map { "\($0.id.pid):\($0.path):\($0.title)" }); fflush(stdout)
+                }
             case "page": TaskManagerModel.Page(rawValue: name).map { tasks.page = $0 }
             case "end": if let g = group() { tasks.end(g) } else { print("no group", name) }
             case "pick": tasks.selection = group().map { .group($0.id) }
@@ -251,6 +259,25 @@ enum SelfTest {
                 print("drag median", gaps[30], "p95", gaps[56], "max", gaps[59], "after", gap(), "frame", mode.flipped(panel.frame))
                 fflush(stdout)
             }
+        case "field", "list": // field <몇 번째> <글자> <키>..., list - - <키>...: 마지막 창의 글칸(list면 글칸 밖)에 커서를 두고 키를 누른다. 키는 코드나 c코드(Command)
+            guard let window = mode.shellWindows.last else { return print("no window") }
+            func fields(_ view: NSView) -> [NSTextField] { ((view as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? []) + view.subviews.flatMap(fields) }
+            let all = window.contentView.map(fields) ?? [], field = words[0] == "field" ? all[Int(words[1])!] : nil
+            let codes = ["36": "\r", "51": "\u{7f}", "117": "\u{F728}", "123": "\u{F702}", "125": "\u{F701}", "126": "\u{F700}", "0": "a", "8": "c"]
+            if let field { window.makeFirstResponder(field) }
+            for word in (field == nil ? [] : [words[2]]) + words.dropFirst(3) {
+                let command = word.hasPrefix("c") && word.count > 1, code = command ? String(word.dropFirst()) : word, text = codes[code] ?? word
+                for type in [NSEvent.EventType.keyDown, .keyUp] {
+                    let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: command ? .command : [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                 context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: UInt16(code) ?? 0)!
+                    if command { NSApp.sendEvent(event) } else { window.sendEvent(event) }
+                }
+                print("  ", words[0], all.count, "after", word, "|" + (field?.stringValue ?? "") + "|", window.kind.title, "responder", window.firstResponder.map { "\(type(of: $0))" } ?? "-"); fflush(stdout)
+            }
+        case "files": // 마지막 탐색기에서 고른 것. files <이름>이면 고른다.
+            guard case .explorer(let model)? = mode.shellWindows.last?.kind else { return print("no explorer") }
+            if words.count > 1 { model.selection = Set(model.items.filter { $0.url.lastPathComponent == words[1] }.map(\.id)) }
+            print("files", model.folder.lastPathComponent, model.selection.map { ($0 as NSString).lastPathComponent }, model.items.count, "clip", mode.clipboard?.urls.map(\.lastPathComponent) ?? [])
         case "key":
             guard let panel else { return print("no panel") }
             let text = words[2] == "36" ? "\r" : words[3]

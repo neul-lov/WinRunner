@@ -85,7 +85,8 @@ final class TaskManagerModel {
         guard let mode else { return }
         ticks += 1
         if !isWineSilent || ticks % 5 == 0 { mode.helper?.send(.watch(true)) }
-        let new = await monitor.sample()
+        var new = await monitor.sample()
+        new.processes = TaskGroup.settle(new.processes, windows: mode.windows)
         let names = await monitor.gameNames(Set(new.processes.map(\.path)))
         guard !Task.isCancelled else { return }
         // Wine이 막 켜지는 동안에는 도우미가 늦게 준비된다.
@@ -288,12 +289,13 @@ struct TaskManagerView: View {
             }
             return .handled
         }
+        guard !ShellWindow.isTyping else { return .ignored }
         switch press.key {
+        case _ where press.isDelete || press.key == .deleteForward: if press.phase == .down { model.endSelected() }
         case .upArrow: model.move(by: -1)
         case .downArrow: model.move(by: 1)
         case .rightArrow: if case .group(let id) = model.selection { model.expanded.insert(id) }
         case .leftArrow: if case .group(let id) = model.selection { model.expanded.remove(id) }
-        case .delete, .deleteForward: if press.phase == .down { model.endSelected() }
         default: return .ignored
         }
         return .handled

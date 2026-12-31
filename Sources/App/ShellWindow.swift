@@ -147,7 +147,16 @@ final class ShellWindow: NSPanel {
         if snap == .full { frameBefore = before }
     }
 
+    /// 지금 처리하는 키를 글칸에서 눌렀는지. SwiftUI는 글칸이 쓰는 키도 바깥 화면의 onKeyPress에 먼저 준다.
+    @ObservationIgnored private(set) static var isTyping = false
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        Self.isTyping = firstResponder is NSText
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown { Self.isTyping = firstResponder is NSText }
         // 제목 줄을 끌어 옮기기. 단추 자리는 SwiftUI가 받는다.
         if event.type == .leftMouseDown, event.locationInWindow.y > frame.height - 32,
            event.locationInWindow.x < frame.width - (resizable(kind) ? 138 : 46), event.locationInWindow.y < frame.height - 4 {
@@ -387,4 +396,9 @@ struct SettingRow<Control: View>: View {
         .background(theme.layer, in: .rect(cornerRadius: 6))
         .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(theme.line) }
     }
+}
+
+extension KeyPress {
+    /// 맥 키보드의 지우기 키. 실제로 누르면 KeyEquivalent.delete(\u{8})가 아니라 \u{7F}이 온다.
+    var isDelete: Bool { key == .delete || key == "\u{7F}" }
 }

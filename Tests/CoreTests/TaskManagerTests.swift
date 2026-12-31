@@ -39,9 +39,9 @@ private func window(_ id: Int, _ path: String) -> BottleWindow { BottleWindow(li
 }
 
 @Test func 프로세스_명령에서_경로만_고른다() {
-    #expect(TaskMonitor.path(in: "C:\\Program Files\\A b\\a.exe -x C:\\b.exe") == "C:\\Program Files\\A b\\a.exe")
-    #expect(TaskMonitor.path(in: "\"C:/g/Game.EXE\" -w") == "C:\\g\\Game.EXE")
-    #expect(TaskMonitor.path(in: "/opt/wine/bin/wineserver") == "wineserver")
+    #expect(Leftovers.path(in: "C:\\Program Files\\A b\\a.exe -x C:\\b.exe") == "C:\\Program Files\\A b\\a.exe")
+    #expect(Leftovers.path(in: "\"C:/g/Game.EXE\" -w") == "C:\\g\\Game.EXE")
+    #expect(Leftovers.path(in: "/opt/wine/bin/wineserver") == "wineserver")
 }
 
 @Test func 실행_파일의_이름과_비트를_읽는다() {
@@ -92,4 +92,12 @@ private func window(_ id: Int, _ path: String) -> BottleWindow { BottleWindow(li
     #expect(await monitor.end([id]).isEmpty)
     mine.waitUntilExit()
     #expect(!mine.isRunning && other.isRunning)
+}
+
+@Test func 이름뿐인_프로세스를_창의_경로로_잇는다() {
+    let processes = [process(1, "Game.exe"), process(2, "two.exe"), process(3, "C:\\a\\full.exe"), process(4, "wineserver")]
+    let windows = [window(1, "C:\\Games\\game.exe"), window(2, "C:\\a\\two.exe"), window(3, "C:\\b\\two.exe"), window(4, "C:\\z\\full.exe")]
+    #expect(TaskGroup.settle(processes, windows: windows).map(\.path) == ["C:\\Games\\game.exe", "two.exe", "C:\\a\\full.exe", "wineserver"])
+    #expect(["C:\\a b\\x.exe", "d:\\x.exe"].allSatisfy(Leftovers.isFull))
+    #expect(!["x.exe", ".\\x.exe", "C:x.exe", "C:\\PROGRA~1\\x.exe", "C:\\a\\..\\x.exe", "wine"].contains(where: Leftovers.isFull))
 }

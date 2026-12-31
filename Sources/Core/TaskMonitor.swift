@@ -12,7 +12,7 @@ public struct WindowsProcess: Equatable, Sendable, Identifiable {
     }
     public let id: ID
     /// 윈도우 경로
-    public let path: String
+    public internal(set) var path: String
     public var name: String { path.split(separator: "\\").last.map(String.init) ?? path }
     /// 실행 파일에 적힌 이름. 없으면 파일 이름
     public let title: String
@@ -57,6 +57,8 @@ public struct TaskSnapshot: Equatable, Sendable {
 public actor TaskMonitor {
     private let runner: WineRunner
     private struct Fixed { let path, title: String; let is32Bit: Bool? }
+    /// 이름을 이만큼 못 읽으면 더 알아보지 않는다(마이크로초).
+    private static let patience: UInt64 = 10_000_000
     private struct Counters { var cpu: UInt64, disk: UInt64, gpu: UInt64 }
     private var known: [WindowsProcess.ID: Fixed] = [:]
     private var last: [WindowsProcess.ID: Counters] = [:]
@@ -83,7 +85,8 @@ public actor TaskMonitor {
             guard let info = Self.info(of: pid) else { continue }
             let id = info.id
             guard let what = known[id] ?? describe(pid) else { continue }
-            fixed[id] = what
+            // 막 생긴 프로세스는 아직 윈도우 프로그램으로 바뀌기 전이라 이름이 wine이다. 제대로 읽힐 때까지 다시 읽는다.
+            if Leftovers.isFull(what.path) || what.path == "wineserver" || UInt64(Date().timeIntervalSince1970 * 1e6) > id.start + Self.patience { fixed[id] = what }
             var usage = rusage_info_v4(), task = proc_taskinfo()
             let hasUsage = withUnsafeMutablePointer(to: &usage) {
                 $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
@@ -158,17 +161,12 @@ public actor TaskMonitor {
     ]
 
     private func describe(_ pid: pid_t) -> Fixed? {
-        guard let command = Leftovers.program(of: pid) else { return nil }
-        let path = Self.path(in: command), name = path.split(separator: "\\").last.map { $0.lowercased() } ?? ""
-        let details = BottleFiles(bottle: runner.bottle).file(at: path).flatMap(ProgramDetails.init)
+        let files = BottleFiles(bottle: runner.bottle)
+        guard let path = Leftovers.windowsPath(of: pid, files: files) else { return nil }
+        let name = path.split(separator: "\\").last.map { $0.lowercased() } ?? ""
+        let details = files.file(at: path).flatMap(ProgramDetails.init)
         let builtIn = BottleProgram.builtIn.first { $0.command.lowercased().split(separator: "\\").last.map(String.init) == name }?.name
         return Fixed(path: path, title: Self.systemTitles[name] ?? builtIn ?? details?.title ?? path.split(separator: "\\").last.map(String.init) ?? path, is32Bit: details?.is32Bit)
-    }
-
-    /// Wine이 적어 둔 명령에서 실행 파일의 윈도우 경로만 고른다. 맥의 프로그램(wineserver)이면 파일 이름만 남긴다.
-    static func path(in command: String) -> String {
-        guard let end = command.range(of: ".exe", options: .caseInsensitive)?.upperBound else { return command.split(separator: "/").last.map(String.init) ?? command }
-        return command[..<end].replacingOccurrences(of: "\"", with: "").replacingOccurrences(of: "/", with: "\\")
     }
 
     // MARK: 맥 전체
@@ -353,6 +351,19 @@ public struct TaskGroup: Equatable, Sendable, Identifiable {
     private static func sum(_ values: [Double?]) -> Double? {
         let known = values.compactMap { $0 }
         return known.isEmpty ? nil : known.reduce(0, +)
+    }
+
+    /// 전체 경로를 알아내지 못한 프로세스를 파일 이름이 같은 창의 경로로 바꾼다. 같은 이름의 창이 여러 경로에 있으면 어느 것인지 모르므로 그대로 둔다.
+    public static func settle(_ processes: [WindowsProcess], windows: [BottleWindow]) -> [WindowsProcess] {
+        guard processes.contains(where: { !Leftovers.isFull($0.path) && !$0.isServer }) else { return processes }
+        let known = Dictionary(windows.map { (WineRunner.fileName($0.executable), Set([$0.executable.lowercased()])) }, uniquingKeysWith: { $0.union($1) })
+        return processes.map { process in
+            guard !Leftovers.isFull(process.path), !process.isServer, let paths = known[WineRunner.fileName(process.path)], paths.count == 1,
+                  let window = windows.first(where: { $0.executable.lowercased() == paths.first }) else { return process }
+            var process = process
+            process.path = window.executable
+            return process
+        }
     }
 
     /// visible: 창 목록을 모를 때(도우미가 없을 때) 화면에 창이 있는 프로세스 번호

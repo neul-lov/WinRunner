@@ -715,8 +715,10 @@ final class WindowsMode {
         Task {
             let monitor = TaskMonitor(runner: runner)
             let window = windows.filter { $0.executable.caseInsensitiveCompare(executable) == .orderedSame }
-            let groups = TaskGroup.make(await monitor.sample().processes, windows: window, hung: [], owners: [:], games: [:])
-            guard let group = groups.first(where: { $0.processes.contains { $0.path.caseInsensitiveCompare(executable) == .orderedSame } }) else { return }
+            let groups = TaskGroup.make(TaskGroup.settle(await monitor.sample().processes, windows: window), windows: window, hung: [], owners: [:], games: [:])
+            guard let group = groups.first(where: { $0.processes.contains { $0.path.caseInsensitiveCompare(executable) == .orderedSame } }) else {
+                return show("끝낼 프로그램을 찾지 못했습니다. 작업 관리자(Command+Shift+Esc)에서 골라 끝내 보세요.", seconds: 10)
+            }
             if !(await monitor.end(group.processes.map(\.id))).isEmpty { show("끝내지 못했습니다. 작업 관리자(Command+Shift+Esc)에서 '윈도우 모두 끝내기'를 눌러 보세요.", seconds: 10) }
         }
     }
