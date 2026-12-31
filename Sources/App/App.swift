@@ -136,6 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func menu(quit: Bool) -> NSMenu {
         let menu = NSMenu()
         menu.addItem(withTitle: "윈도우로 가기", action: #selector(goToWindows), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "윈도우와 공유하는 폴더 열기", action: #selector(showSharedFolder), keyEquivalent: "").target = self
         menu.addItem(withTitle: "윈도우 관리…", action: #selector(showManager), keyEquivalent: "").target = self
         if quit {
             menu.addItem(.separator())
@@ -145,6 +146,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func goToWindows() { model.enterWindowsMode() }
+
+    @objc private func showSharedFolder() { model.windowsMode.showSharedFolder() }
 
     // MARK: 윈도우 관리 창
 

@@ -50,9 +50,16 @@ final class WindowsMode {
     var previews: [TaskWindow.ID: NSImage] = [:]
     /// 바탕화면과 탐색기가 다시 읽어야 할 때 올라간다.
     private(set) var filesVersion = 0
-    var clipboard: (urls: [URL], moving: Bool)?
     /// 휴지통으로 옮긴 것. 한 번에 옮긴 것끼리 묶어, 마지막 것부터 되돌린다.
     var trashed: [[(trashed: URL, old: URL)]] = []
+    /// 탐색기에서 복사하거나 잘라낸 파일. 맥 클립보드에도 함께 둔다(MacClipboard.swift).
+    var clipboard: (urls: [URL], moving: Bool)? { didSet { publishClipboard(replacing: oldValue) } }
+    /// 맥 클립보드의 번호: 탐색기가 마지막에 적은 것, 보틀에 복사해 둔 것, 나가는 파일에 표시한 것
+    @ObservationIgnored var clipboardNumber = -1
+    @ObservationIgnored var handedOver = -1
+    @ObservationIgnored var markedNumber = -1
+    @ObservationIgnored var shareWatch: MacShare.Watch?
+    @ObservationIgnored var watchedFolder: URL?
 
     @ObservationIgnored private(set) var runner: WineRunner?
     @ObservationIgnored private(set) var helper: BottleHelper?
@@ -181,8 +188,10 @@ final class WindowsMode {
         setInput(on: true)
         takeCommandTab()
         takeTaskKey()
+        openShare()
         startHelper()
         showHeldToast()
+        arriveFromMac()
         let current = session
         loop = Task { [weak self] in
             while !Task.isCancelled {
@@ -200,6 +209,7 @@ final class WindowsMode {
         guard isOn else { return }
         if !parking { rememberOrder(screenWindows()) }
         isOn = false
+        departToMac()
         ModeSignal.publish(windowsMode: false)
         isLocked = false
         CommandTab.giveBack()

@@ -122,3 +122,25 @@ private func zip(_ names: [Data]) -> Data {
     #expect(!start("setup.exe") && !start("SETUP.MSI") && !start("이름만") && !start("."))
     #expect(!BottleProgram(name: "a.mkv", kind: .installed, command: "a.exe", arguments: []).isDocument)
 }
+
+@Test func 공유_폴더에서도_찾고_압축을_푼다() throws {
+    let fm = FileManager.default, bottle = try makeBottle(), mac = fm.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    try fm.createDirectory(at: mac, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: bottle.directory); try? fm.removeItem(at: mac) }
+    let files = BottleFiles(bottle: bottle, shared: mac), link = MacShare(files: files).sharedFolder
+    try fm.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try fm.createDirectory(at: mac.appending(path: "안쪽"), withIntermediateDirectories: true)
+    try Data("a".utf8).write(to: mac.appending(path: "안쪽/여행 계획.txt"))
+    // 폴더가 이어지기 전에는 나오지 않는다.
+    #expect(files.find("여행", limit: 5).isEmpty)
+    try fm.createSymbolicLink(at: URL(filePath: link.path), withDestinationURL: mac)
+    let found = files.find("여행", limit: 5)
+    #expect(found.count == 1)
+    // 맥의 진짜 자리가 아니라 윈도우에서 보이는 자리로 나온다.
+    #expect(found.first?.url.path == link.path + "/안쪽/여행 계획.txt")
+    #expect(found.first.map { files.contains($0.url) } == true)
+
+    #expect(try tool("/usr/bin/zip", ["-qr", "묶음.zip", "안쪽"], in: mac) == 0)
+    let folder = try Archive.unpack(link.appending(path: "묶음.zip"), in: files)
+    #expect(try files.list(folder).map(\.name).contains("여행 계획.txt") && files.isShared(folder))
+}

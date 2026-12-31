@@ -13,7 +13,11 @@ public struct BottleFiles: Sendable {
 
     public let drive: URL
 
-    public init(bottle: Bottle) {
+    /// 보틀 밖에서 하나만 함께 다루는 맥 폴더(MacShare.swift)
+    public let shared: URL
+
+    public init(bottle: Bottle, shared: URL = MacShare.macFolder) {
+        self.shared = shared
         drive = bottle.prefix.appending(path: "drive_c", directoryHint: .isDirectory).resolvingSymlinksInPath()
     }
 
@@ -63,17 +67,27 @@ public struct BottleFiles: Sendable {
 
     public func contains(_ url: URL) -> Bool {
         let path = url.resolvingSymlinksInPath().path
-        return path == drive.path || path.hasPrefix(drive.path + "/")
+        return path == drive.path || path.hasPrefix(drive.path + "/") || isShared(url)
+    }
+
+    /// 공유 폴더이거나 그 안의 것인지
+    public func isShared(_ url: URL) -> Bool {
+        guard let root = MacShare.realPath(of: shared) else { return false }
+        let path = URL(filePath: root).resolvingSymlinksInPath().path, mine = url.resolvingSymlinksInPath().path
+        return mine == path || mine.hasPrefix(path + "/")
     }
 
     public func list(_ folder: URL) throws -> [Item] {
         guard contains(folder) else { throw RunnerError.outsideDrive }
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
-        return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles)
+        // 링크인 공유 폴더는 그대로 열 수 없어 풀어서 읽고, 경로는 윈도우에서 보이는 대로 둔다.
+        return try FileManager.default.contentsOfDirectory(at: folder.resolvingSymlinksInPath(), includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles)
+            .map { folder.appending(path: $0.lastPathComponent, directoryHint: $0.hasDirectoryPath ? .isDirectory : .notDirectory) }
             .filter { $0.lastPathComponent.lowercased() != "desktop.ini" }
             .map { url in
                 let v = try? url.resourceValues(forKeys: keys)
-                return Item(url: url, isFolder: v?.isDirectory ?? false, size: v?.fileSize ?? 0, modified: v?.contentModificationDate ?? .distantPast)
+                // 공유 폴더는 링크라서 폴더로 나오지 않는다.
+                return Item(url: url, isFolder: v?.isDirectory ?? false || url.lastPathComponent.precomposedStringWithCanonicalMapping == MacShare.folderName && isShared(url), size: v?.fileSize ?? 0, modified: v?.contentModificationDate ?? .distantPast)
             }
             .sorted(by: Order().comes)
     }
@@ -161,16 +175,22 @@ public struct BottleFiles: Sendable {
     public func find(_ text: String, limit: Int) -> [Item] {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey], began = Date()
         var found: [(item: Item, starts: Bool)] = []
-        for folder in users.flatMap({ user in ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos"].map { drive.appending(path: "users/\(user)/\($0)", directoryHint: .isDirectory) } })
-        where contains(folder) && (try? folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true {
-            guard let all = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
+        let link = MacShare(files: self).sharedFolder, isOpen = isShared(link)
+        let folders = users.flatMap { user in ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos"].map { drive.appending(path: "users/\(user)/\($0)", directoryHint: .isDirectory) } }
+            .filter { contains($0) && (try? $0.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true }
+        // 맥과 공유하는 폴더는 링크라서 바탕 화면을 훑을 때 나오지 않는다. 풀어서 읽고, 경로는 윈도우에서 보이는 대로 둔다.
+        for folder in folders + (isOpen ? [link] : []) {
+            let real = folder.resolvingSymlinksInPath()
+            guard let all = FileManager.default.enumerator(at: real, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
             for case let url as URL in all {
                 if Task.isCancelled || Date().timeIntervalSince(began) > 1.5 { break } // 파일이 아주 많아도 기다리게 하지 않는다.
                 let name = url.lastPathComponent
                 guard let range = name.range(of: text, options: [.caseInsensitive, .diacriticInsensitive]), name.lowercased() != "desktop.ini" else { continue }
                 let v = try? url.resourceValues(forKeys: keys)
                 guard v?.isSymbolicLink != true else { continue }
-                found.append((Item(url: url, isFolder: v?.isDirectory ?? false, size: v?.fileSize ?? 0, modified: v?.contentModificationDate ?? .distantPast), range.lowerBound == name.startIndex))
+                let inside = url.resolvingSymlinksInPath().path.dropFirst(real.path.count).drop { $0 == "/" }
+                let shown = isOpen && folder == link ? link.appending(path: String(inside), directoryHint: v?.isDirectory == true ? .isDirectory : .notDirectory) : url
+                found.append((Item(url: shown, isFolder: v?.isDirectory ?? false, size: v?.fileSize ?? 0, modified: v?.contentModificationDate ?? .distantPast), range.lowerBound == name.startIndex))
             }
         }
         return found.sorted { $0.starts != $1.starts ? $0.starts : $0.item.modified > $1.item.modified }.prefix(limit).map(\.item)
@@ -185,7 +205,9 @@ public struct BottleFiles: Sendable {
                 throw CocoaError(.fileWriteInvalidFileName, userInfo: [NSLocalizedDescriptionKey: "폴더를 자기 자신 안에 넣을 수 없습니다."])
             }
             let target = try free(url.lastPathComponent, in: folder)
-            if moving { try FileManager.default.moveItem(at: url, to: target) } else { try FileManager.default.copyItem(at: url, to: target) }
+            // 공유 폴더를 통째로 복사하면 링크가 아니라 든 것을 복사한다.
+            let source = !moving && isShared(url) && !isShared(url.deletingLastPathComponent()) ? url.resolvingSymlinksInPath() : url
+            if moving { try FileManager.default.moveItem(at: url, to: target) } else { try FileManager.default.copyItem(at: source, to: target) }
         }
     }
 
@@ -301,12 +323,14 @@ public struct BottleFiles: Sendable {
         // 링크 자체를 다루는 것이므로 부모 폴더만 따라가 본다.
         let parent = url.deletingLastPathComponent().resolvingSymlinksInPath()
         guard contains(parent), url.lastPathComponent != "..", url.lastPathComponent != "." else { throw RunnerError.outsideDrive }
+        if isShared(parent) { return }
         let path = parent.appending(path: url.lastPathComponent).path.dropFirst(drive.path.count + 1).lowercased()
         let locked = ["windows", "users", "programdata", "program files", "program files (x86)", "winrunner"]
         // 사용자 폴더와 그 안의 바탕 화면, 문서 같은 폴더도 없어지면 프로그램이 파일을 저장하지 못한다.
         let parts = path.split(separator: "/")
         let isUserFolder = parts.first == "users" && (parts.count == 2 || parts.count == 3 &&
-            ["desktop", "documents", "downloads", "pictures", "music", "videos", "appdata"].contains(parts[2]))
+            ["desktop", "documents", "downloads", "pictures", "music", "videos", "appdata"].contains(parts[2])
+            || parts.count == 4 && parts[2] == "desktop" && parts[3].precomposedStringWithCanonicalMapping == MacShare.folderName)
         if parent.path == drive.deletingLastPathComponent().path || locked.contains(path) || path.hasPrefix("windows/") || isUserFolder {
             throw CocoaError(.fileWriteNoPermission, userInfo: [NSLocalizedDescriptionKey: "윈도우가 쓰는 폴더라서 바꿀 수 없습니다."])
         }
