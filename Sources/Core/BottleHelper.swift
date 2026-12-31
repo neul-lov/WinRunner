@@ -20,6 +20,13 @@ public struct BottleWindow: Equatable, Sendable, Identifiable {
     /// 알림처럼 떠도 초점을 옮기지 않는 창
     public let isQuiet: Bool
 
+    /// 제목 말고는 달라진 것이 없는지
+    public func isSame(exceptTitle other: BottleWindow) -> Bool {
+        id == other.id && frame == other.frame && isFocused == other.isFocused && isMinimized == other.isMinimized && isMaximized == other.isMaximized
+            && hasCaption == other.hasCaption && canMinimize == other.canMinimize && canMaximize == other.canMaximize && canResize == other.canResize
+            && isDialog == other.isDialog && isQuiet == other.isQuiet && executable == other.executable
+    }
+
     /// 도우미가 보낸 한 줄을 읽는다. 형식은 Helper/helper.c에 있다.
     init?(line: String) {
         let f = line.split(separator: "\t", maxSplits: 8, omittingEmptySubsequences: false).map(String.init)

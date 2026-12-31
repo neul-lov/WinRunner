@@ -69,6 +69,18 @@ enum SelfTest {
         let panel = words.count > 1 ? panels[words[1]] ?? nil : nil
         switch words[0] {
         case "enter": model.enterWindowsMode()
+        case "timeenter": // 들어가는 데 걸리는 시간(ms): 화면을 다 그릴 때까지 | 창 목록을 받을 때까지
+            mode.leave()
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                let start = Date()
+                func ms() -> Int { Int(Date().timeIntervalSince(start) * 1000) }
+                model.enterWindowsMode()
+                CATransaction.flush()
+                let drawn = ms()
+                while !mode.isHelperReady { try? await Task.sleep(for: .milliseconds(5)) }
+                print("timeenter", drawn, ms()); fflush(stdout)
+            }
         case "leave": mode.leave()
         case "park": mode.leave(parking: true) // 세 손가락으로 다른 데스크탑에 간 것과 같다.
         case "return": mode.returnToParked()
@@ -281,14 +293,15 @@ enum SelfTest {
             guard let window = mode.shellWindows.last else { return print("no window") }
             func fields(_ view: NSView) -> [NSTextField] { ((view as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? []) + view.subviews.flatMap(fields) }
             let all = window.contentView.map(fields) ?? [], field = words[0] == "field" ? all[Int(words[1])!] : nil
-            let codes = ["36": "\r", "51": "\u{7f}", "117": "\u{F728}", "123": "\u{F702}", "124": "\u{F703}", "125": "\u{F701}", "126": "\u{F700}", "0": "a", "8": "c"]
+            let codes = ["36": "\r", "51": "\u{7f}", "117": "\u{F728}", "123": "\u{F702}", "124": "\u{F703}", "125": "\u{F701}", "126": "\u{F700}", "0": "a", "8": "c", "9": "v", "7": "x", "6": "z"]
             if let field { window.makeFirstResponder(field) }
+            let hangul = ["8": "ㅊ", "0": "ㅁ", "9": "ㅍ", "7": "ㅌ", "6": "ㅋ"] // h코드: 한글 상태에서 Command와 함께 누른 것. 맥이 이렇게 보낸다.
             for word in (field == nil ? [] : [words[2]]) + words.dropFirst(3) {
-                let command = word.hasPrefix("c") && word.count > 1, code = command ? String(word.dropFirst()) : word, text = codes[code] ?? word
+                let command = (word.hasPrefix("c") || word.hasPrefix("h")) && word.count > 1, code = command ? String(word.dropFirst()) : word, text = codes[code] ?? word
                 for type in [NSEvent.EventType.keyDown, .keyUp] {
                     let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: command ? .command : [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                                                 context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: UInt16(code) ?? 0)!
-                    if command { NSApp.sendEvent(event) } else { window.sendEvent(event) }
+                                                 context: nil, characters: text, charactersIgnoringModifiers: word.hasPrefix("h") ? hangul[code] ?? text : text, isARepeat: false, keyCode: UInt16(code) ?? 0)!
+                    if !command || !window.performKeyEquivalent(with: event) { window.sendEvent(event) } // 앱이 앞에 있을 때 NSApp이 하는 순서
                 }
                 print("  ", words[0], all.count, "after", word, "|" + (field?.stringValue ?? "") + "|", window.kind.title, "responder", window.firstResponder.map { "\(type(of: $0))" } ?? "-"); fflush(stdout)
             }

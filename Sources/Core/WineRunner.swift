@@ -120,6 +120,15 @@ public struct WineRunner: Sendable {
         throw RunnerError.commandFailed("강제 종료", -1)
     }
 
+    /// wineserver가 꺼지면 메인 큐에서 알린다. 모든 윈도우 프로그램은 그 뒤로 아무 일도 하지 못하고 멈춰 있는다.
+    public func watchServer(onExit: @escaping @Sendable () -> Void) -> (any DispatchSourceProcess)? {
+        guard let server = Leftovers.server(program: engine.wineserver, bottle: bottle.prefix) else { return nil }
+        let source = DispatchSource.makeProcessSource(identifier: server, eventMask: .exit, queue: .main)
+        source.setEventHandler(handler: onExit)
+        source.resume()
+        return source
+    }
+
     /// 보틀에서 무엇이든 실행 중인지
     public func isActive() -> Bool {
         let process = wineserver("-k0")

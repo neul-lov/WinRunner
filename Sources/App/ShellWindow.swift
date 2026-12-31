@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Core
 import SwiftUI
 
@@ -153,14 +154,21 @@ final class ShellWindow: NSPanel {
 
     /// 지금 처리하는 키를 글칸에서 눌렀는지. SwiftUI는 글칸이 쓰는 키도 바깥 화면의 onKeyPress에 먼저 준다.
     @ObservationIgnored private(set) static var isTyping = false
+    /// 지금 처리하는 키의 자리
+    @ObservationIgnored fileprivate static var keyCode: UInt16 = 0
+
+    private func remember(_ event: NSEvent) {
+        Self.isTyping = firstResponder is NSText
+        Self.keyCode = event.keyCode
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        Self.isTyping = firstResponder is NSText
+        if event.type == .keyDown { remember(event) }
         return super.performKeyEquivalent(with: event)
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown { Self.isTyping = firstResponder is NSText }
+        if event.type == .keyDown { remember(event) }
         // 제목 줄을 끌어 옮기기. 단추 자리는 SwiftUI가 받는다.
         if event.type == .leftMouseDown, event.locationInWindow.y > frame.height - 32,
            event.locationInWindow.x < frame.width - (resizable(kind) ? 138 : 46), event.locationInWindow.y < frame.height - 4 {
@@ -448,4 +456,17 @@ struct SettingRow<Control: View>: View {
 extension KeyPress {
     /// 맥 키보드의 지우기 키. 실제로 누르면 KeyEquivalent.delete(\u{8})가 아니라 \u{7F}이 온다.
     var isDelete: Bool { key == .delete || key == "\u{7F}" }
+
+    /// Command나 Control과 함께 누른 글자. 한글로 써지는 동안에는 C가 'ㅊ'으로 오므로 키의 자리로 알아낸다.
+    @MainActor static func latin(_ key: KeyEquivalent) -> KeyEquivalent {
+        guard !key.character.isASCII else { return key }
+        return switch Int(ShellWindow.keyCode) {
+        case kVK_ANSI_A: "a"
+        case kVK_ANSI_C: "c"
+        case kVK_ANSI_V: "v"
+        case kVK_ANSI_X: "x"
+        case kVK_ANSI_Z: "z"
+        default: key
+        }
+    }
 }

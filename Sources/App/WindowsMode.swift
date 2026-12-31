@@ -192,12 +192,19 @@ final class WindowsMode {
         startHelper()
         showHeldToast()
         arriveFromMac()
+        startLoop(now: true)
+    }
+
+    private func startLoop(now: Bool = false) {
+        loop?.cancel()
         let current = session
         loop = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self, self.session == current, self.isOn else { return }
+            var first = now
+            while let pause = self?.pause {
+                if !first { try? await Task.sleep(for: .milliseconds(pause)) }
+                first = false
+                guard !Task.isCancelled, let self, self.session == current, self.isOn else { return }
                 self.sync()
-                try? await Task.sleep(for: .milliseconds(self.isGaming ? 1000 : Date() < self.fastUntil ? 16 : 200))
             }
         }
     }
@@ -603,16 +610,16 @@ final class WindowsMode {
     }
 
     /// 이 윈도우의 프로그램과 Wine을 모두 바로 끝내고 다시 켠다. Wine까지 멈췄을 때 쓴다.
-    func restartWindows() {
+    func restartWindows(because reason: String? = nil) {
         guard isOn, shutdown == nil, !isRestartingWindows, let runner else { return }
         isRestartingWindows = true
-        show("윈도우를 모두 끝내는 중…", seconds: 60, progress: true)
+        show(reason ?? "윈도우를 모두 끝내는 중…", seconds: 60, progress: true)
         Task {
             let failed = await Task.detached { () -> Bool in do { try runner.forceStop(); return false } catch { return true } }.value
             isRestartingWindows = false
             barOrder = []
             knownTray = []
-            show(failed ? "끝나지 않는 윈도우 프로그램이 있습니다. 맥을 다시 시작해야 할 수 있습니다." : "윈도우를 모두 끝냈습니다. 다시 켜는 중입니다.", seconds: 8)
+            show(failed ? "끝나지 않는 윈도우 프로그램이 있습니다. 맥을 다시 시작해야 할 수 있습니다." : reason ?? "윈도우를 모두 끝냈습니다. 다시 켜는 중입니다.", seconds: reason == nil ? 8 : 12)
             helperFailures = 0
             if isOn, helper == nil, shutdown == nil { startHelper() }
         }
@@ -854,6 +861,8 @@ final class WindowsMode {
         alert.addButton(withTitle: "끝나면 종료")
         alert.addButton(withTitle: "지금 종료")
         alert.addButton(withTitle: "취소")
+        // 윈도우 바탕화면은 보통 창보다 위에 있어, 그대로 두면 묻는 창이 가려진 채 앱이 멈춘 것처럼 된다.
+        if isOn { alert.window.level = .modeSwitcher }
         NSApp.activate()
         switch alert.runModal() {
         case .alertFirstButtonReturn:
@@ -1212,13 +1221,20 @@ final class WindowsMode {
     }
 
     private func findWine() {
-        // 매초 하는 일이고 앱의 경로를 읽는 것이 가장 느려, 한 번 알아본 앱은 다시 보지 않는다.
+        // 켜진 앱의 목록을 읽는 것이 쉬고 있을 때 가장 큰 일이라, 켜지거나 꺼진 앱이 있을 때만 읽는다. 한 번 알아본 앱은 다시 보지 않는다.
         let engine = runner?.engine.id
-        if knownEngine != engine { (knownEngine, knownApps) = (engine, [:]) }
+        if appsWatch == nil {
+            appsWatch = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
+                if Thread.isMainThread { MainActor.assumeIsolated { self?.appsChanged = true } } else { Task { @MainActor in self?.appsChanged = true } }
+            }
+        }
+        if knownEngine != engine { (knownEngine, knownApps) = (engine, [:]) } else if !appsChanged { return }
+        appsChanged = false
         var known: [pid_t: Bool] = [:], found: [pid_t: NSRunningApplication] = [:]
         for app in NSWorkspace.shared.runningApplications {
             let pid = app.processIdentifier
-            guard let isWine = knownApps[pid] ?? (app.executableURL == nil ? nil : isWine(app)) else { continue }
+            // 막 켜지는 중이라 경로를 아직 모르는 앱은 다음에 다시 본다.
+            guard let isWine = knownApps[pid] ?? (app.executableURL == nil ? nil : isWine(app)) else { appsChanged = true; continue }
             known[pid] = isWine
             if isWine { found[pid] = app }
         }
@@ -1227,6 +1243,8 @@ final class WindowsMode {
 
     @ObservationIgnored private var knownApps: [pid_t: Bool] = [:]
     @ObservationIgnored private var knownEngine: Engine.ID?
+    @ObservationIgnored private var appsWatch: NSKeyValueObservation?
+    @ObservationIgnored private var appsChanged = true
 
     private func isWine(_ app: NSRunningApplication) -> Bool {
         guard let engine = runner?.engine.directory.resolvingSymlinksInPath().path,
@@ -1388,6 +1406,7 @@ final class WindowsMode {
                 guard session == current, isOn else { return helper.stop() }
                 helperStarted = Date()
                 self.helper = helper
+                watchServer(runner, helper)
                 askedIcons = Set(icons.keys)
                 helper.send(.taskbar(height))
                 knownTray.forEach { helper.send(.adopt($0)) }
@@ -1408,6 +1427,27 @@ final class WindowsMode {
         }
     }
 
+    @ObservationIgnored private var serverWatch: (any DispatchSourceProcess)?
+
+    /// Wine의 중심인 wineserver가 죽으면 도우미도 프로그램도 끝나지 않고 멈춘 채 남아, 창 목록이 그대로여서 멀쩡해 보인다.
+    /// 되살릴 방법이 없으므로 남은 것을 치우고 다시 켠다. 스스로 끝난 것이면 도우미도 곧 끝나므로 조금 기다려 본다.
+    private func watchServer(_ runner: WineRunner, _ helper: BottleHelper) {
+        serverWatch?.cancel()
+        serverWatch = nil
+        Task {
+            let watch = await Task.detached {
+                runner.watchServer {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(1))
+                        guard self.helper === helper else { return }
+                        self.restartWindows(because: "윈도우 엔진이 갑자기 꺼져, 열려 있던 프로그램이 모두 닫혔습니다. 다시 켜는 중입니다.")
+                    }
+                }
+            }.value
+            if self.helper === helper { serverWatch = watch } else { watch?.cancel() }
+        }
+    }
+
     private func handle(_ message: HelperMessage, session: Int) {
         guard session == self.session, isOn else { return }
         switch message {
@@ -1423,6 +1463,9 @@ final class WindowsMode {
     }
 
     private func update(_ new: [BottleWindow]) {
+        // 남은 시간처럼 제목만 계속 바뀌는 프로그램이 있어도 창을 빠르게 따라가지는 않는다.
+        let before = Dictionary(windows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let isTitleOnly = receivedWindows && zOrder == new.map(\.id) && new.allSatisfy { before[$0.id]?.isSame(exceptTitle: $0) == true }
         // 도우미는 앞에 있는 창부터 알려 준다. 작업 표시줄에서는 열린 순서를 지킨다.
         zOrder = new.map(\.id)
         let known = windows.map(\.id)
@@ -1435,7 +1478,7 @@ final class WindowsMode {
         if !opened.isEmpty { findWine() }
         refreshSwitcher(opened: opened)
         refreshPeek()
-        wake()
+        if !isTitleOnly { wake() }
         // 알림이나, 전체 화면 게임을 하는 동안 뒤에서 뜬 창은 하던 것에서 키보드를 빼앗지 않는다.
         let screen = desktop.map { flipped($0.frame) } ?? .null
         if !first, !isLocked, let window = opened.first(where: { !$0.isMinimized && !$0.isQuiet && (!isGaming || $0.frame.contains(screen)) }) {
@@ -1464,11 +1507,19 @@ final class WindowsMode {
 
     // MARK: 화면 맞추기
 
+    /// 다음에 화면을 볼 때까지 쉴 시간. 마우스를 누르거나 창이 바뀌면 wake가 바로 깨우므로, 한동안 조용했으면 더 쉰다.
+    private var pause: Int {
+        let quiet = Date().timeIntervalSince(fastUntil)
+        return isGaming ? 1000 : quiet < 0 ? 16 : quiet < 3 ? 200 : 500
+    }
+
     /// 잠시 동안 화면 주사율에 가깝게 창을 따라간다.
     private func wake() {
         let wasSlow = Date() >= fastUntil
         fastUntil = Date().addingTimeInterval(0.6)
-        if wasSlow, isOn, !isGaming { sync() }
+        guard wasSlow, isOn, !isGaming else { return }
+        sync()
+        if isOn { startLoop() } // 길게 쉬고 있던 것을 깨워 바로 따라가게 한다.
     }
 
     private func sync() {
@@ -1940,6 +1991,7 @@ final class WindowsMode {
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
                 let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
                 MainActor.assumeIsolated {
+                    self?.wake() // 앞에 있는 창이 바뀐 것을 작업 표시줄과 제목 줄에 바로 보인다.
                     guard let self, let app, app.processIdentifier != getpid(), !self.isWine(app),
                           app.activationPolicy == .regular else { return }
                     // 다른 데스크탑으로 넘어가 맥 앱을 고르면 맥으로 돌아간다.
