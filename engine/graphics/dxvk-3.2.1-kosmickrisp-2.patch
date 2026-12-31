@@ -1,0 +1,76 @@
+diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
+index 28741ea..cded6c0 100644
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -2925,7 +2925,7 @@ namespace dxvk {
+ 
+     DxvkRsInfo rsInfo(
+       rs.depthClip(),
+-      rs.polygonMode(),
++      m_device->features().core.features.fillModeNonSolid ? rs.polygonMode() : VK_POLYGON_MODE_FILL,
+       rs.sampleCount(),
+       rs.conservativeMode(),
+       rs.flatShading(),
+diff --git a/src/dxvk/dxvk_device_info.cpp b/src/dxvk/dxvk_device_info.cpp
+index 0720e78..3d10a7c 100644
+--- a/src/dxvk/dxvk_device_info.cpp
++++ b/src/dxvk/dxvk_device_info.cpp
+@@ -873,15 +873,15 @@ namespace dxvk {
+       ENABLE_FEATURE(core.features, depthClamp, true),
+       ENABLE_FEATURE(core.features, drawIndirectFirstInstance, false),
+       ENABLE_FEATURE(core.features, dualSrcBlend, true),
+-      ENABLE_FEATURE(core.features, fillModeNonSolid, true),
++      ENABLE_FEATURE(core.features, fillModeNonSolid, false),
+       ENABLE_FEATURE(core.features, fragmentStoresAndAtomics, true),
+       ENABLE_FEATURE(core.features, fullDrawIndexUint32, true),
+-      ENABLE_FEATURE(core.features, geometryShader, true),
++      ENABLE_FEATURE(core.features, geometryShader, false),
+       ENABLE_FEATURE(core.features, imageCubeArray, true),
+       ENABLE_FEATURE(core.features, independentBlend, true),
+       ENABLE_FEATURE(core.features, largePoints, false),
+       ENABLE_FEATURE(core.features, logicOp, false),
+-      ENABLE_FEATURE(core.features, multiDrawIndirect, true),
++      ENABLE_FEATURE(core.features, multiDrawIndirect, false),
+       ENABLE_FEATURE(core.features, multiViewport, true),
+       ENABLE_FEATURE(core.features, occlusionQueryPrecise, true),
+       ENABLE_FEATURE(core.features, pipelineStatisticsQuery, false),
+diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
+index efb0e41..a75d01e 100644
+--- a/src/dxvk/dxvk_presenter.cpp
++++ b/src/dxvk/dxvk_presenter.cpp
+@@ -38,7 +38,10 @@ namespace dxvk {
+     if (!desc.deferSurfaceCreation) {
+       VkResult vr = createSurface();
+ 
+-      if (vr != VK_SUCCESS && vr != VK_ERROR_NATIVE_WINDOW_IN_USE_KHR)
++      // Wine on macOS cannot create a surface for the desktop window.
++      // Programs use it for throw-away devices, so let them have one.
++      if (vr != VK_SUCCESS && vr != VK_ERROR_NATIVE_WINDOW_IN_USE_KHR
++       && vr != VK_ERROR_INCOMPATIBLE_DRIVER)
+         throw DxvkError(str::format("Failed to create Vulkan surface, ", vr));
+     }
+ 
+@@ -2218,7 +2221,8 @@ namespace dxvk {
+     // chain and move on. An alternative would be to handle errors in a
+     // loop, however this may also not be desireable since it could stall
+     // the app indefinitely in case the surface is in a weird state.
+-    if (vr == VK_ERROR_SURFACE_LOST_KHR || vr == VK_ERROR_OUT_OF_DATE_KHR)
++    if (vr == VK_ERROR_SURFACE_LOST_KHR || vr == VK_ERROR_OUT_OF_DATE_KHR
++     || vr == VK_ERROR_INCOMPATIBLE_DRIVER)
+       return VK_NOT_READY;
+ 
+     return vr;
+diff --git a/subprojects/dxbc-spirv/sm3/sm3_io_map.cpp b/subprojects/dxbc-spirv/sm3/sm3_io_map.cpp
+index fad6b9f..ef02359 100644
+--- a/subprojects/dxbc-spirv/sm3/sm3_io_map.cpp
++++ b/subprojects/dxbc-spirv/sm3/sm3_io_map.cpp
+@@ -675,7 +675,8 @@ ir::SsaDef IoMap::emitTexCoordLoad(
+ 
+ ir::SsaDef IoMap::emitTexCoordPointSpriteAdjustment(ir::Builder& builder, const IoVarInfo& ioVar, ir::SsaDef texCoordComponent, uint32_t componentIndex) const {
+   if (m_converter.getShaderInfo().getType() != ShaderType::ePixel
+-    || (ioVar.registerType != RegisterType::eInput && ioVar.registerType != RegisterType::ePixelTexCoord)
++    || (ioVar.registerType != RegisterType::eInput && ioVar.registerType != RegisterType::ePixelTexCoord
++      && ioVar.registerType != RegisterType::eTexture) /* PS 2 declares its texture coordinates as t# */
+     || ioVar.semantic.usage != SemanticUsage::eTexCoord)
+     return texCoordComponent;
+ 

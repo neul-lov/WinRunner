@@ -1,0 +1,17 @@
+--- a/src/vulkan/wsi/wsi_common_metal.c	2026-12-22 07:04:18
++++ b/src/vulkan/wsi/wsi_common_metal.c	2026-12-30 10:24:48
+@@ -742,6 +742,14 @@
+       &chain->base, waitValue, timeout);
+    if (result != VK_SUCCESS)
+       return result;
++
++   /* WinRunner: the GPU is done with the frame; do not also wait until macOS
++    * reports it as shown. macOS never reports a frame whose layer was resized
++    * or covered, and DXVK waits without a limit, so the program would hang for
++    * good. A layer that macOS has to scale is reported one refresh later, which
++    * halved the frame rate. nextDrawable already limits the frame rate. */
++   if (timeout != 0)
++      return VK_SUCCESS;
+ 
+    timespec_from_nsec(&abs_timespec, abs_timeout);
+ 

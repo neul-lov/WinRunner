@@ -182,7 +182,7 @@ cat > "$new/manifest.json" <<JSON
   "environment": {
     "WINEMSYNC": "1",
     "DXMT_METALFX_SPATIAL_SWAPCHAIN": "1",
-    "DXMT_CONFIG": "d3d11.metalSpatialUpscaleFactor=2;[steam.exe];d3d11.metalSpatialUpscaleFactor=1;[steamwebhelper.exe];d3d11.metalSpatialUpscaleFactor=1;[steamwebhelper_real.exe];d3d11.metalSpatialUpscaleFactor=1"
+    "DXMT_CONFIG": "[BlueArchive.exe];d3d11.preferredMaxFrameRate=60;[cs2.exe];d3d11.asyncPipelines=True;[steam.exe];d3d11.metalSpatialUpscaleFactor=1;[steamwebhelper.exe];d3d11.metalSpatialUpscaleFactor=1;[steamwebhelper_real.exe];d3d11.metalSpatialUpscaleFactor=1"
   }
 }
 JSON

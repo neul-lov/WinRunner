@@ -1,0 +1,2963 @@
+diff --git a/src/airconv/dxbc_binding_rootsig.cpp b/src/airconv/dxbc_binding_rootsig.cpp
+index ad93df1..b2e92ba 100644
+--- a/src/airconv/dxbc_binding_rootsig.cpp
++++ b/src/airconv/dxbc_binding_rootsig.cpp
+@@ -411,6 +411,15 @@ setup_binding_rootsig(
+     return false;
+   };
+ 
++  // everything a rasterizer ordered view can be reached through
++  std::optional<uint32_t> raster_order_group;
++  if (shader_type == D3D10_SB_PIXEL_SHADER) {
++    for (auto &[_, uav] : shader_info->uavMap) {
++      if (uav.rasterizer_order)
++        raster_order_group = 0;
++    }
++  }
++
+   for (unsigned i = 0; i < root_sig.NumParameters; i++) {
+     auto &Parameter = root_sig.pParameters[i];
+ 
+@@ -419,7 +428,8 @@ setup_binding_rootsig(
+       auto &table = Parameter.DescriptorTable;
+       unsigned descriptor_offset = 0;
+       auto table_index = builder.DefineBuffer(
+-          "table" + std::to_string(i), AddressSpace::constant, MemoryAccess::read, msl_int, inc_attribute_index++
++          "table" + std::to_string(i), AddressSpace::constant, MemoryAccess::read, msl_int, inc_attribute_index++,
++          raster_order_group
+       );
+       if (!check_visibility(Parameter.ShaderVisibility))
+         break;
+@@ -545,7 +555,7 @@ setup_binding_rootsig(
+       auto &descriptor = Parameter.Descriptor;
+       auto descriptor_index = builder.DefineBuffer(
+           "u" + std::to_string(i), AddressSpace::device, MemoryAccess::read_write /* FIXME */, msl_uint,
+-          inc_attribute_index++, std::nullopt /* FIXME: */
++          inc_attribute_index++, raster_order_group
+       );
+       if (!check_visibility(Parameter.ShaderVisibility))
+         break;
+@@ -574,7 +584,7 @@ setup_binding_rootsig(
+       .arg_name = "rootsig",
+   });
+ 
+-  if (root_sig.NumStaticSamplers == 0)
++  if (root_sig.NumStaticSamplers == 0 && !raster_order_group)
+     return binding_map;
+ 
+   for (unsigned i = 0; i < root_sig.NumStaticSamplers; i++) {
+@@ -601,7 +611,7 @@ setup_binding_rootsig(
+       .address_space = air::AddressSpace::constant,
+       .type = air::msl_ulong,
+       .arg_name = "static_samplers",
+-      .raster_order_group = {},
++      .raster_order_group = raster_order_group,
+   });
+ 
+   return binding_map;
+diff --git a/src/airconv/dxil_converter.cpp b/src/airconv/dxil_converter.cpp
+index cba4153..e6471c2 100644
+--- a/src/airconv/dxil_converter.cpp
++++ b/src/airconv/dxil_converter.cpp
+@@ -104,6 +104,7 @@ to_signature_msl_type(ComponentType type) {
+   switch (type) {
+   case ComponentType::I32:
+     return air::msl_int4;
++  case ComponentType::I1:
+   case ComponentType::U32:
+     return air::msl_uint4;
+   case ComponentType::F32:
+@@ -119,6 +120,22 @@ to_signature_msl_type(ComponentType type) {
+   }
+ }
+ 
++// vertex attributes always have 32-bit components, see also EmitLoadInput
++std::optional<air::MSLScalerOrVectorType>
++to_attribute_msl_type(ComponentType type) {
++  switch (type) {
++  case ComponentType::I1:
++  case ComponentType::U16:
++    return air::msl_uint4;
++  case ComponentType::I16:
++    return air::msl_int4;
++  case ComponentType::F16:
++    return air::msl_float4;
++  default:
++    return to_signature_msl_type(type);
++  }
++}
++
+ bool
+ is_16bit_component(ComponentType type) {
+   switch (type) {
+@@ -202,7 +219,9 @@ to_signature_msl_type_with_format(ComponentType type, air::MTLPixelFormat format
+ 
+ uint32_t
+ element_usage_mask(const SignatureElement &element) {
+-  return element.usage_mask != 0 ? element.usage_mask : ((1u << element.cols) - 1u);
++  // Not element.usage_mask: it is only a hint, and Mesa's spirv_to_dxil writes a wrong one for inputs.
++  // Unused components are optimized out anyway.
++  return (1u << element.cols) - 1u;
+ }
+ 
+ uint32_t
+@@ -244,7 +263,7 @@ initialize_vertex_signature(dxmt::dxbc::SM50ShaderInternal *shader) {
+       break;
+     }
+     case SemanticKind::Arbitrary: {
+-      auto msl_type = to_signature_msl_type(element.component_type);
++      auto msl_type = to_attribute_msl_type(element.component_type);
+       if (!msl_type)
+         return unsupported("dxil: unsupported vertex shader input component type");
+       for (unsigned row = 0; row < element.rows; row++) {
+diff --git a/src/airconv/nt/dxil_converter_base.cpp b/src/airconv/nt/dxil_converter_base.cpp
+index 45244dc..f7e80a8 100644
+--- a/src/airconv/nt/dxil_converter_base.cpp
++++ b/src/airconv/nt/dxil_converter_base.cpp
+@@ -349,6 +349,7 @@ Converter::MapGlobal(llvm::GlobalVariable *Global) {
+         Global->getThreadLocalMode(), 2
+     );
+   } else {
++    // see GetMutableGlobal
+     return unsupported("dxil: unsupported Global variable " + Global->getName().str());
+   }
+   Mapped->setAlignment(Global->getAlign());
+@@ -357,12 +358,74 @@ Converter::MapGlobal(llvm::GlobalVariable *Global) {
+   return Mapped;
+ }
+ 
++bool
++Converter::IsMutableGlobalAddress(llvm::Constant *Constant) {
++  if (auto *Global = llvm::dyn_cast<llvm::GlobalVariable>(Constant))
++    return Global->getAddressSpace() == 0 && Global->hasLocalLinkage() && !Global->isConstant() &&
++           Global->hasInitializer();
++  if (auto *Expr = llvm::dyn_cast<llvm::ConstantExpr>(Constant))
++    return (Expr->getOpcode() == llvm::Instruction::GetElementPtr ||
++            Expr->getOpcode() == llvm::Instruction::BitCast) &&
++           IsMutableGlobalAddress(llvm::cast<llvm::Constant>(Expr->getOperand(0)));
++  return false;
++}
++
++/**
++A writable static variable is private to a thread. There is no such address
++space in AIR, so turn it into a stack variable (initialized at the entry), and
++constant expressions that refer to it into instructions.
++*/
++llvm::Expected<llvm::Value *>
++Converter::GetMutableGlobal(llvm::Constant *Constant) {
++  if (auto *Global = llvm::dyn_cast<llvm::GlobalVariable>(Constant)) {
++    auto Initializer = MapConstant(Global->getInitializer());
++    if (!Initializer)
++      return Initializer.takeError();
++    auto &Entry = ctx.function->getEntryBlock();
++    llvm::IRBuilder<> EntryBuilder(&Entry, Entry.getFirstInsertionPt());
++    auto *Alloca = EntryBuilder.CreateAlloca(MapType(Global->getValueType()));
++    if (Global->getAlign())
++      Alloca->setAlignment(*Global->getAlign());
++    if (!llvm::isa<llvm::UndefValue>(*Initializer))
++      EntryBuilder.CreateStore(*Initializer, Alloca);
++    value_map_[Global] = Alloca;
++    return Alloca;
++  }
++  auto *Expr = llvm::cast<llvm::ConstantExpr>(Constant);
++  auto Ptr = Get(Expr->getOperand(0));
++  if (!Ptr)
++    return Ptr.takeError();
++  if (Expr->getOpcode() == llvm::Instruction::BitCast)
++    return ir.CreateBitCast(*Ptr, MapType(Expr->getType()));
++  llvm::SmallVector<llvm::Value *, 4> Indices;
++  for (unsigned i = 1; i < Expr->getNumOperands(); i++) {
++    auto Index = MapConstant(llvm::cast<llvm::Constant>(Expr->getOperand(i)));
++    if (!Index)
++      return Index.takeError();
++    Indices.push_back(*Index);
++  }
++  return ir.CreateGEP(MapType(llvm::cast<llvm::GEPOperator>(Expr)->getSourceElementType()), *Ptr, Indices);
++}
++
++llvm::Value *
++Converter::SplitWave64(llvm::Value *Value, llvm::function_ref<llvm::Value *(llvm::Value *)> Op) {
++  if (!Value->getType()->isIntegerTy(64))
++    return Op(Value);
++  auto *Low = Op(ir.CreateTrunc(Value, ir.getInt32Ty()));
++  auto *High = Op(ir.CreateTrunc(ir.CreateLShr(Value, 32), ir.getInt32Ty()));
++  return ir.CreateOr(
++      ir.CreateZExt(Low, ir.getInt64Ty()), ir.CreateShl(ir.CreateZExt(High, ir.getInt64Ty()), 32)
++  );
++}
++
+ llvm::Expected<llvm::Value *>
+ Converter::Get(llvm::Value *Value) {
+   auto Found = value_map_.find(Value);
+   if (Found != value_map_.end())
+     return Found->second;
+   if (auto *Constant = llvm::dyn_cast<llvm::Constant>(Value)) {
++    if (IsMutableGlobalAddress(Constant))
++      return GetMutableGlobal(Constant);
+     auto Mapped = MapConstant(Constant);
+     if (!Mapped)
+       return Mapped.takeError();
+@@ -655,6 +718,22 @@ Converter::TranslateInstruction(llvm::Instruction *Inst) {
+         OldAtomic->getSyncScopeID()
+     );
+   }
++  case llvm::Instruction::AtomicCmpXchg: {
++    auto *OldAtomic = llvm::cast<llvm::AtomicCmpXchgInst>(Inst);
++    auto Ptr = operand(0);
++    if (!Ptr)
++      return Ptr.takeError();
++    auto Compare = operand(1);
++    if (!Compare)
++      return Compare.takeError();
++    auto NewValue = operand(2);
++    if (!NewValue)
++      return NewValue.takeError();
++    return ir.CreateAtomicCmpXchg(
++        *Ptr, *Compare, *NewValue, OldAtomic->getAlign(), AtomicOrdering::Monotonic, AtomicOrdering::Monotonic,
++        OldAtomic->getSyncScopeID()
++    );
++  }
+   default:
+     return unsupported(std::string("dxil: unsupported instruction: ") + Inst->getOpcodeName());
+   }
+@@ -1058,8 +1137,19 @@ Converter::EmitDxilOp(CallInst &Call) {
+     auto Operand = Get(Call.getOperand(1));
+     if (!Operand)
+       return Operand.takeError();
+-    if (Operand.get()->getType()->getScalarType()->isIntOrIntVectorTy(64))
+-      return unsupported("dxil: 64-bit wave ops not supported");
++    if (Operand.get()->getType()->isIntegerTy(64)) {
++      auto Op = asU32(Call.getOperand(2));
++      if (!Op || *Op != 0)
++        return unsupported("dxil: 64-bit wave product/min/max not supported");
++      // sum up 16-bit limbs, there are at most 128 lanes so they can't overflow
++      llvm::Value *Sum = ir.getInt64(0);
++      for (unsigned Shift = 0; Shift < 64; Shift += 16) {
++        auto *Limb = ir.CreateAnd(ir.CreateTrunc(ir.CreateLShr(*Operand, Shift), ir.getInt32Ty()), 0xffff);
++        auto *LimbSum = air.CreateSIMDOp(AIRBuilder::simd_sum, Limb, false, OpId == kOpWavePrefixOp);
++        Sum = ir.CreateAdd(Sum, ir.CreateShl(ir.CreateZExt(LimbSum, ir.getInt64Ty()), Shift));
++      }
++      return Sum;
++    }
+     auto Op = asU32(Call.getOperand(2));
+     if (!Op || *Op > 4)
+       return unsupported("dxil: invalid waveActiveOp op");
+@@ -1083,12 +1173,12 @@ Converter::EmitDxilOp(CallInst &Call) {
+     auto Operand = Get(Call.getOperand(1));
+     if (!Operand)
+       return Operand.takeError();
+-    if (Operand.get()->getType()->getScalarType()->isIntOrIntVectorTy(64))
+-      return unsupported("dxil: 64-bit wave ops not supported");
+     auto Op = asU32(Call.getOperand(2));
+     if (!Op || *Op > 2)
+       return unsupported("dxil: invalid waveActiveBit op");
+-    return air.CreateSIMDOp((AIRBuilder::SIMDOp)(AIRBuilder::simd_and + *Op), *Operand, false);
++    return SplitWave64(*Operand, [&](llvm::Value *Value) -> llvm::Value * {
++      return air.CreateSIMDOp((AIRBuilder::SIMDOp)(AIRBuilder::simd_and + *Op), Value, false);
++    });
+   }
+   case kOpWaveActiveBallot: {
+     auto Cond = Get(Call.getOperand(1));
+@@ -1106,14 +1196,48 @@ Converter::EmitDxilOp(CallInst &Call) {
+     auto Operand = Get(Call.getOperand(1));
+     if (!Operand)
+       return Operand.takeError();
+-    if (Operand.get()->getType()->getScalarType()->isIntOrIntVectorTy(64))
+-      return unsupported("dxil: 64-bit wave ops not supported");
+-    return air.CreateSIMDBroadcastFirst(*Operand);
++    return SplitWave64(*Operand, [&](llvm::Value *Value) -> llvm::Value * {
++      return air.CreateSIMDBroadcastFirst(Value);
++    });
+   }
+   case kOpWaveActiveAllEqual:
+     return EmitWaveActiveAllEqual(Call);
+   case kOpMsad:
+     return EmitMSAD(Call);
++  case kOpDot4AddI8Packed:
++  case kOpDot4AddU8Packed: {
++    // (acc, a, b)
++    auto Acc = Get(Call.getArgOperand(1));
++    if (!Acc)
++      return Acc.takeError();
++    auto A = Get(Call.getArgOperand(2));
++    if (!A)
++      return A.takeError();
++    auto B = Get(Call.getArgOperand(3));
++    if (!B)
++      return B.takeError();
++    bool Signed = OpId == kOpDot4AddI8Packed;
++    llvm::Value *Sum = *Acc;
++    for (uint32_t i = 0; i < 4; i++) {
++      auto Byte = [&](llvm::Value *V) -> llvm::Value * {
++        V = ir.CreateShl(V, ir.getInt32(24 - i * 8));
++        return Signed ? ir.CreateAShr(V, ir.getInt32(24)) : ir.CreateLShr(V, ir.getInt32(24));
++      };
++      Sum = ir.CreateAdd(Sum, ir.CreateMul(Byte(*A), Byte(*B)));
++    }
++    return Sum;
++  }
++  case kOpDot2AddHalf: {
++    // (acc, ax, ay, bx, by)
++    llvm::Value *V[5];
++    for (uint32_t i = 0; i < 5; i++) {
++      auto Operand = Get(Call.getArgOperand(i + 1));
++      if (!Operand)
++        return Operand.takeError();
++      V[i] = ir.CreateFPCast(*Operand, ir.getFloatTy());
++    }
++    return ir.CreateFAdd(V[0], ir.CreateFAdd(ir.CreateFMul(V[1], V[3]), ir.CreateFMul(V[2], V[4])));
++  }
+   case kOpBfi:
+     return EmitBitfieldInsert(Call);
+   case kOpCBufferLoad:
+@@ -1410,6 +1534,9 @@ Converter::EmitTextureLoad(CallInst &Call) {
+   auto [Position, Slice, SampleIndex] = *Address;
+   auto Texture = MakeTexture(*Descriptor);
+   Value *Level = SampleIndex ? air.getInt(0) : *MipOrSampleIndex;
++  // a read has to see what the same thread has written before
++  if (Texture.memory_access == llvm::air::Texture::acesss_readwrite)
++    air.CreateTextureFence(Texture, Descriptor->ResourceHandle);
+   bool Coherent = Descriptor->GlobalCoherent && SupportsMemoryCoherency();
+   auto [Value, Residency] =
+       air.CreateRead(Texture, Descriptor->ResourceHandle, Position, Slice, SampleIndex, Level, Coherent);
+@@ -1785,7 +1912,8 @@ Converter::EmitLoadInput(const CallInst &Call) {
+     return ir.CreateLoad(ir.getFloatTy(), Ptr);
+   }
+   if (Type->isHalfTy()) {
+-    if (signature.semantic_kind == SemanticKind::Position) {
++    // vertex attributes are always fetched as 32-bit values
++    if (signature.semantic_kind == SemanticKind::Position || ctx.shader_type == microsoft::D3D10_SB_VERTEX_SHADER) {
+       auto *Ptr = ir.CreateGEP(
+           ctx.resource.input.ptr_float4->getType()->getNonOpaquePointerElementType(), ctx.resource.input.ptr_float4,
+           RegIdxs
+@@ -1806,7 +1934,7 @@ Converter::EmitStoreOutput(const CallInst &Call) {
+   auto Element = asU32(Call.getArgOperand(1));
+   auto Row = asU32(Call.getArgOperand(2));
+   auto Component = asU32(Call.getArgOperand(3));
+-  if (!Element || !Row || !Component)
++  if (!Element || !Component)
+     return unsupported("dxil: non-constant storeOutput index");
+   if (*Element >= entry.outputs.size())
+     return unsupported("dxil: storeOutput element index out of range");
+@@ -1862,7 +1990,18 @@ Converter::EmitStoreOutput(const CallInst &Call) {
+     return unsupported("dxil: output signature element is not mapped");
+   if (!ctx.resource.output.ptr_int4 || !ctx.resource.output.ptr_float4)
+     return unsupported("dxil: output register file is not available");
+-  uint32_t Reg = (uint32_t)signature.start_row + *Row;
++  llvm::Value *Reg = nullptr;
++  if (Row) {
++    Reg = ir.getInt32((uint32_t)signature.start_row + *Row);
++  } else {
++    auto DynamicRow = Get(Call.getArgOperand(2));
++    if (!DynamicRow)
++      return DynamicRow.takeError();
++    // an out of range row must not overwrite another output
++    auto *LastRow = ir.getInt32(signature.rows ? signature.rows - 1 : 0);
++    auto *Clamped = ir.CreateSelect(ir.CreateICmpUGT(*DynamicRow, LastRow), LastRow, *DynamicRow);
++    Reg = ir.CreateAdd(Clamped, ir.getInt32((uint32_t)signature.start_row));
++  }
+   uint32_t Lane = (uint32_t)signature.start_col + *Component;
+   if (Lane > 3)
+     return unsupported("dxil: storeOutput component out of range");
+@@ -1871,7 +2010,7 @@ Converter::EmitStoreOutput(const CallInst &Call) {
+   RegIdxs.push_back(ir.getInt32(0));
+   if (ctx.shader_type == microsoft::D3D11_SB_HULL_SHADER)
+     RegIdxs.push_back(ctx.resource.thread_id_in_patch);
+-  RegIdxs.push_back(ir.getInt32(Reg));
++  RegIdxs.push_back(Reg);
+   RegIdxs.push_back(ir.getInt32(Lane));
+ 
+   if (Stored->getType()->isFloatTy()) {
+@@ -1912,6 +2051,14 @@ Converter::EmitStoreOutput(const CallInst &Call) {
+   return unsupported("dxil: unsupported storeOutput type");
+ }
+ 
++llvm::Value *
++Converter::ClampArrayIndex(llvm::Value *ShaderValue, llvm::Value *Metadata) {
++  auto *Index = air.CreateConvertToSigned(air.CreateFPUnOp(AIRBuilder::rint, ShaderValue));
++  auto *Positive = air.CreateIntBinOp(AIRBuilder::max, Index, ir.getInt32(0), true);
++  auto *Length = ir.CreateTrunc(ir.CreateLShr(Metadata, 32uLL), ir.getInt32Ty());
++  return air.CreateIntBinOp(AIRBuilder::min, Positive, ir.CreateSub(Length, ir.getInt32(1)), true);
++}
++
+ llvm::Expected<llvm::Value *>
+ Converter::EmitSample(const CallInst &Call, uint32_t OpId) {
+   auto TextureHandle = ResolveHandleOperand(Call.getArgOperand(1));
+@@ -1949,8 +2096,8 @@ Converter::EmitSample(const CallInst &Call, uint32_t OpId) {
+   Value *Coord = nullptr;
+   Value *Array = nullptr;
+ 
+-  auto ConvertArrayIndexFromFloat = [this](Value *Value) {
+-    return air.CreateConvertToSigned(air.CreateFPUnOp(AIRBuilder::rint, Value));
++  auto ConvertArrayIndexFromFloat = [&](Value *Value) {
++    return ClampArrayIndex(Value, TextureDescriptor->Metadata);
+   };
+ 
+   switch (TextureDescriptor->ResourceKindLogical) {
+@@ -1976,10 +2123,12 @@ Converter::EmitSample(const CallInst &Call, uint32_t OpId) {
+   case Texture::texturecube:
+   case Texture::depthcube:
+     Coord = MakeVec({*C0, *C1, *C2});
++    Sampler = SamplerDescriptor->CubeSamplerHandle;
+     break;
+   case Texture::texturecube_array:
+   case Texture::depthcube_array:
+     Coord = MakeVec({*C0, *C1, *C2});
++    Sampler = SamplerDescriptor->CubeSamplerHandle;
+     Array = ConvertArrayIndexFromFloat(*C3);
+     break;
+   default:
+@@ -1989,6 +2138,22 @@ Converter::EmitSample(const CallInst &Call, uint32_t OpId) {
+     );
+   }
+ 
++  // see also dxbc::Converter::LoadSampler
++  auto *SamplerBias = ir.CreateBitCast(ir.CreateTrunc(SamplerDescriptor->Metadata, ir.getInt32Ty()), ir.getFloatTy());
++  // the first mip level that is available: a limit of the view, and one of the shader
++  auto GetMinLODClamp = [&](unsigned ClampOperand) -> llvm::Expected<llvm::Value *> {
++    llvm::Value *MinLOD =
++        ir.CreateBitCast(ir.CreateTrunc(TextureDescriptor->Metadata, ir.getInt32Ty()), ir.getFloatTy());
++    if (ClampOperand < Call.arg_size()) {
++      auto ShaderClamp = Get(Call.getArgOperand(ClampOperand));
++      if (!ShaderClamp)
++        return ShaderClamp.takeError();
++      if (!isa<llvm::UndefValue>(*ShaderClamp))
++        MinLOD = air.CreateFPBinOp(AIRBuilder::fmax, MinLOD, *ShaderClamp);
++    }
++    return MinLOD;
++  };
++
+   llvm::Value *Value = nullptr, *Residency = nullptr;
+   if (OpId == kOpSampleLevel) {
+     auto Level = Get(Call.getArgOperand(10));
+@@ -2001,8 +2166,13 @@ Converter::EmitSample(const CallInst &Call, uint32_t OpId) {
+     auto Bias = Get(Call.getArgOperand(10));
+     if (!Bias)
+       return Bias.takeError();
+-    std::tie(Value, Residency) =
+-        air.CreateSample(Texture, TextureDescriptor->ResourceHandle, Sampler, Coord, Array, Offset, sample_bias{*Bias});
++    auto Clamp = GetMinLODClamp(11);
++    if (!Clamp)
++      return Clamp.takeError();
++    std::tie(Value, Residency) = air.CreateSample(
++        Texture, TextureDescriptor->ResourceHandle, Sampler, Coord, Array, Offset,
++        sample_bias{ir.CreateFAdd(SamplerBias, *Bias)}, sample_min_lod_clamp{*Clamp}
++    );
+   } else if (OpId == kOpSampleCmpLevelZero) {
+     auto Reference = Get(Call.getArgOperand(10));
+     if (!Reference)
+@@ -2015,12 +2185,12 @@ Converter::EmitSample(const CallInst &Call, uint32_t OpId) {
+     auto Reference = Get(Call.getArgOperand(10));
+     if (!Reference)
+       return Reference.takeError();
+-    auto Clamp = Get(Call.getArgOperand(11));
++    auto Clamp = GetMinLODClamp(11);
+     if (!Clamp)
+       return Clamp.takeError();
+     std::tie(Value, Residency) = air.CreateSampleCmp(
+         Texture, TextureDescriptor->ResourceHandle, Sampler, Coord, Array, *Reference, Offset,
+-        sample_bias{air.getFloat(0)}, sample_min_lod_clamp{*Clamp}
++        sample_bias{SamplerBias}, sample_min_lod_clamp{*Clamp}
+     );
+   } else if (OpId == kOpSampleGrad) {
+     auto DDX0 = Get(Call.getArgOperand(10));
+@@ -2041,12 +2211,15 @@ Converter::EmitSample(const CallInst &Call, uint32_t OpId) {
+     auto DDY2 = Get(Call.getArgOperand(15));
+     if (!DDY2)
+       return DDY2.takeError();
++    auto Clamp = GetMinLODClamp(16);
++    if (!Clamp)
++      return Clamp.takeError();
+     switch (TextureDescriptor->ResourceKindLogical) {
+     case Texture::texture1d:
+     case Texture::texture1d_array:
+       std::tie(Value, Residency) = air.CreateSampleGrad(
+           Texture, TextureDescriptor->ResourceHandle, Sampler, Coord, Array, MakeVec({*DDX0, *DDX0}),
+-          MakeVec({*DDY0, *DDY0}), Offset
++          MakeVec({*DDY0, *DDY0}), *Clamp, Offset
+       );
+       break;
+     case Texture::texture2d:
+@@ -2055,7 +2228,7 @@ Converter::EmitSample(const CallInst &Call, uint32_t OpId) {
+     case Texture::depth2d_array:
+       std::tie(Value, Residency) = air.CreateSampleGrad(
+           Texture, TextureDescriptor->ResourceHandle, Sampler, Coord, Array, MakeVec({*DDX0, *DDX1}),
+-          MakeVec({*DDY0, *DDY1}), Offset
++          MakeVec({*DDY0, *DDY1}), *Clamp, Offset
+       );
+       break;
+     case Texture::texture3d:
+@@ -2065,15 +2238,20 @@ Converter::EmitSample(const CallInst &Call, uint32_t OpId) {
+     case Texture::depthcube_array:
+       std::tie(Value, Residency) = air.CreateSampleGrad(
+           Texture, TextureDescriptor->ResourceHandle, Sampler, Coord, Array, MakeVec({*DDX0, *DDX1, *DDX2}),
+-          MakeVec({*DDY0, *DDY1, *DDY2}), Offset
++          MakeVec({*DDY0, *DDY1, *DDY2}), *Clamp, Offset
+       );
+       break;
+     default:
+       break;
+     }
+   } else {
+-    std::tie(Value, Residency) =
+-        air.CreateSample(Texture, TextureDescriptor->ResourceHandle, Sampler, Coord, Array, Offset);
++    auto Clamp = GetMinLODClamp(10);
++    if (!Clamp)
++      return Clamp.takeError();
++    std::tie(Value, Residency) = air.CreateSample(
++        Texture, TextureDescriptor->ResourceHandle, Sampler, Coord, Array, Offset, sample_bias{SamplerBias},
++        sample_min_lod_clamp{*Clamp}
++    );
+   }
+   if (!Value)
+     return unsupported("dxil: sampling operation failed");
+@@ -2118,6 +2296,11 @@ Converter::EmitGather(const CallInst &Call, uint32_t OpId) {
+   auto O1 = Get(Call.getArgOperand(8));
+   if (!O1)
+     return O1.takeError();
++  // undefined offsets mean no offset, an undef operand crashes Apple's shader compiler
++  if (isa<llvm::UndefValue>(*O0))
++    O0 = ir.getInt32(0);
++  if (isa<llvm::UndefValue>(*O1))
++    O1 = ir.getInt32(0);
+   auto Component = Get(Call.getArgOperand(9));
+   if (!Component)
+     return Component.takeError();
+@@ -2126,8 +2309,8 @@ Converter::EmitGather(const CallInst &Call, uint32_t OpId) {
+   Value *Coord = nullptr;
+   Value *Array = nullptr;
+ 
+-  auto ConvertArrayIndexFromFloat = [this](Value *Value) {
+-    return air.CreateConvertToSigned(air.CreateFPUnOp(AIRBuilder::rint, Value));
++  auto ConvertArrayIndexFromFloat = [&](Value *Value) {
++    return ClampArrayIndex(Value, TextureDescriptor->Metadata);
+   };
+ 
+   switch (TextureDescriptor->ResourceKindLogical) {
+@@ -2145,11 +2328,13 @@ Converter::EmitGather(const CallInst &Call, uint32_t OpId) {
+   case Texture::texturecube:
+   case Texture::depthcube:
+     Coord = MakeVec({*C0, *C1, *C2});
++    Sampler = SamplerDescriptor->CubeSamplerHandle;
+     Offset = air.getInt2(0, 0);
+     break;
+   case Texture::texturecube_array:
+   case Texture::depthcube_array:
+     Coord = MakeVec({*C0, *C1, *C2});
++    Sampler = SamplerDescriptor->CubeSamplerHandle;
+     Array = ConvertArrayIndexFromFloat(*C3);
+     Offset = air.getInt2(0, 0);
+     break;
+@@ -2213,7 +2398,7 @@ Converter::EmitUnary(const CallInst &Call, uint32_t OpId) {
+     FPUnOp = AIRBuilder::sin;
+     break;
+   case kOpTan:
+-    FPUnOp = AIRBuilder::sin;
++    FPUnOp = AIRBuilder::tan;
+     break;
+   case kOpAcos:
+     FPUnOp = AIRBuilder::acos;
+@@ -2573,8 +2758,6 @@ Converter::EmitDiscard(const CallInst &Call) {
+   auto Cond = Get(Call.getArgOperand(1));
+   if (!Cond)
+     return Cond.takeError();
+-  if (Call.getNextNonDebugInstruction() && !Call.getNextNonDebugInstruction()->isTerminator())
+-    return unsupported("dxil: discard is not the last instruction in a basic block");
+   auto *DiscardBB = llvm::BasicBlock::Create(air.getContext(), "discard", ctx.function);
+   auto *ContinueBB = llvm::BasicBlock::Create(air.getContext(), "continue", ctx.function);
+   ir.CreateCondBr(*Cond, DiscardBB, ContinueBB);
+@@ -2679,7 +2862,9 @@ Converter::EmitReadLaneAt(const CallInst &Call, bool Quad) {
+   if (!LaneId)
+     return LaneId.takeError();
+ 
+-  return air.CreateShuffle(*Value, ir.CreateTrunc(*LaneId, ir.getInt16Ty()), Quad);
++  return SplitWave64(*Value, [&](llvm::Value *Part) -> llvm::Value * {
++    return air.CreateShuffle(Part, ir.CreateTrunc(*LaneId, ir.getInt16Ty()), Quad);
++  });
+ }
+ 
+ llvm::Expected<llvm::Value *>
+@@ -3008,9 +3193,6 @@ Converter::EmitWaveActiveAllEqual(const CallInst &Call) {
+   if (!Operand)
+     return Operand.takeError();
+ 
+-  if (Operand.get()->getType()->getScalarType()->isIntOrIntVectorTy(64))
+-    return unsupported("dxil: 64-bit wave ops not supported");
+-
+   auto *Value = *Operand;
+ 
+   if (Value->getType()->isFPOrFPVectorTy()) {
+@@ -3031,7 +3213,9 @@ Converter::EmitWaveActiveAllEqual(const CallInst &Call) {
+     }
+   }
+ 
+-  llvm::Value *ValueFirst = air.CreateSIMDBroadcastFirst(Value);
++  llvm::Value *ValueFirst = SplitWave64(Value, [&](llvm::Value *Part) -> llvm::Value * {
++    return air.CreateSIMDBroadcastFirst(Part);
++  });
+ 
+   auto *Result = ir.CreateICmpEQ(Value, ValueFirst);
+   if (auto TyVec = dyn_cast<FixedVectorType>(Result->getType())) {
+diff --git a/src/airconv/nt/dxil_converter_base.hpp b/src/airconv/nt/dxil_converter_base.hpp
+index f1516a8..079f1c4 100644
+--- a/src/airconv/nt/dxil_converter_base.hpp
++++ b/src/airconv/nt/dxil_converter_base.hpp
+@@ -55,6 +55,10 @@ private:
+   llvm::Expected<llvm::Constant *> MapConstant(llvm::Constant *Constant);
+   llvm::Expected<llvm::GlobalVariable *> MapGlobal(llvm::GlobalVariable *Constant);
+   llvm::Expected<llvm::Value *> Get(llvm::Value *Value);
++  static bool IsMutableGlobalAddress(llvm::Constant *Constant);
++  llvm::Expected<llvm::Value *> GetMutableGlobal(llvm::Constant *Constant);
++  llvm::Value *ClampArrayIndex(llvm::Value *ShaderValue, llvm::Value *Metadata);
++  llvm::Value *SplitWave64(llvm::Value *Value, llvm::function_ref<llvm::Value *(llvm::Value *)> Op);
+   llvm::Expected<HandleInfo> ResolveHandleOperand(llvm::Value *Operand);
+   llvm::Optional<dxmt::dxbc::TextureDescirptor> GetTextureDescriptor(const HandleInfo &Handle);
+   llvm::Optional<dxmt::dxbc::BufferDescriptor> GetBufferDescriptor(const HandleInfo &Handle);
+diff --git a/src/d3d11/d3d11_buffer.cpp b/src/d3d11/d3d11_buffer.cpp
+index c354db3..b9f7644 100644
+--- a/src/d3d11/d3d11_buffer.cpp
++++ b/src/d3d11/d3d11_buffer.cpp
+@@ -149,7 +149,7 @@ public:
+   HRESULT
+   STDMETHODCALLTYPE
+   CreateShaderResourceView(const D3D11_SHADER_RESOURCE_VIEW_DESC1 *pDesc, ID3D11ShaderResourceView1 **ppView) override {
+-    D3D11_SHADER_RESOURCE_VIEW_DESC1 finalDesc;
++    D3D11_SHADER_RESOURCE_VIEW_DESC1 finalDesc = {};
+     if (FAILED(ExtractEntireResourceViewDescription(&this->desc, pDesc, &finalDesc))) {
+       return E_INVALIDARG;
+     }
+@@ -223,7 +223,7 @@ public:
+   STDMETHODCALLTYPE
+   CreateUnorderedAccessView(const D3D11_UNORDERED_ACCESS_VIEW_DESC1 *pDesc, ID3D11UnorderedAccessView1 **ppView)
+       override {
+-    D3D11_UNORDERED_ACCESS_VIEW_DESC1 finalDesc;
++    D3D11_UNORDERED_ACCESS_VIEW_DESC1 finalDesc = {};
+     if (FAILED(ExtractEntireResourceViewDescription(&this->desc, pDesc, &finalDesc))) {
+       return E_INVALIDARG;
+     }
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index e374684..ab39378 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -1,3 +1,4 @@
++#include "config/config.hpp"
+ /*
+  * This file is included by d3d11_context_{imm|def}.cpp
+  * and should be not used as a compilation unit
+@@ -623,6 +624,52 @@ class MTLD3D11ContextExt;
+ 
+ enum class DrawCallStatus { Invalid, Ordinary, Tessellation, Geometry };
+ 
++/* d3d11.asyncPipelines: leave an ordinary draw out while its pipeline is still compiling instead of stopping the
++ * frame until it is ready. The object appears a few frames later the first time it is ever seen.
++ *   not set  only in views the game redraws every frame. A picture that is drawn once and kept (an icon, a portrait,
++ *            a baked reflection) would keep the hole, so it waits.
++ *   True     in every view
++ *   False    never */
++enum class AsyncPipelineMode { Never, LiveViews, Always };
++
++inline AsyncPipelineMode AsyncPipelines() {
++  static const AsyncPipelineMode mode = [] {
++    switch (Config::getInstance().getOption<Tristate>("d3d11.asyncPipelines", Tristate::Auto)) {
++    case Tristate::True:
++      return AsyncPipelineMode::Always;
++    case Tristate::False:
++      return AsyncPipelineMode::Never;
++    default:
++      return AsyncPipelineMode::LiveViews;
++    }
++  }();
++  return mode;
++}
++
++inline void SetGraphicsPipeline(ArgumentEncodingContext &enc, MTLCompiledGraphicsPipeline *pso) {
++  auto encoder = enc.currentRenderEncoder();
++  encoder->pending_pso = nullptr;
++  MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
++  pso->GetPipeline(&GraphicsPipeline); // may block
++  if (!GraphicsPipeline.PipelineState)
++    return;
++  auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
++  cmd.type = WMTRenderCommandSetPSO;
++  cmd.pso = GraphicsPipeline.PipelineState;
++  encoder->last_pso = GraphicsPipeline.PipelineState;
++}
++
++/* False if the draw has to be left out. An occlusion query counts pixels, so inside one the draw waits. */
++inline bool PipelineReadyForDraw(ArgumentEncodingContext &enc) {
++  auto pso = static_cast<MTLCompiledGraphicsPipeline *>(enc.currentRenderEncoder()->pending_pso);
++  if (likely(!pso))
++    return true;
++  if (!pso->GetIsDone() && !enc.hasActiveVisibilityQuery())
++    return false;
++  SetGraphicsPipeline(enc, pso);
++  return true;
++}
++
+ template <typename ContextInternalState> class MTLD3D11DeviceContextImplBase : public MTLD3D11DeviceContextBase {
+   template<typename ContextInternalState_>
+   friend class MTLD3D11ContextExt;
+@@ -1311,6 +1358,8 @@ public:
+       return TessellationDraw(ControlPointCount, VertexCount, 1, StartVertexLocation, 0);
+     }
+     EmitOP([Primitive, StartVertexLocation, VertexCount](ArgumentEncodingContext& enc) {
++      if (!PipelineReadyForDraw(enc))
++        return;
+       enc.bumpVisibilityResultOffset();
+       enc.resolveRenderPassBarrier();
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_draw>();
+@@ -1349,6 +1398,8 @@ public:
+         state_.InputAssembler.IndexBufferOffset +
+         StartIndexLocation * (state_.InputAssembler.IndexBufferFormat == DXGI_FORMAT_R32_UINT ? 4 : 2);
+     EmitOP([IndexType, IndexBufferOffset, Primitive, IndexCount, BaseVertexLocation](ArgumentEncodingContext &enc) {
++      if (!PipelineReadyForDraw(enc))
++        return;
+       enc.bumpVisibilityResultOffset();
+       auto [index_buffer, index_sub_offset] = enc.currentIndexBuffer();
+       enc.resolveRenderPassBarrier();
+@@ -1390,6 +1441,8 @@ public:
+     }
+     EmitOP([Primitive, StartVertexLocation, VertexCountPerInstance, InstanceCount,
+           StartInstanceLocation](ArgumentEncodingContext &enc) {
++      if (!PipelineReadyForDraw(enc))
++        return;
+       enc.bumpVisibilityResultOffset();
+       enc.resolveRenderPassBarrier();
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_draw>();
+@@ -1437,6 +1490,8 @@ public:
+         StartIndexLocation * (state_.InputAssembler.IndexBufferFormat == DXGI_FORMAT_R32_UINT ? 4 : 2);
+     EmitOP([IndexType, IndexBufferOffset, Primitive, InstanceCount, BaseVertexLocation, StartInstanceLocation,
+           IndexCountPerInstance](ArgumentEncodingContext &enc) {
++      if (!PipelineReadyForDraw(enc))
++        return;
+       enc.bumpVisibilityResultOffset();
+       auto [index_buffer, index_sub_offset] = enc.currentIndexBuffer();
+       enc.resolveRenderPassBarrier();
+@@ -1634,6 +1689,8 @@ public:
+         auto [buffer, buffer_offset] = enc.access<PipelineStage::Vertex>(
+             ArgBuffer, AlignedByteOffsetForArgs, sizeof(DXMT_DRAW_INDEXED_ARGUMENTS), ResourceAccess::Read
+         );
++        if (!PipelineReadyForDraw(enc))
++          return;
+         enc.bumpVisibilityResultOffset();
+         auto [index_buffer, index_sub_offset] = enc.currentIndexBuffer();
+         enc.resolveRenderPassBarrier();
+@@ -1672,6 +1729,8 @@ public:
+         auto [buffer, buffer_offset] = enc.access<PipelineStage::Vertex>(
+             ArgBuffer, AlignedByteOffsetForArgs, sizeof(DXMT_DRAW_ARGUMENTS), ResourceAccess::Read
+         );
++        if (!PipelineReadyForDraw(enc))
++          return;
+         enc.bumpVisibilityResultOffset();
+         enc.resolveRenderPassBarrier();
+         auto &cmd = enc.encodeRenderCommand<wmtcmd_render_draw_indirect>();
+@@ -4496,7 +4555,7 @@ public:
+         dsv_info.PixelFormat = state_.OutputMerger.DSV->pixelFormat();
+         dsv_info.ReadOnlyFlags =  state_.OutputMerger.DSV->readonlyFlags();
+       } else if (effective_render_target == 0) {
+-        if (!state_.OutputMerger.UAVs.any_bound()) {
++        if (state_.OutputMerger.MinUAVBinding >= D3D11_1_UAV_SLOT_COUNT) {
+           DEBUG("No rendering attachment or uav is bounded");
+           return false;
+         }
+@@ -4524,10 +4583,12 @@ public:
+         uint32_t dsv_planar_flags = DepthStencilPlanarFlags(dsv.PixelFormat);
+         auto& info = *ctx.startRenderPass(dsv_planar_flags, dsv.ReadOnlyFlags, rtvs.size(), *encoder_argbuf_size.get());
+ 
++        bool live = effective_render_target != 0;
+         for (auto &rtv : rtvs.span()) {
+           if (rtv.PixelFormat == WMTPixelFormatInvalid) {
+             continue;
+           }
++          live &= rtv.Texture->markRenderedInFrame(ctx.currentFrameId());
+           auto &color = info.colors[rtv.RenderTargetIndex];
+           color.attachment = ctx.access<PipelineStage::Pixel>(rtv.Texture, rtv.viewId, ResourceAccess::ReadWrite);
+           color.depth_plane = rtv.DepthPlane;
+@@ -4537,6 +4598,7 @@ public:
+         };
+ 
+         if (dsv.Texture.ptr()) {
++          live &= dsv.Texture->markRenderedInFrame(ctx.currentFrameId());
+           auto access_flag = ResourceAccess::Read;
+           // TODO: ...should know more about store behavior (e.g. DiscardView)
+           if (dsv_planar_flags & 1) {
+@@ -4559,6 +4621,7 @@ public:
+           }
+         }
+ 
++        info.is_live_view = live;
+         info.render_target_height = render_target_height;
+         info.render_target_width = render_target_width;
+         info.render_target_array_length = render_target_array;
+@@ -4838,15 +4901,21 @@ public:
+     InitializeGraphicsPipelineDesc<IndexedDraw>(pipelineDesc);
+ 
+     device->CreateGraphicsPipeline(&pipelineDesc, &pipeline);
+-    EmitST([pso = std::move(pipeline)](ArgumentEncodingContext& enc) {
+-      MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
+-      pso->GetPipeline(&GraphicsPipeline); // may block
+-      if (!GraphicsPipeline.PipelineState)
++    /* Only draws whose absence for a few frames is harmless: they shade a colour target with depth testing and write
++     * nowhere else. Depth-only passes wait, since games keep shadow maps and would keep the hole too. */
++    bool has_color = false;
++    for (unsigned i = 0; i < pipelineDesc.NumColorAttachments; i++)
++      has_color |= pipelineDesc.ColorAttachmentFormats[i] != WMTPixelFormatInvalid;
++    bool may_skip = AsyncPipelines() != AsyncPipelineMode::Never && has_color && pipelineDesc.PixelShader && !pipelineDesc.SOLayout &&
++                    pipelineDesc.DepthStencilFormat != WMTPixelFormatInvalid &&
++                    state_.OutputMerger.MinUAVBinding >= D3D11_1_UAV_SLOT_COUNT;
++    EmitST([pso = std::move(pipeline), may_skip](ArgumentEncodingContext& enc) {
++      if (may_skip && (enc.currentRenderEncoder()->is_live_view || AsyncPipelines() == AsyncPipelineMode::Always) &&
++          !pso->GetIsDone()) {
++        enc.currentRenderEncoder()->pending_pso = pso;
+         return;
+-      auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+-      cmd.type = WMTRenderCommandSetPSO;
+-      cmd.pso = GraphicsPipeline.PipelineState;
+-      enc.currentRenderEncoder()->last_pso = GraphicsPipeline.PipelineState;
++      }
++      SetGraphicsPipeline(enc, pso);
+     });
+ 
+     cmdbuf_state = CommandBufferState::RenderPipelineReady;
+diff --git a/src/d3d11/d3d11_inspection.cpp b/src/d3d11/d3d11_inspection.cpp
+index e7d8dd1..c64077b 100644
+--- a/src/d3d11/d3d11_inspection.cpp
++++ b/src/d3d11/d3d11_inspection.cpp
+@@ -80,10 +80,10 @@ MTLD3D11Inspection::MTLD3D11Inspection(WMT::Device pDevice)
+ 
+   m_d3d11Options1.ClearViewAlsoSupportsDepthOnlyFormats = TRUE;
+   m_d3d11Options1.MapOnDefaultBuffers = TRUE;
+-  /**
+-  TODO: supported by Apple10 family
+-  */
+-  m_d3d11Options1.MinMaxFiltering = FALSE;
++  // MTLSamplerDescriptor.reductionMode
++  uint64_t macos_major_version = 0;
++  WMTGetOSVersion(&macos_major_version, nullptr, nullptr);
++  m_d3d11Options1.MinMaxFiltering = macos_major_version >= 26;
+   m_d3d11Options1.TiledResourcesTier = D3D11_TILED_RESOURCES_NOT_SUPPORTED;
+ 
+   m_d3d11Options2.TiledResourcesTier = D3D11_TILED_RESOURCES_NOT_SUPPORTED;
+diff --git a/src/d3d11/d3d11_resource_helper.cpp b/src/d3d11/d3d11_resource_helper.cpp
+index 6624ed6..334bcc4 100644
+--- a/src/d3d11/d3d11_resource_helper.cpp
++++ b/src/d3d11/d3d11_resource_helper.cpp
+@@ -105,6 +105,7 @@ HRESULT ExtractEntireResourceViewDescription<D3D11_TEXTURE1D_DESC,
+                                              D3D11_DEPTH_STENCIL_VIEW_DESC>(
+     const D3D11_TEXTURE1D_DESC *pResourceDesc,
+     D3D11_DEPTH_STENCIL_VIEW_DESC *pViewDescOut) {
++  pViewDescOut->Flags = 0;
+   pViewDescOut->Format = pResourceDesc->Format;
+ 
+   if (pResourceDesc->ArraySize == 1) {
+@@ -196,6 +197,7 @@ HRESULT ExtractEntireResourceViewDescription<D3D11_TEXTURE2D_DESC1,
+                                              D3D11_DEPTH_STENCIL_VIEW_DESC>(
+     const D3D11_TEXTURE2D_DESC1 *pResourceDesc,
+     D3D11_DEPTH_STENCIL_VIEW_DESC *pViewDescOut) {
++  pViewDescOut->Flags = 0;
+   pViewDescOut->Format = pResourceDesc->Format;
+   if (pResourceDesc->SampleDesc.Count == 1) {
+     if (pResourceDesc->ArraySize == 1) {
+diff --git a/src/d3d11/d3d11_state_object.cpp b/src/d3d11/d3d11_state_object.cpp
+index f0a61f7..ecf4de5 100644
+--- a/src/d3d11/d3d11_state_object.cpp
++++ b/src/d3d11/d3d11_state_object.cpp
+@@ -704,6 +704,17 @@ StateObjectCache<D3D11_SAMPLER_DESC, D3D11SamplerState>::CreateStateObject(
+   WMTSamplerInfo info;
+ 
+   info.lod_average = false;
++  switch (D3D11_DECODE_FILTER_REDUCTION(desc.Filter)) {
++  case D3D11_FILTER_REDUCTION_TYPE_MINIMUM:
++    info.reduction_mode = WMTSamplerReductionModeMinimum;
++    break;
++  case D3D11_FILTER_REDUCTION_TYPE_MAXIMUM:
++    info.reduction_mode = WMTSamplerReductionModeMaximum;
++    break;
++  default:
++    info.reduction_mode = WMTSamplerReductionModeWeightedAverage;
++    break;
++  }
+   info.mip_filter = WMTSamplerMipFilterNotMipmapped;
+   // filter
+   if (D3D11_DECODE_MIN_FILTER(desc.Filter)) { // LINEAR = 1
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index e32145f..568db9f 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -1113,12 +1113,12 @@ CreateSwapChain(
+     return DXGI_ERROR_INVALID_CALL;
+   InitReturnPtr(ppSwapChain);
+ 
+-  DWORD window_process_id;
++  // Browsers (Chromium, Electron, WebView2) draw into the window of another
++  // process. Wine shows such a layer through a remote CAContext. Their content is
++  // already at the size of the window, so it is not upscaled.
++  DWORD window_process_id = 0;
+   GetWindowThreadProcessId(hWnd, &window_process_id);
+-  if (GetProcessId(GetCurrentProcess()) != window_process_id) {
+-    ERR("CreateSwapChain: cross-process swapchain not supported yet");
+-    return E_FAIL;
+-  }
++  bool cross_process = GetCurrentProcessId() != window_process_id;
+ 
+   Com<IMTLDXGIDevice> layer_factory;
+   if (FAILED(pDevice->QueryInterface(IID_PPV_ARGS(&layer_factory)))) {
+@@ -1133,7 +1133,7 @@ CreateSwapChain(
+   if (ConvertSwapChainFormat(pDesc->Format) == WMTPixelFormatInvalid) {
+     return E_INVALIDARG;
+   }
+-  if (env::getEnvVar("DXMT_METALFX_SPATIAL_SWAPCHAIN") == "1") {
++  if (!cross_process && env::getEnvVar("DXMT_METALFX_SPATIAL_SWAPCHAIN") == "1") {
+     if (pDevice->GetMTLDevice().supportsFXSpatialScaler()) {
+       *ppSwapChain = new MTLD3D11SwapChain<true>(
+           pFactory, pDevice, layer_factory.ptr(), hWnd, pDesc, pFullscreenDesc
+diff --git a/src/d3d11/d3d11_texture_device.cpp b/src/d3d11/d3d11_texture_device.cpp
+index 6d57215..3942dae 100644
+--- a/src/d3d11/d3d11_texture_device.cpp
++++ b/src/d3d11/d3d11_texture_device.cpp
+@@ -173,7 +173,7 @@ public:
+ 
+   HRESULT STDMETHODCALLTYPE CreateRenderTargetView(const D3D11_RENDER_TARGET_VIEW_DESC1 *pDesc,
+                                  ID3D11RenderTargetView1 **ppView) override {
+-    D3D11_RENDER_TARGET_VIEW_DESC1 finalDesc;
++    D3D11_RENDER_TARGET_VIEW_DESC1 finalDesc = {};
+     if (FAILED(ExtractEntireResourceViewDescription(&this->desc, pDesc,
+                                                     &finalDesc))) {
+       return E_INVALIDARG;
+@@ -201,7 +201,7 @@ public:
+ 
+   HRESULT STDMETHODCALLTYPE CreateDepthStencilView(const D3D11_DEPTH_STENCIL_VIEW_DESC *pDesc,
+                                  ID3D11DepthStencilView **ppView) override {
+-    D3D11_DEPTH_STENCIL_VIEW_DESC finalDesc;
++    D3D11_DEPTH_STENCIL_VIEW_DESC finalDesc = {};
+     if (FAILED(ExtractEntireResourceViewDescription(&this->desc, pDesc,
+                                                     &finalDesc))) {
+       return E_INVALIDARG;
+@@ -231,7 +231,7 @@ public:
+   STDMETHODCALLTYPE
+   CreateShaderResourceView(const D3D11_SHADER_RESOURCE_VIEW_DESC1 *pDesc,
+                            ID3D11ShaderResourceView1 **ppView) override {
+-    D3D11_SHADER_RESOURCE_VIEW_DESC1 finalDesc;
++    D3D11_SHADER_RESOURCE_VIEW_DESC1 finalDesc = {};
+     if (FAILED(ExtractEntireResourceViewDescription(&this->desc, pDesc,
+                                                     &finalDesc))) {
+       ERR("DeviceTexture: Failed to create SRV descriptor");
+@@ -261,7 +261,7 @@ public:
+   STDMETHODCALLTYPE
+   CreateUnorderedAccessView(const D3D11_UNORDERED_ACCESS_VIEW_DESC1 *pDesc,
+                             ID3D11UnorderedAccessView1 **ppView) override {
+-    D3D11_UNORDERED_ACCESS_VIEW_DESC1 finalDesc;
++    D3D11_UNORDERED_ACCESS_VIEW_DESC1 finalDesc = {};
+     if (FAILED(ExtractEntireResourceViewDescription(&this->desc, pDesc,
+                                                     &finalDesc))) {
+       return E_INVALIDARG;
+diff --git a/src/d3d11/d3d11_texture_dynamic.cpp b/src/d3d11/d3d11_texture_dynamic.cpp
+index 12479e8..5e10aee 100644
+--- a/src/d3d11/d3d11_texture_dynamic.cpp
++++ b/src/d3d11/d3d11_texture_dynamic.cpp
+@@ -68,7 +68,7 @@ public:
+   STDMETHODCALLTYPE
+   CreateShaderResourceView(const D3D11_SHADER_RESOURCE_VIEW_DESC1 *pDesc,
+                            ID3D11ShaderResourceView1 **ppView) override {
+-    D3D11_SHADER_RESOURCE_VIEW_DESC1 finalDesc;
++    D3D11_SHADER_RESOURCE_VIEW_DESC1 finalDesc = {};
+     if (FAILED(ExtractEntireResourceViewDescription(&this->desc, pDesc,
+                                                     &finalDesc))) {
+       ERR("DynamicTexture: Failed to create SRV descriptor");
+diff --git a/src/d3d11/d3d11_texture_linear.cpp b/src/d3d11/d3d11_texture_linear.cpp
+index 15c6d15..918275b 100644
+--- a/src/d3d11/d3d11_texture_linear.cpp
++++ b/src/d3d11/d3d11_texture_linear.cpp
+@@ -97,7 +97,7 @@ TDynamicLinearTexture(
+ 
+ template<>
+ HRESULT STDMETHODCALLTYPE TDynamicLinearTexture<tag_texture_2d>::CreateShaderResourceView(const D3D11_SHADER_RESOURCE_VIEW_DESC1 *pDesc, ID3D11ShaderResourceView1 **ppView){
+-  D3D11_SHADER_RESOURCE_VIEW_DESC1 finalDesc;
++  D3D11_SHADER_RESOURCE_VIEW_DESC1 finalDesc = {};
+   if (FAILED(ExtractEntireResourceViewDescription(&this->desc, pDesc, &finalDesc))) {
+     return E_INVALIDARG;
+   }
+@@ -135,7 +135,7 @@ HRESULT STDMETHODCALLTYPE TDynamicLinearTexture<tag_texture_2d>::CreateShaderRes
+ 
+ template<>
+ HRESULT STDMETHODCALLTYPE TDynamicLinearTexture<tag_texture_1d>::CreateShaderResourceView(const D3D11_SHADER_RESOURCE_VIEW_DESC1 *pDesc, ID3D11ShaderResourceView1 **ppView){
+-  D3D11_SHADER_RESOURCE_VIEW_DESC1 finalDesc;
++  D3D11_SHADER_RESOURCE_VIEW_DESC1 finalDesc = {};
+   if (FAILED(ExtractEntireResourceViewDescription(&this->desc, pDesc, &finalDesc))) {
+     return E_INVALIDARG;
+   }
+diff --git a/src/d3d12/d3d12.cpp b/src/d3d12/d3d12.cpp
+index 7b78683..e3518d8 100644
+--- a/src/d3d12/d3d12.cpp
++++ b/src/d3d12/d3d12.cpp
+@@ -60,6 +60,11 @@ D3D12CreateDevice(IUnknown *pAdapter, D3D_FEATURE_LEVEL MinimumFeatureLevel, REF
+     return hr;
+   }
+ 
++  if (MinimumFeatureLevel > D3D_FEATURE_LEVEL_12_0) {
++    WARN("D3D12CreateDevice: feature level ", MinimumFeatureLevel, " is not supported");
++    return DXGI_ERROR_UNSUPPORTED;
++  }
++
+   if (!ppDevice)
+     return S_FALSE;
+ 
+diff --git a/src/d3d12/d3d12_buffer.cpp b/src/d3d12/d3d12_buffer.cpp
+index 388392e..81984ef 100644
+--- a/src/d3d12/d3d12_buffer.cpp
++++ b/src/d3d12/d3d12_buffer.cpp
+@@ -27,6 +27,7 @@ class MTLD3D12Buffer : public MTLD3D12Pageable<MTLD3D12Resource> {
+   D3D12_RESOURCE_DESC desc_;
+   D3D12_HEAP_PROPERTIES heap_props_;
+   D3D12_HEAP_FLAGS heap_flags_;
++  Com<MTLD3D12Heap, false> heap_; // a placed resource keeps its heap resident after the app releases the heap
+ 
+ public:
+   MTLD3D12Buffer(MTLD3D12Device *pDevice) : MTLD3D12Pageable<MTLD3D12Resource>(pDevice) {}
+@@ -64,7 +65,10 @@ public:
+ 
+     Flags<BufferAllocationFlag> flags;
+     if (pHeap)
++    {
+       buffer->rename(buffer->allocate(flags, pHeap->heap, Offset));
++      heap_ = pHeap;
++    }
+     else
+       buffer->rename(buffer->allocate(flags));
+     device_->RegisterResidencyAndVA(buffer->current());
+@@ -86,7 +90,8 @@ public:
+     *ppvObject = nullptr;
+ 
+     if (riid == __uuidof(IUnknown) || riid == __uuidof(ID3D12Object) || riid == __uuidof(ID3D12DeviceChild) ||
+-        riid == __uuidof(ID3D12Pageable) || riid == __uuidof(ID3D12Resource)) {
++        riid == __uuidof(ID3D12Pageable) || riid == __uuidof(ID3D12Resource) ||
++        riid == __uuidof(ID3D12Resource1) || riid == __uuidof(ID3D12Resource2)) {
+       *ppvObject = ref(this);
+       return S_OK;
+     }
+@@ -241,8 +246,7 @@ public:
+ 
+   virtual HRESULT STDMETHODCALLTYPE
+   CreateRenderTargetView(const D3D12_RENDER_TARGET_VIEW_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor) {
+-    IMPLEMENT_ME
+-    return S_OK;
++    return E_INVALIDARG;
+   };
+ 
+   virtual HRESULT STDMETHODCALLTYPE
+@@ -254,7 +258,10 @@ public:
+       UINT *TotalTileCount, D3D12_PACKED_MIP_INFO *PackedMipInfo, D3D12_TILE_SHAPE *StandardTitleShape,
+       UINT *SubresourceTilingCount, UINT FirstSubresourceTiling, D3D12_SUBRESOURCE_TILING *SubresourceTilings
+   ) {
+-    IMPLEMENT_ME
++    if (TotalTileCount)
++      *TotalTileCount = 0;
++    if (SubresourceTilingCount)
++      *SubresourceTilingCount = 0;
+   };
+ };
+ 
+diff --git a/src/d3d12/d3d12_bundle.hpp b/src/d3d12/d3d12_bundle.hpp
+new file mode 100644
+index 0000000..32868f2
+--- /dev/null
++++ b/src/d3d12/d3d12_bundle.hpp
+@@ -0,0 +1,286 @@
++/*
++ * WinRunner addition to DXMT, same licence as the rest of this directory
++ * (GNU Lesser General Public License 2.1 or later).
++ *
++ * A bundle stores the calls made on it and plays them back into the direct
++ * command list that executes it.
++ */
++#pragma once
++
++#include "d3d12_device.hpp"
++#include "d3d12_device_child.hpp"
++#include "com/com_pointer.hpp"
++#include <cstring>
++#include <functional>
++#include <vector>
++
++namespace dxmt {
++
++class MTLD3D12BundleImpl : public MTLD3D12DeviceChild<ID3D12GraphicsCommandList2> {
++  using List = ID3D12GraphicsCommandList2;
++  std::vector<std::function<void(List *)>> calls_;
++  bool recording_ = true;
++
++  template <typename F>
++  void
++  Record(F &&f) {
++    if (recording_)
++      calls_.emplace_back(std::forward<F>(f));
++  }
++
++  void
++  Unsupported(const char *name) {
++    WARN("D3D12Bundle: ", name, " is not allowed in a bundle");
++  }
++
++  void
++  Begin(ID3D12PipelineState *pso) {
++    calls_.clear();
++    recording_ = true;
++    if (pso)
++      Record([pso](List *l) { l->SetPipelineState(pso); });
++  }
++
++public:
++  MTLD3D12BundleImpl(MTLD3D12Device *pDevice, ID3D12PipelineState *pso) :
++      MTLD3D12DeviceChild<ID3D12GraphicsCommandList2>(pDevice) {
++    Begin(pso);
++  }
++
++  void
++  Replay(List *list) const {
++    for (auto &call : calls_)
++      call(list);
++  }
++
++  HRESULT STDMETHODCALLTYPE
++  QueryInterface(REFIID riid, void **ppvObject) override {
++    if (ppvObject == nullptr)
++      return E_POINTER;
++    *ppvObject = nullptr;
++    if (riid == __uuidof(IUnknown) || riid == __uuidof(ID3D12Object) || riid == __uuidof(ID3D12DeviceChild) ||
++        riid == __uuidof(ID3D12CommandList) || riid == __uuidof(ID3D12GraphicsCommandList) ||
++        riid == __uuidof(ID3D12GraphicsCommandList1) || riid == __uuidof(ID3D12GraphicsCommandList2)) {
++      *ppvObject = ref(this);
++      return S_OK;
++    }
++    return E_NOINTERFACE;
++  }
++
++  D3D12_COMMAND_LIST_TYPE STDMETHODCALLTYPE GetType() override { return D3D12_COMMAND_LIST_TYPE_BUNDLE; }
++
++  HRESULT STDMETHODCALLTYPE
++  Close() override {
++    if (!recording_)
++      return E_FAIL;
++    recording_ = false;
++    return S_OK;
++  }
++
++  HRESULT STDMETHODCALLTYPE
++  Reset(ID3D12CommandAllocator *allocator, ID3D12PipelineState *pso) override {
++    if (recording_)
++      return E_FAIL;
++    if (!allocator)
++      return E_INVALIDARG;
++    Begin(pso);
++    return S_OK;
++  }
++
++  void STDMETHODCALLTYPE ClearState(ID3D12PipelineState *) override { Unsupported("ClearState"); }
++
++  void STDMETHODCALLTYPE DrawInstanced(UINT a, UINT b, UINT c, UINT d) override {
++    Record([=](List *l) { l->DrawInstanced(a, b, c, d); });
++  }
++  void STDMETHODCALLTYPE DrawIndexedInstanced(UINT a, UINT b, UINT c, INT d, UINT e) override {
++    Record([=](List *l) { l->DrawIndexedInstanced(a, b, c, d, e); });
++  }
++  void STDMETHODCALLTYPE Dispatch(UINT x, UINT y, UINT z) override {
++    Record([=](List *l) { l->Dispatch(x, y, z); });
++  }
++  void STDMETHODCALLTYPE CopyBufferRegion(ID3D12Resource *, UINT64, ID3D12Resource *, UINT64, UINT64) override {
++    Unsupported("CopyBufferRegion");
++  }
++  void STDMETHODCALLTYPE CopyTextureRegion(
++      const D3D12_TEXTURE_COPY_LOCATION *, UINT, UINT, UINT, const D3D12_TEXTURE_COPY_LOCATION *, const D3D12_BOX *
++  ) override {
++    Unsupported("CopyTextureRegion");
++  }
++  void STDMETHODCALLTYPE CopyResource(ID3D12Resource *, ID3D12Resource *) override { Unsupported("CopyResource"); }
++  void STDMETHODCALLTYPE CopyTiles(
++      ID3D12Resource *, const D3D12_TILED_RESOURCE_COORDINATE *, const D3D12_TILE_REGION_SIZE *, ID3D12Resource *,
++      UINT64, D3D12_TILE_COPY_FLAGS
++  ) override {
++    Unsupported("CopyTiles");
++  }
++  void STDMETHODCALLTYPE ResolveSubresource(ID3D12Resource *, UINT, ID3D12Resource *, UINT, DXGI_FORMAT) override {
++    Unsupported("ResolveSubresource");
++  }
++  void STDMETHODCALLTYPE IASetPrimitiveTopology(D3D12_PRIMITIVE_TOPOLOGY t) override {
++    Record([=](List *l) { l->IASetPrimitiveTopology(t); });
++  }
++  void STDMETHODCALLTYPE RSSetViewports(UINT, const D3D12_VIEWPORT *) override { Unsupported("RSSetViewports"); }
++  void STDMETHODCALLTYPE RSSetScissorRects(UINT, const D3D12_RECT *) override { Unsupported("RSSetScissorRects"); }
++  void STDMETHODCALLTYPE OMSetBlendFactor(const FLOAT f[4]) override {
++    std::array<FLOAT, 4> v{1.0f, 1.0f, 1.0f, 1.0f};
++    if (f)
++      memcpy(v.data(), f, sizeof(v));
++    Record([=](List *l) { l->OMSetBlendFactor(v.data()); });
++  }
++  void STDMETHODCALLTYPE OMSetStencilRef(UINT ref) override {
++    Record([=](List *l) { l->OMSetStencilRef(ref); });
++  }
++  void STDMETHODCALLTYPE SetPipelineState(ID3D12PipelineState *pso) override {
++    Record([=](List *l) { l->SetPipelineState(pso); });
++  }
++  void STDMETHODCALLTYPE ResourceBarrier(UINT, const D3D12_RESOURCE_BARRIER *) override {
++    Unsupported("ResourceBarrier");
++  }
++  void STDMETHODCALLTYPE ExecuteBundle(ID3D12GraphicsCommandList *) override { Unsupported("ExecuteBundle"); }
++  void STDMETHODCALLTYPE SetDescriptorHeaps(UINT n, ID3D12DescriptorHeap *const *heaps) override {
++    std::vector<ID3D12DescriptorHeap *> v(heaps, heaps + n);
++    Record([v = std::move(v)](List *l) { l->SetDescriptorHeaps(v.size(), v.data()); });
++  }
++  void STDMETHODCALLTYPE SetComputeRootSignature(ID3D12RootSignature *s) override {
++    Record([=](List *l) { l->SetComputeRootSignature(s); });
++  }
++  void STDMETHODCALLTYPE SetGraphicsRootSignature(ID3D12RootSignature *s) override {
++    Record([=](List *l) { l->SetGraphicsRootSignature(s); });
++  }
++  void STDMETHODCALLTYPE SetComputeRootDescriptorTable(UINT i, D3D12_GPU_DESCRIPTOR_HANDLE h) override {
++    Record([=](List *l) { l->SetComputeRootDescriptorTable(i, h); });
++  }
++  void STDMETHODCALLTYPE SetGraphicsRootDescriptorTable(UINT i, D3D12_GPU_DESCRIPTOR_HANDLE h) override {
++    Record([=](List *l) { l->SetGraphicsRootDescriptorTable(i, h); });
++  }
++  void STDMETHODCALLTYPE SetComputeRoot32BitConstant(UINT i, UINT d, UINT o) override {
++    Record([=](List *l) { l->SetComputeRoot32BitConstant(i, d, o); });
++  }
++  void STDMETHODCALLTYPE SetGraphicsRoot32BitConstant(UINT i, UINT d, UINT o) override {
++    Record([=](List *l) { l->SetGraphicsRoot32BitConstant(i, d, o); });
++  }
++  void STDMETHODCALLTYPE SetComputeRoot32BitConstants(UINT i, UINT n, const void *d, UINT o) override {
++    std::vector<UINT> v((const UINT *)d, (const UINT *)d + n);
++    Record([=, v = std::move(v)](List *l) { l->SetComputeRoot32BitConstants(i, v.size(), v.data(), o); });
++  }
++  void STDMETHODCALLTYPE SetGraphicsRoot32BitConstants(UINT i, UINT n, const void *d, UINT o) override {
++    std::vector<UINT> v((const UINT *)d, (const UINT *)d + n);
++    Record([=, v = std::move(v)](List *l) { l->SetGraphicsRoot32BitConstants(i, v.size(), v.data(), o); });
++  }
++#define BUNDLE_ROOT_VIEW(name)                                                                                         \
++  void STDMETHODCALLTYPE name(UINT i, D3D12_GPU_VIRTUAL_ADDRESS va) override {                                         \
++    Record([=](List *l) { l->name(i, va); });                                                                          \
++  }
++  BUNDLE_ROOT_VIEW(SetComputeRootConstantBufferView)
++  BUNDLE_ROOT_VIEW(SetGraphicsRootConstantBufferView)
++  BUNDLE_ROOT_VIEW(SetComputeRootShaderResourceView)
++  BUNDLE_ROOT_VIEW(SetGraphicsRootShaderResourceView)
++  BUNDLE_ROOT_VIEW(SetComputeRootUnorderedAccessView)
++  BUNDLE_ROOT_VIEW(SetGraphicsRootUnorderedAccessView)
++#undef BUNDLE_ROOT_VIEW
++  void STDMETHODCALLTYPE IASetIndexBuffer(const D3D12_INDEX_BUFFER_VIEW *view) override {
++    if (!view)
++      return Record([](List *l) { l->IASetIndexBuffer(nullptr); });
++    Record([v = *view](List *l) { l->IASetIndexBuffer(&v); });
++  }
++  void STDMETHODCALLTYPE IASetVertexBuffers(UINT slot, UINT n, const D3D12_VERTEX_BUFFER_VIEW *views) override {
++    std::vector<D3D12_VERTEX_BUFFER_VIEW> v(n);
++    if (views)
++      v.assign(views, views + n);
++    Record([=, v = std::move(v)](List *l) { l->IASetVertexBuffers(slot, v.size(), v.data()); });
++  }
++  void STDMETHODCALLTYPE SOSetTargets(UINT, UINT, const D3D12_STREAM_OUTPUT_BUFFER_VIEW *) override {
++    Unsupported("SOSetTargets");
++  }
++  void STDMETHODCALLTYPE OMSetRenderTargets(
++      UINT, const D3D12_CPU_DESCRIPTOR_HANDLE *, WINBOOL, const D3D12_CPU_DESCRIPTOR_HANDLE *
++  ) override {
++    Unsupported("OMSetRenderTargets");
++  }
++  void STDMETHODCALLTYPE ClearDepthStencilView(
++      D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CLEAR_FLAGS, FLOAT, UINT8, UINT, const D3D12_RECT *
++  ) override {
++    Unsupported("ClearDepthStencilView");
++  }
++  void STDMETHODCALLTYPE
++  ClearRenderTargetView(D3D12_CPU_DESCRIPTOR_HANDLE, const FLOAT[4], UINT, const D3D12_RECT *) override {
++    Unsupported("ClearRenderTargetView");
++  }
++  void STDMETHODCALLTYPE ClearUnorderedAccessViewUint(
++      D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE, ID3D12Resource *, const UINT[4], UINT,
++      const D3D12_RECT *
++  ) override {
++    Unsupported("ClearUnorderedAccessViewUint");
++  }
++  void STDMETHODCALLTYPE ClearUnorderedAccessViewFloat(
++      D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE, ID3D12Resource *, const float[4], UINT,
++      const D3D12_RECT *
++  ) override {
++    Unsupported("ClearUnorderedAccessViewFloat");
++  }
++  void STDMETHODCALLTYPE DiscardResource(ID3D12Resource *, const D3D12_DISCARD_REGION *) override {}
++  void STDMETHODCALLTYPE BeginQuery(ID3D12QueryHeap *h, D3D12_QUERY_TYPE t, UINT i) override {
++    Record([=](List *l) { l->BeginQuery(h, t, i); });
++  }
++  void STDMETHODCALLTYPE EndQuery(ID3D12QueryHeap *h, D3D12_QUERY_TYPE t, UINT i) override {
++    Record([=](List *l) { l->EndQuery(h, t, i); });
++  }
++  void STDMETHODCALLTYPE
++  ResolveQueryData(ID3D12QueryHeap *, D3D12_QUERY_TYPE, UINT, UINT, ID3D12Resource *, UINT64) override {
++    Unsupported("ResolveQueryData");
++  }
++  void STDMETHODCALLTYPE SetPredication(ID3D12Resource *, UINT64, D3D12_PREDICATION_OP) override {
++    Unsupported("SetPredication");
++  }
++  void STDMETHODCALLTYPE SetMarker(UINT, const void *, UINT) override {}
++  void STDMETHODCALLTYPE BeginEvent(UINT, const void *, UINT) override {}
++  void STDMETHODCALLTYPE EndEvent() override {}
++  void STDMETHODCALLTYPE ExecuteIndirect(
++      ID3D12CommandSignature *s, UINT n, ID3D12Resource *a, UINT64 ao, ID3D12Resource *c, UINT64 co
++  ) override {
++    Record([=](List *l) { l->ExecuteIndirect(s, n, a, ao, c, co); });
++  }
++
++  /* ID3D12GraphicsCommandList1 */
++  void STDMETHODCALLTYPE AtomicCopyBufferUINT(
++      ID3D12Resource *, UINT64, ID3D12Resource *, UINT64, UINT, ID3D12Resource *const *,
++      const D3D12_SUBRESOURCE_RANGE_UINT64 *
++  ) override {
++    Unsupported("AtomicCopyBufferUINT");
++  }
++  void STDMETHODCALLTYPE AtomicCopyBufferUINT64(
++      ID3D12Resource *, UINT64, ID3D12Resource *, UINT64, UINT, ID3D12Resource *const *,
++      const D3D12_SUBRESOURCE_RANGE_UINT64 *
++  ) override {
++    Unsupported("AtomicCopyBufferUINT64");
++  }
++  void STDMETHODCALLTYPE OMSetDepthBounds(FLOAT a, FLOAT b) override {
++    Record([=](List *l) { l->OMSetDepthBounds(a, b); });
++  }
++  void STDMETHODCALLTYPE SetSamplePositions(UINT, UINT, D3D12_SAMPLE_POSITION *) override {
++    Unsupported("SetSamplePositions");
++  }
++  void STDMETHODCALLTYPE ResolveSubresourceRegion(
++      ID3D12Resource *, UINT, UINT, UINT, ID3D12Resource *, UINT, D3D12_RECT *, DXGI_FORMAT, D3D12_RESOLVE_MODE
++  ) override {
++    Unsupported("ResolveSubresourceRegion");
++  }
++  void STDMETHODCALLTYPE SetViewInstanceMask(UINT) override {}
++
++  /* ID3D12GraphicsCommandList2 */
++  void STDMETHODCALLTYPE WriteBufferImmediate(
++      UINT n, const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER *p, const D3D12_WRITEBUFFERIMMEDIATE_MODE *m
++  ) override {
++    if (!p)
++      return;
++    std::vector<D3D12_WRITEBUFFERIMMEDIATE_PARAMETER> v(p, p + n);
++    std::vector<D3D12_WRITEBUFFERIMMEDIATE_MODE> w;
++    if (m)
++      w.assign(m, m + n);
++    Record([v = std::move(v), w = std::move(w)](List *l) {
++      l->WriteBufferImmediate(v.size(), v.data(), w.empty() ? nullptr : w.data());
++    });
++  }
++};
++
++} // namespace dxmt
+diff --git a/src/d3d12/d3d12_command_allocator.cpp b/src/d3d12/d3d12_command_allocator.cpp
+index 69c319b..ada5352 100644
+--- a/src/d3d12/d3d12_command_allocator.cpp
++++ b/src/d3d12/d3d12_command_allocator.cpp
+@@ -81,6 +81,7 @@ MTLD3D12CommandAllocatorImpl::Initialize() {
+   encoder_count_ = 0;
+ 
+   icb_.clear();
++  resolvers_.clear();
+ 
+   copy_temp_allocator_.free_blocks(copy_temp_version_++);
+ 
+@@ -137,6 +138,9 @@ MTLD3D12CommandAllocatorImpl::Reset() {
+       case EncoderType::OcclusionQueryResolve:
+         reinterpret_cast<OcclusionQueryResolveEncoderData *>(next)->~OcclusionQueryResolveEncoderData();
+         break;
++      case EncoderType::TimestampWrite:
++        reinterpret_cast<TimestampWriteEncoderData *>(next)->~TimestampWriteEncoderData();
++        break;
+       }
+       next = next->next;
+     }
+@@ -233,6 +237,7 @@ MTLD3D12CommandAllocatorImpl::EncodeIndirectComputeCommand(MTLD3D12CommandSignat
+   cmd.length = MaxCount;
+ 
+   icb_.push_back(std::move(icb));
++  resolvers_.push_back(pCmdSig->resolver);
+ 
+   return data;
+ }
+@@ -330,6 +335,8 @@ MTLD3D12CommandAllocatorImpl::EncodeIndirectRenderCommand(
+   cmd_draw_res.type = WMTComputeCommandDispatchThreads;
+   cmd_draw_res.size = {MaxCount, 1, 1};
+ 
++  resolvers_.push_back(pCmdSig->resolver);
++
+   return data;
+ }
+ 
+diff --git a/src/d3d12/d3d12_command_allocator.hpp b/src/d3d12/d3d12_command_allocator.hpp
+index 8f92a67..64956b8 100644
+--- a/src/d3d12/d3d12_command_allocator.hpp
++++ b/src/d3d12/d3d12_command_allocator.hpp
+@@ -102,6 +102,8 @@ class MTLD3D12CommandAllocatorImpl : public MTLD3D12Pageable<MTLD3D12CommandAllo
+   small_vector<EncoderData, 64> encoder_lists_;
+ 
+   small_vector<WMT::Reference<WMT::IndirectCommandBuffer>, 4> icb_;
++  // applications may release a command signature before the commands using it have finished
++  std::vector<WMT::Reference<WMT::ComputePipelineState>> resolvers_;
+ 
+   ClearUAV<MTLD3D12CommandAllocatorImpl> clear_uav_;
+   ClearRTV<MTLD3D12CommandAllocatorImpl> clear_rtv_;
+diff --git a/src/d3d12/d3d12_command_encoder.hpp b/src/d3d12/d3d12_command_encoder.hpp
+index f735897..7bfd317 100644
+--- a/src/d3d12/d3d12_command_encoder.hpp
++++ b/src/d3d12/d3d12_command_encoder.hpp
+@@ -17,6 +17,9 @@
+  */
+ 
+ #pragma once
++#include <memory>
++#include <vector>
++#include "thread.hpp"
+ 
+ #include "dxmt_texture.hpp"
+ #include "util_svector.hpp"
+@@ -32,6 +35,7 @@ enum class EncoderType {
+   Compute,
+   Resolve,
+   OcclusionQueryResolve,
++  TimestampWrite,
+ };
+ 
+ struct EncoderData {
+@@ -165,4 +169,29 @@ struct OcclusionQueryResolveEncoderData : EncoderData {
+   }
+ };
+ 
++/**
++Splitting render passes to sample the GPU clock is expensive on tile based GPUs. Instead a timestamp is estimated from
++the time its command buffer took, and `EndQuery` stores the estimate of the previous use of the slot: applications want
++differences between timestamps, and those are the same a few frames later.
++*/
++struct TimestampQueryResults {
++  dxmt::mutex mutex;
++  std::vector<uint64_t> values; // zero if the slot has never been measured
++};
++
++struct TimestampWriteInfo {
++  std::shared_ptr<TimestampQueryResults> results;
++  WMT::Reference<WMT::Buffer> query_heap;
++  uint32_t index;
++  uint32_t position; // number of passes recorded before the query
++};
++
++struct TimestampWriteEncoderData : EncoderData {
++  std::vector<TimestampWriteInfo> info;
++
++  TimestampWriteEncoderData() {
++    type = EncoderType::TimestampWrite;
++  }
++};
++
+ }; // namespace dxmt
+diff --git a/src/d3d12/d3d12_command_list.cpp b/src/d3d12/d3d12_command_list.cpp
+index 5d32bf5..9509f57 100644
+--- a/src/d3d12/d3d12_command_list.cpp
++++ b/src/d3d12/d3d12_command_list.cpp
+@@ -17,6 +17,7 @@
+  */
+ 
+ #include "d3d12_command_allocator.hpp"
++#include "d3d12_bundle.hpp"
+ #include "d3d12_occlusion_query.hpp"
+ #include "com/com_pointer.hpp"
+ #include "dxmt_format.hpp"
+@@ -239,6 +240,8 @@ class MTLD3D12GraphicsCommandListImpl : public MTLD3D12DeviceChild<MTLD3D12Graph
+ 
+   VisibilityResultOffsetBumpState vro_state_;
+   CommandListOcclusionQueryState occlusion_query_state_;
++  std::vector<TimestampWriteInfo> timestamp_queries_;
++  uint32_t pass_count_ = 0;
+ 
+ public:
+   MTLD3D12GraphicsCommandListImpl(MTLD3D12Device *pDevice) : MTLD3D12DeviceChild<MTLD3D12GraphicsCommandList>(pDevice) {}
+@@ -328,7 +331,7 @@ public:
+ 
+   D3D12_COMMAND_LIST_TYPE STDMETHODCALLTYPE
+   GetType() {
+-    return D3D12_COMMAND_LIST_TYPE_DIRECT;
++    return allocator_ ? allocator_->type_ : D3D12_COMMAND_LIST_TYPE_DIRECT;
+   }
+ 
+   HRESULT STDMETHODCALLTYPE
+@@ -340,6 +343,8 @@ public:
+       ERR("D3D12CommandList::Close(): exists outstanding `BeginQuery()` of occlusion queries");
+       cmdlist_valid_ = false;
+     }
++    FlushTimestampQueries();
++    pass_count_ = 0;
+ 
+     EndCommandListPass();
+     visibility_result_count = vro_state_.reset();
+@@ -384,6 +389,7 @@ public:
+       EndCommandListPass();
+     auto encoder = allocator_->AllocatePass<EncoderDataType>();
+     list_current_encoder_type_ = encoder->type;
++    pass_count_++;
+     if (list_current_encoder_type_ == EncoderType::Render)
+       vro_state_.beginEncoder();
+     return encoder;
+@@ -1067,6 +1073,60 @@ public:
+           return;
+         }
+ 
++        // Metal only copies between textures of the same format, so reinterpreting copies (such as the
++        // R32G32B32A32_UINT to BC7 copy of a compute shader compressor) take a detour through a buffer
++        if (src->pixelFormat() != dst->pixelFormat()) {
++          uint32_t src_block = src_format.Flag & MTL_DXGI_FORMAT_BC ? 4 : 1;
++          uint32_t dst_block = dst_format.Flag & MTL_DXGI_FORMAT_BC ? 4 : 1;
++          if (src_format.BytesPerTexel != dst_format.BytesPerTexel || !src_format.BytesPerTexel ||
++              src->sampleCount() > 1) {
++            WARN("CopyTextureRegion: incompatible formats ", src_desc.Format, " and ", dst_desc.Format);
++            return;
++          }
++          uint32_t width = src_box.right - src_box.left;
++          uint32_t height = src_box.bottom - src_box.top;
++          uint32_t depth = src_box.back - src_box.front;
++          uint32_t blocks_x = (width + src_block - 1) / src_block;
++          uint32_t blocks_y = (height + src_block - 1) / src_block;
++          uint64_t bytes_per_row = align(blocks_x * src_format.BytesPerTexel, 256);
++          uint64_t bytes_per_image = bytes_per_row * blocks_y;
++          auto dst_extent = GetResourceExtent(dst_desc, dst_level);
++          if (DstX >= dst_extent.right || DstY >= dst_extent.bottom || DstZ >= dst_extent.back)
++            return;
++
++          auto [temp_buffer, temp_buffer_offset] = allocator_->AllocateTempBuffer(bytes_per_image * depth, 256);
++
++          auto &cmd_to_tmp = allocator_->EncodeBlitCommand<wmtcmd_blit_copy_from_texture_to_buffer_withblitoption>();
++          cmd_to_tmp.type = WMTBlitCommandCopyFromTextureToBufferWithBlitOption;
++          cmd_to_tmp.src = src->current()->texture();
++          cmd_to_tmp.level = src_level;
++          cmd_to_tmp.slice = src_slice;
++          cmd_to_tmp.origin = {src_box.left, src_box.top, src_box.front};
++          cmd_to_tmp.size = {width, height, depth};
++          cmd_to_tmp.dst = temp_buffer;
++          cmd_to_tmp.offset = temp_buffer_offset;
++          cmd_to_tmp.bytes_per_row = bytes_per_row;
++          cmd_to_tmp.bytes_per_image = src->textureType() == WMTTextureType3D ? bytes_per_image : 0;
++          cmd_to_tmp.options = WMTBlitOptionNone;
++
++          auto &cmd_to_tex = allocator_->EncodeBlitCommand<wmtcmd_blit_copy_from_buffer_to_texture_withblitoption>();
++          cmd_to_tex.type = WMTBlitCommandCopyFromBufferToTextureWithBlitOption;
++          cmd_to_tex.src = temp_buffer;
++          cmd_to_tex.src_offset = temp_buffer_offset;
++          cmd_to_tex.bytes_per_row = bytes_per_row;
++          cmd_to_tex.bytes_per_image = dst->textureType() == WMTTextureType3D ? bytes_per_image : 0;
++          cmd_to_tex.dst = dst->current()->texture();
++          cmd_to_tex.level = dst_level;
++          cmd_to_tex.slice = dst_slice;
++          cmd_to_tex.origin = {DstX, DstY, DstZ};
++          cmd_to_tex.size = {
++              std::min<uint32_t>(blocks_x * dst_block, dst_extent.right - DstX),
++              std::min<uint32_t>(blocks_y * dst_block, dst_extent.bottom - DstY), depth
++          };
++          cmd_to_tex.options = WMTBlitOptionNone;
++          return;
++        }
++
+         auto &cmd_cp = allocator_->EncodeBlitCommand<wmtcmd_blit_copy_from_texture_to_texture>();
+         cmd_cp.type = WMTBlitCommandCopyFromTextureToTexture;
+         cmd_cp.src = src->current()->texture();
+@@ -1123,8 +1183,7 @@ public:
+                              ? (src_planar ? WMTBlitOptionStencilFromDepthStencil : WMTBlitOptionDepthFromDepthStencil)
+                              : WMTBlitOptionNone;
+       } else {
+-        // so it is buffer to buffer copy?
+-        IMPLEMENT_ME
++        WARN("CopyTextureRegion: ignoring a buffer to buffer copy");
+       }
+     }
+   };
+@@ -1155,9 +1214,21 @@ public:
+       return;
+     }
+ 
+-    // TODO: handle reinterpret copy
+     if (pDst->texture->pixelFormat() != pSrc->texture->pixelFormat()) {
+-      WARN("CopyResource: TODO: reinterpret copy");
++      MTL_DXGI_FORMAT_DESC format;
++      if (FAILED(MTLQueryDXGIFormat(device_->GetMTLDevice(), SrcDesc.Format, format)))
++        return;
++      UINT Count = SrcDesc.MipLevels * std::max<UINT>(1, format.PlanarCount);
++      if (SrcDesc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE3D)
++        Count *= SrcDesc.DepthOrArraySize;
++      for (UINT i = 0; i < Count; i++) {
++        D3D12_TEXTURE_COPY_LOCATION Dst = {}, Src = {};
++        Dst.pResource = pDstResource;
++        Src.pResource = pSrcResource;
++        Dst.Type = Src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++        Dst.SubresourceIndex = Src.SubresourceIndex = i;
++        CopyTextureRegion(&Dst, 0, 0, 0, &Src, nullptr);
++      }
+       return;
+     }
+ 
+@@ -1172,7 +1243,7 @@ public:
+       const D3D12_TILE_REGION_SIZE *tile_region_size, ID3D12Resource *buffer, UINT64 buffer_offset,
+       D3D12_TILE_COPY_FLAGS flags
+   ) {
+-    IMPLEMENT_ME
++    WARN("CopyTiles: ignored");
+   };
+ 
+   void STDMETHODCALLTYPE ResolveSubresource(
+@@ -1309,7 +1380,11 @@ public:
+     // optimization hints later)
+   };
+ 
+-  void STDMETHODCALLTYPE ExecuteBundle(ID3D12GraphicsCommandList *CommandList) { IMPLEMENT_ME };
++  void STDMETHODCALLTYPE
++  ExecuteBundle(ID3D12GraphicsCommandList *CommandList) {
++    if (CommandList && CommandList->GetType() == D3D12_COMMAND_LIST_TYPE_BUNDLE)
++      static_cast<MTLD3D12BundleImpl *>(CommandList)->Replay(this);
++  };
+ 
+   void STDMETHODCALLTYPE SetDescriptorHeaps(UINT HeapCount, ID3D12DescriptorHeap *const *Heaps) {
+     // no need to do anything here because because we encode the full descriptor table address in root argument
+@@ -1483,17 +1558,15 @@ public:
+ 
+   void STDMETHODCALLTYPE
+   IASetVertexBuffers(UINT StartSlot, UINT Count, const D3D12_VERTEX_BUFFER_VIEW *Views) {
+-    if (!Views)
+-      return;
+-    
+-    for (unsigned Slot = StartSlot; Slot < StartSlot + Count; Slot++) {
+-      vertex_buffers_[Slot] = Views[Slot - StartSlot];
++    // no views at all means null buffers
++    for (unsigned Slot = StartSlot; Slot < StartSlot + Count && Slot < vertex_buffers_.size(); Slot++) {
++      vertex_buffers_[Slot] = Views ? Views[Slot - StartSlot] : D3D12_VERTEX_BUFFER_VIEW{};
+     }
+     dirty_state_.set(DirtyState::VertexBuffer);
+   };
+ 
+   void STDMETHODCALLTYPE SOSetTargets(UINT StartSlot, UINT Count, const D3D12_STREAM_OUTPUT_BUFFER_VIEW *Views) {
+-    IMPLEMENT_ME
++    // stream output is not supported, see CreateGraphicsPipelineState()
+   };
+ 
+   void STDMETHODCALLTYPE
+@@ -1736,6 +1809,12 @@ public:
+       }
+       break;
+     }
++    case D3D12_QUERY_TYPE_TIMESTAMP: {
++      auto heap = static_cast<MTLD3D12QueryHeap *>(pHeap);
++      if (heap && heap->timestamps && Index < heap->query_count)
++        timestamp_queries_.push_back({heap->timestamps, heap->query_heap, Index, pass_count_});
++      break;
++    }
+     default: {
+       DEBUG("EndQuery ", Type);
+       break;
+@@ -1777,9 +1856,34 @@ public:
+ 
+       return;
+     }
++    if (Type == D3D12_QUERY_TYPE_TIMESTAMP) {
++      auto heap = static_cast<MTLD3D12QueryHeap *>(pHeap);
++      if (!heap || !heap->timestamps || !QueryCount || !pDstBuffer)
++        return;
++      FlushTimestampQueries();
++      if (!PreBlit())
++        return;
++      auto &cmd_cp = allocator_->EncodeBlitCommand<wmtcmd_blit_copy_from_buffer_to_buffer>();
++      cmd_cp.type = WMTBlitCommandCopyFromBufferToBuffer;
++      cmd_cp.src = heap->query_heap;
++      cmd_cp.dst = static_cast<MTLD3D12Resource *>(pDstBuffer)->buffer->current()->buffer();
++      cmd_cp.src_offset = sizeof(uint64_t) * StartIndex;
++      cmd_cp.dst_offset = AlignedDstBufferOffset;
++      cmd_cp.copy_length = sizeof(uint64_t) * QueryCount;
++      return;
++    }
+     DEBUG("ResolveQueryData ", Type);
+   };
+ 
++  void
++  FlushTimestampQueries() {
++    if (timestamp_queries_.empty())
++      return;
++    auto encoder = StartCommandListPass<TimestampWriteEncoderData>();
++    encoder->info = std::move(timestamp_queries_);
++    timestamp_queries_.clear();
++  }
++
+   void
+   BumpVisibilityResultOffset() {
+     assert(allocator_->encoder_current->type == EncoderType::Render);
+@@ -1810,10 +1914,12 @@ public:
+   }
+ 
+   void STDMETHODCALLTYPE SetPredication(ID3D12Resource *pBuffer, UINT64 AlignedBufferOffset, D3D12_PREDICATION_OP Op) {
+-    IMPLEMENT_ME
++    // without predication everything gets drawn, which is only slower for the usual occlusion culling
++    if (pBuffer)
++      WARN("SetPredication: ignored");
+   };
+ 
+-  void STDMETHODCALLTYPE SetMarker(UINT Metadata, const void *data, UINT size) { IMPLEMENT_ME };
++  void STDMETHODCALLTYPE SetMarker(UINT Metadata, const void *data, UINT size) {};
+ 
+   void STDMETHODCALLTYPE BeginEvent(UINT Metadata, const void *data, UINT size) {
+     // TODO: no-op for now
+@@ -1996,7 +2102,7 @@ public:
+       ID3D12Resource *pDstBuffer, UINT64 DstOffset, ID3D12Resource *pSrcBuffer, UINT64 SrcOffset, UINT Dependencies,
+       ID3D12Resource *const *ppDependentResources, const D3D12_SUBRESOURCE_RANGE_UINT64 *pDependentSubresourceRanges
+   ) {
+-    IMPLEMENT_ME
++    CopyBufferRegion(pDstBuffer, DstOffset, pSrcBuffer, SrcOffset, 4);
+   }
+ 
+   void STDMETHODCALLTYPE
+@@ -2004,7 +2110,7 @@ public:
+       ID3D12Resource *pDstBuffer, UINT64 DstOffset, ID3D12Resource *pSrcBuffer, UINT64 SrcOffset, UINT Dependencies,
+       ID3D12Resource *const *ppDependentResources, const D3D12_SUBRESOURCE_RANGE_UINT64 *pDependentSubresourceRanges
+   ) {
+-    IMPLEMENT_ME
++    CopyBufferRegion(pDstBuffer, DstOffset, pSrcBuffer, SrcOffset, 8);
+   }
+ 
+   void STDMETHODCALLTYPE
+@@ -2014,7 +2120,7 @@ public:
+ 
+   void STDMETHODCALLTYPE
+   SetSamplePositions(UINT NumSamplesPerPixel, UINT NumPixels, D3D12_SAMPLE_POSITION *pSamplePositions) {
+-    IMPLEMENT_ME
++    WARN("SetSamplePositions: ignored");
+   }
+ 
+   void STDMETHODCALLTYPE
+@@ -2022,12 +2128,13 @@ public:
+       ID3D12Resource *pDstResource, UINT DstSubresource, UINT DstX, UINT DstY, ID3D12Resource *pSrcResource,
+       UINT SrcSubresource, D3D12_RECT *pSrcRect, DXGI_FORMAT Format, D3D12_RESOLVE_MODE ResolveMode
+   ) {
+-    IMPLEMENT_ME
++    if (DstX || DstY || pSrcRect)
++      WARN("ResolveSubresourceRegion: resolving the whole subresource");
++    ResolveSubresource(pDstResource, DstSubresource, pSrcResource, SrcSubresource, Format);
+   }
+ 
+   void STDMETHODCALLTYPE
+   SetViewInstanceMask(UINT Mask) {
+-    IMPLEMENT_ME
+   }
+ 
+   void STDMETHODCALLTYPE
+@@ -2068,6 +2175,9 @@ MTLD3D12CommandAllocatorImpl::CreateCommandList(
+   if (Type != type_)
+     return E_INVALIDARG;
+ 
++  if (Type == D3D12_COMMAND_LIST_TYPE_BUNDLE)
++    return Com(new MTLD3D12BundleImpl(device_, pInitialPipelineState))->QueryInterface(riid, ppCommandList);
++
+   auto cmd_list = Com(new MTLD3D12GraphicsCommandListImpl(device_));
+   HRESULT hr = cmd_list->Initialize(this, pInitialPipelineState);
+   if (FAILED(hr))
+diff --git a/src/d3d12/d3d12_command_queue.cpp b/src/d3d12/d3d12_command_queue.cpp
+index 744adcb..7d62fb6 100644
+--- a/src/d3d12/d3d12_command_queue.cpp
++++ b/src/d3d12/d3d12_command_queue.cpp
+@@ -51,6 +51,8 @@ class MTLD3D12CommandQueueImpl : public MTLD3D12Pageable<MTLD3D12CommandQueue, I
+   struct InflightCommandBuffer {
+     WMT::Reference<WMT::CommandBuffer> cmdbuf{};
+     small_vector<WMT::Reference<WMT::Buffer>, 1> visibility_buffers;
++    std::vector<TimestampWriteInfo> timestamps;
++    uint32_t pass_count = 0;
+     HANDLE semaphore{};
+   };
+ 
+@@ -59,6 +61,74 @@ class MTLD3D12CommandQueueImpl : public MTLD3D12Pageable<MTLD3D12CommandQueue, I
+ 
+   dxmt::mutex mutex_commit_;
+ 
++  // how far the QPC clock is ahead of the clock of `gpuEndTime()`, both in nanoseconds
++  std::atomic_int64_t gpu_clock_offset_ = 0;
++  std::atomic_bool gpu_clock_offset_known_ = false;
++
++  static int64_t
++  QPCNanoseconds() {
++    LARGE_INTEGER counter, frequency;
++    QueryPerformanceCounter(&counter);
++    QueryPerformanceFrequency(&frequency);
++    return (counter.QuadPart / frequency.QuadPart) * 1'000'000'000ll +
++           (counter.QuadPart % frequency.QuadPart) * 1'000'000'000ll / frequency.QuadPart;
++  }
++
++  void
++  StoreTimestamps(InflightCommandBuffer &inflight, int64_t now) {
++    int64_t start = inflight.cmdbuf.gpuStartTime(), end = inflight.cmdbuf.gpuEndTime();
++    if (start <= 0 || end < start)
++      return;
++    // the completion is always noticed late, so the smallest difference is the closest one
++    if (!gpu_clock_offset_known_ || now - end < gpu_clock_offset_) {
++      gpu_clock_offset_ = now - end;
++      gpu_clock_offset_known_ = true;
++    }
++    for (auto &query : inflight.timestamps) {
++      uint64_t value = start + int64_t(double(end - start) * query.position / std::max(inflight.pass_count, 1u));
++      std::lock_guard<dxmt::mutex> lock(query.results->mutex);
++      query.results->values[query.index] = value;
++    }
++  }
++
++  void
++  EncodeTimestampWrite(InflightCommandBuffer &inflight, TimestampWriteEncoderData *data, uint32_t first_pass) {
++    WMTBufferInfo info;
++    info.length = data->info.size() * sizeof(uint64_t);
++    info.memory.set(nullptr);
++    info.options = WMTResourceStorageModeShared | WMTResourceHazardTrackingModeUntracked;
++    auto snapshot = device_->GetMTLDevice().newBuffer(info);
++    auto values = (uint64_t *)info.memory.get();
++    if (!snapshot || !values)
++      return;
++
++    int64_t now = QPCNanoseconds() - gpu_clock_offset_;
++    std::vector<wmtcmd_blit_copy_from_buffer_to_buffer> copies(data->info.size());
++    for (size_t i = 0; i < copies.size(); i++) {
++      auto &query = data->info[i];
++      {
++        std::lock_guard<dxmt::mutex> lock(query.results->mutex);
++        auto measured = query.results->values[query.index];
++        values[i] = measured ? measured : now;
++      }
++      copies[i] = {};
++      copies[i].type = WMTBlitCommandCopyFromBufferToBuffer;
++      copies[i].next.set(i + 1 < copies.size() ? &copies[i + 1] : nullptr);
++      copies[i].src = snapshot;
++      copies[i].src_offset = i * sizeof(uint64_t);
++      copies[i].dst = query.query_heap;
++      copies[i].dst_offset = query.index * sizeof(uint64_t);
++      copies[i].copy_length = sizeof(uint64_t);
++      inflight.timestamps.push_back({query.results, {}, query.index, first_pass + query.position});
++    }
++    auto encoder = inflight.cmdbuf.blitCommandEncoder();
++    encoder.waitForFence(fence_);
++    encoder.encodeCommands((wmtcmd_blit_nop *)copies.data());
++    encoder.updateFence(fence_);
++    encoder.endEncoding();
++    inflight.visibility_buffers.push_back(std::move(snapshot));
++  }
++
+   void
+   CommandBufferWaitingThread() {
+     env::setThreadName("dxmt-cmdbuf-waiting-thread");
+@@ -76,6 +146,9 @@ class MTLD3D12CommandQueueImpl : public MTLD3D12Pageable<MTLD3D12CommandQueue, I
+       if (inflight.cmdbuf.status() == WMTCommandBufferStatusError)
+         ERR("Device error: ", inflight.cmdbuf.error().description().getUTF8String());
+ 
++      if (!inflight.timestamps.empty())
++        StoreTimestamps(inflight, QPCNanoseconds());
++
+       if (inflight.semaphore)
+         ReleaseSemaphore(inflight.semaphore, 1, nullptr);
+ 
+@@ -196,7 +269,7 @@ public:
+       const D3D12_TILE_RANGE_FLAGS *range_flags, const UINT *heap_range_offsets, const UINT *range_tile_counts,
+       D3D12_TILE_MAPPING_FLAGS flags
+   ) {
+-    IMPLEMENT_ME
++    WARN("UpdateTileMappings: ignored");
+   };
+ 
+   void STDMETHODCALLTYPE CopyTileMappings(
+@@ -204,7 +277,7 @@ public:
+       ID3D12Resource *src_resource, const D3D12_TILED_RESOURCE_COORDINATE *src_region_start_coordinate,
+       const D3D12_TILE_REGION_SIZE *region_size, D3D12_TILE_MAPPING_FLAGS flags
+   ) {
+-    IMPLEMENT_ME
++    WARN("CopyTileMappings: ignored");
+   };
+ 
+   void STDMETHODCALLTYPE
+@@ -212,6 +285,8 @@ public:
+     auto scope = StartCommitting();
+     auto &cmdbuf = scope.inflight.cmdbuf;
+     for (unsigned i = 0; i < Count; i++) {
++      if (ppCommandLists[i]->GetType() == D3D12_COMMAND_LIST_TYPE_BUNDLE)
++        continue;
+       auto pCommandList = static_cast<MTLD3D12GraphicsCommandList *>(ppCommandLists[i]);
+       WMT::Reference<WMT::Buffer> visibility_buffer;
+       if (pCommandList->visibility_result_count) {
+@@ -222,7 +297,9 @@ public:
+         visibility_buffer = device_->GetMTLDevice().newBuffer(info);
+       }
+       EncoderData *current = pCommandList->entry;
++      const uint32_t first_pass = scope.inflight.pass_count;
+       while (current) {
++        scope.inflight.pass_count++;
+         switch (current->type) {
+         case EncoderType::Null:
+           break;
+@@ -403,6 +480,9 @@ public:
+           encoder.endEncoding();
+           break;
+         }
++        case EncoderType::TimestampWrite:
++          EncodeTimestampWrite(scope.inflight, static_cast<TimestampWriteEncoderData *>(current), first_pass);
++          break;
+         }
+         current = current->next;
+       }
+@@ -435,15 +515,20 @@ public:
+ 
+   HRESULT STDMETHODCALLTYPE
+   GetTimestampFrequency(UINT64 *pFrequency) {
+-    // FIXME: stub
+     if (pFrequency)
+-      *pFrequency = 1;
++      *pFrequency = 1000000000;
+     return S_OK;
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+   GetClockCalibration(UINT64 *gpu_timestamp, UINT64 *cpu_timestamp) {
+-    return E_NOTIMPL;
++    if (!gpu_timestamp || !cpu_timestamp)
++      return E_INVALIDARG;
++    LARGE_INTEGER counter;
++    QueryPerformanceCounter(&counter);
++    *cpu_timestamp = counter.QuadPart;
++    *gpu_timestamp = QPCNanoseconds() - gpu_clock_offset_;
++    return S_OK;
+   };
+ 
+   D3D12_COMMAND_QUEUE_DESC *STDMETHODCALLTYPE
+diff --git a/src/d3d12/d3d12_device.cpp b/src/d3d12/d3d12_device.cpp
+index 63ab994..e9578d8 100644
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -106,7 +106,8 @@ public:
+ 
+     if (riid == __uuidof(IUnknown) || riid == __uuidof(ID3D12Object) || riid == __uuidof(ID3D12Device) ||
+         riid == __uuidof(ID3D12Device1) || riid == __uuidof(ID3D12Device2) || riid == __uuidof(ID3D12Device3) ||
+-        riid == __uuidof(ID3D12Device4) || riid == __uuidof(ID3D12Device5)) {
++        riid == __uuidof(ID3D12Device4) || riid == __uuidof(ID3D12Device5) || riid == __uuidof(ID3D12Device6) ||
++        riid == __uuidof(ID3D12Device7) || riid == __uuidof(ID3D12Device8)) {
+       *ppvObject = ref(this);
+       return S_OK;
+     }
+@@ -245,7 +246,7 @@ public:
+       D3D_FEATURE_LEVEL max_level = {};
+       for (unsigned i = 0; i < out->NumFeatureLevels; i++)
+         max_level = std::max(out->pFeatureLevelsRequested[i], max_level);
+-      out->MaxSupportedFeatureLevel = std::min(max_level, D3D_FEATURE_LEVEL_11_1);
++      out->MaxSupportedFeatureLevel = std::min(max_level, D3D_FEATURE_LEVEL_12_0);
+       return S_OK;
+     }
+     case D3D12_FEATURE_FORMAT_INFO:  {
+@@ -276,9 +277,11 @@ public:
+       if (DataSize != sizeof(D3D12_FEATURE_DATA_SHADER_MODEL))
+         return E_INVALIDARG;
+       auto *out = reinterpret_cast<D3D12_FEATURE_DATA_SHADER_MODEL *>(pFeatureData);
+-      if (out->HighestShaderModel > D3D_SHADER_MODEL_6_0)
++      // an application asks with the newest model it knows and expects it to be lowered
++      if (out->HighestShaderModel != D3D_SHADER_MODEL_5_1 &&
++          ((UINT)out->HighestShaderModel < D3D_SHADER_MODEL_6_0 || (UINT)out->HighestShaderModel > 0x69))
+         return E_INVALIDARG;
+-      out->HighestShaderModel = std::min(D3D_SHADER_MODEL_6_0, out->HighestShaderModel);
++      out->HighestShaderModel = (D3D_SHADER_MODEL)std::min<UINT>(0x64, out->HighestShaderModel);
+       return S_OK;
+     }
+     case D3D12_FEATURE_D3D12_OPTIONS: {
+@@ -334,10 +337,10 @@ public:
+       if (DataSize != sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS1))
+         return E_INVALIDARG;
+       auto *out = reinterpret_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS1 *>(pFeatureData);
+-      out->WaveOps = 0;
+-      out->WaveLaneCountMin = 0;
+-      out->WaveLaneCountMax = 0;
+-      out->TotalLaneCount = 0;
++      out->WaveOps = TRUE;
++      out->WaveLaneCountMin = 32;
++      out->WaveLaneCountMax = 32;
++      out->TotalLaneCount = 1024;
+       // If CheckFeatureSupport succeeds this value will always be true.
+       out->ExpandedComputeResourceStates = TRUE;
+       out->Int64ShaderOps = TRUE;
+@@ -406,8 +409,39 @@ public:
+     default:
+       break;
+     }
+-    ERR("CheckFeatureSupport: unhandled feature ", Feature);
+-    return E_NOTIMPL;
++    // Anything newer only describes optional features, zero means "not supported" in all of them.
++    struct { UINT feature; SIZE_T size; } known[] = {
++        {D3D12_FEATURE_D3D12_OPTIONS6, sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS6)},
++#ifdef __MINGW32__
++        {D3D12_FEATURE_D3D12_OPTIONS8, sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS8)},
++        {D3D12_FEATURE_D3D12_OPTIONS9, sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS9)},
++        {D3D12_FEATURE_D3D12_OPTIONS10, sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS10)},
++        {D3D12_FEATURE_D3D12_OPTIONS11, sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS11)},
++        {D3D12_FEATURE_D3D12_OPTIONS13, sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS13)},
++        {D3D12_FEATURE_D3D12_OPTIONS14, sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS14)},
++        {D3D12_FEATURE_D3D12_OPTIONS15, sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS15)},
++        {D3D12_FEATURE_D3D12_OPTIONS17, sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS17)},
++        {D3D12_FEATURE_D3D12_OPTIONS18, sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS18)},
++#endif
++        {D3D12_FEATURE_EXISTING_HEAPS, sizeof(D3D12_FEATURE_DATA_EXISTING_HEAPS)},
++    };
++    for (auto &entry : known) {
++      if (entry.feature != (UINT)Feature)
++        continue;
++      if (DataSize != entry.size)
++        return E_INVALIDARG;
++      memset(pFeatureData, 0, DataSize);
++      return S_OK;
++    }
++    if (Feature == D3D12_FEATURE_COMMAND_QUEUE_PRIORITY) {
++      if (DataSize != sizeof(D3D12_FEATURE_DATA_COMMAND_QUEUE_PRIORITY))
++        return E_INVALIDARG;
++      auto *out = reinterpret_cast<D3D12_FEATURE_DATA_COMMAND_QUEUE_PRIORITY *>(pFeatureData);
++      out->PriorityForTypeIsSupported = out->Priority != D3D12_COMMAND_QUEUE_PRIORITY_GLOBAL_REALTIME;
++      return S_OK;
++    }
++    WARN("CheckFeatureSupport: unhandled feature ", Feature);
++    return E_INVALIDARG;
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+@@ -686,7 +720,16 @@ public:
+       const D3D12_RESOURCE_DESC *pDesc, D3D12_RESOURCE_STATES InitialState,
+       const D3D12_CLEAR_VALUE *OptimizedClearValue, REFIID riid, void **resource
+   ) {
+-    return E_NOTIMPL;
++    InitReturnPtr(resource);
++    // Tiled resources are reported as unsupported. A buffer still works when it is fully backed by memory,
++    // as long as no tile is mapped twice.
++    if (!pDesc || pDesc->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
++      return E_NOTIMPL;
++    D3D12_HEAP_PROPERTIES props = {};
++    props.Type = D3D12_HEAP_TYPE_DEFAULT;
++    return CreateCommittedResource(
++        &props, D3D12_HEAP_FLAG_NONE, pDesc, InitialState, OptimizedClearValue, riid, resource
++    );
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+@@ -713,7 +756,7 @@ public:
+ 
+   HRESULT STDMETHODCALLTYPE
+   Evict(UINT ObjectCount, ID3D12Pageable *const *objects) {
+-    return E_NOTIMPL;
++    return S_OK;
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+@@ -769,8 +812,10 @@ public:
+         } else {
+           PlaneFormats[0] = pDesc->Format;
+           PlaneBytesPerTexel[0] = FormatDesc.BytesPerTexel;
+-          if (PlaneBytesPerTexel[0] == 0)
+-            IMPLEMENT_ME
++          if (PlaneBytesPerTexel[0] == 0) {
++            WARN("GetCopyableFootprints: unsupported format ", pDesc->Format);
++            break;
++          }
+         }
+       }
+ 
+@@ -843,7 +888,7 @@ public:
+ 
+   HRESULT STDMETHODCALLTYPE
+   SetStablePowerState(WINBOOL Enable) {
+-    return E_NOTIMPL;
++    return S_OK;
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+@@ -859,7 +904,10 @@ public:
+       D3D12_TILE_SHAPE *StandardTileShape, UINT *SubresourceTilingCount, UINT FirstSubresourceTiling,
+       D3D12_SUBRESOURCE_TILING *SubresourceTilings
+   ) {
+-    IMPLEMENT_ME
++    static_cast<MTLD3D12Resource *>(pResource)->GetResourceTiling(
++        TotalTileCount, PackedMipInfo, StandardTileShape, SubresourceTilingCount, FirstSubresourceTiling,
++        SubresourceTilings
++    );
+   };
+ 
+   LUID *STDMETHODCALLTYPE
+@@ -870,7 +918,9 @@ public:
+ 
+   HRESULT STDMETHODCALLTYPE
+   CreatePipelineLibrary(const void *blob, SIZE_T blob_size, REFIID iid, void **lib) {
+-    return E_NOTIMPL;
++    InitReturnPtr(lib);
++    // D3D12_FEATURE_SHADER_CACHE does not advertise it
++    return DXGI_ERROR_UNSUPPORTED;
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+@@ -878,12 +928,47 @@ public:
+       ID3D12Fence *const *pFences, const UINT64 *pValues, UINT FenceCount, D3D12_MULTIPLE_FENCE_WAIT_FLAGS Flags,
+       HANDLE hEvent
+   ) {
+-    return E_NOTIMPL;
++    if (!FenceCount)
++      return E_INVALIDARG;
++    if (Flags & D3D12_MULTIPLE_FENCE_WAIT_FLAG_ANY) {
++      for (UINT i = 0; i < FenceCount; i++)
++        if (pFences[i]->GetCompletedValue() >= pValues[i]) {
++          if (hEvent)
++            SetEvent(hEvent);
++          return S_OK;
++        }
++      HANDLE event = hEvent ? hEvent : CreateEventW(nullptr, FALSE, FALSE, nullptr);
++      for (UINT i = 0; i < FenceCount; i++)
++        pFences[i]->SetEventOnCompletion(pValues[i], event);
++      if (!hEvent) {
++        // the listener still holds the handle for the other fences, so it is deliberately not closed
++        WaitForSingleObject(event, INFINITE);
++      }
++      return S_OK;
++    }
++    if (!hEvent) {
++      for (UINT i = 0; i < FenceCount; i++)
++        pFences[i]->SetEventOnCompletion(pValues[i], nullptr);
++      return S_OK;
++    }
++    HANDLE event;
++    if (!DuplicateHandle(GetCurrentProcess(), hEvent, GetCurrentProcess(), &event, 0, FALSE, DUPLICATE_SAME_ACCESS))
++      return E_INVALIDARG;
++    std::vector<std::pair<Com<ID3D12Fence>, UINT64>> fences;
++    for (UINT i = 0; i < FenceCount; i++)
++      fences.emplace_back(pFences[i], pValues[i]);
++    dxmt::thread([event, fences = std::move(fences)]() {
++      for (auto &[fence, value] : fences)
++        fence->SetEventOnCompletion(value, nullptr);
++      SetEvent(event);
++      CloseHandle(event);
++    }).detach();
++    return S_OK;
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+   SetResidencyPriority(UINT ObjectCount, ID3D12Pageable *const *pObjects, const D3D12_RESIDENCY_PRIORITY *pPriorities) {
+-    return E_NOTIMPL;
++    return S_OK;
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+@@ -1095,10 +1180,8 @@ public:
+     }
+ 
+     if (desc_cs.CS.pShaderBytecode) {
+-      uint32_t incompatible_type =
+-          (1 << D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS | 1 << D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS |
+-           1 << D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS);
+-      if (defined_type & incompatible_type) {
++      // d3dx12's CD3DX12_PIPELINE_STATE_STREAM always holds every subobject, the unused ones are empty
++      if (desc_graphics.VS.pShaderBytecode) {
+         ERR("CreatePipelineState: invalid compute pipeline state stream");
+         return E_INVALIDARG;
+       }
+@@ -1118,19 +1201,127 @@ public:
+     return E_NOTIMPL;
+   }
+ 
++  HRESULT STDMETHODCALLTYPE
++  SetBackgroundProcessingMode(
++      D3D12_BACKGROUND_PROCESSING_MODE Mode, D3D12_MEASUREMENTS_ACTION Action, HANDLE hEvent,
++      WINBOOL *pFurtherMeasurementsDesired
++  ) {
++    if (pFurtherMeasurementsDesired)
++      *pFurtherMeasurementsDesired = FALSE;
++    if (hEvent)
++      SetEvent(hEvent);
++    return S_OK;
++  }
++
++  HRESULT STDMETHODCALLTYPE
++  AddToStateObject(
++      const D3D12_STATE_OBJECT_DESC *pAddition, ID3D12StateObject *pStateObject, REFIID riid, void **ppNewStateObject
++  ) {
++    InitReturnPtr(ppNewStateObject);
++    return E_NOTIMPL;
++  }
++
++  HRESULT STDMETHODCALLTYPE
++  CreateProtectedResourceSession1(const D3D12_PROTECTED_RESOURCE_SESSION_DESC1 *pDesc, REFIID riid, void **ppSession) {
++    InitReturnPtr(ppSession);
++    return E_NOTIMPL;
++  }
++
++  // D3D12_RESOURCE_DESC1 is D3D12_RESOURCE_DESC with the mip region of sampler feedback appended,
++  // and sampler feedback is reported as unsupported
++
++  D3D12_RESOURCE_ALLOCATION_INFO *STDMETHODCALLTYPE
++  GetResourceAllocationInfo2(
++      D3D12_RESOURCE_ALLOCATION_INFO *__ret, UINT VisibleMask, UINT ResourceDescCount,
++      const D3D12_RESOURCE_DESC1 *pDescs, D3D12_RESOURCE_ALLOCATION_INFO1 *pAllocationInfos
++  ) {
++    std::vector<D3D12_RESOURCE_DESC> descs(ResourceDescCount);
++    for (UINT i = 0; i < ResourceDescCount; i++)
++      memcpy(&descs[i], &pDescs[i], sizeof(D3D12_RESOURCE_DESC));
++    return GetResourceAllocationInfo1(__ret, VisibleMask, ResourceDescCount, descs.data(), pAllocationInfos);
++  }
++
++  HRESULT STDMETHODCALLTYPE
++  CreateCommittedResource2(
++      const D3D12_HEAP_PROPERTIES *pHeapProps, D3D12_HEAP_FLAGS HeapFlags, const D3D12_RESOURCE_DESC1 *pDesc,
++      D3D12_RESOURCE_STATES InitialState, const D3D12_CLEAR_VALUE *OptimizedClearValue,
++      ID3D12ProtectedResourceSession *pSession, REFIID riid, void **ppResource
++  ) {
++    return CreateCommittedResource(
++        pHeapProps, HeapFlags, reinterpret_cast<const D3D12_RESOURCE_DESC *>(pDesc), InitialState, OptimizedClearValue,
++        riid, ppResource
++    );
++  }
++
++  HRESULT STDMETHODCALLTYPE
++  CreatePlacedResource1(
++      ID3D12Heap *pHeap, UINT64 Offset, const D3D12_RESOURCE_DESC1 *pDesc, D3D12_RESOURCE_STATES InitialState,
++      const D3D12_CLEAR_VALUE *OptimizedClearValue, REFIID riid, void **ppResource
++  ) {
++    return CreatePlacedResource(
++        pHeap, Offset, reinterpret_cast<const D3D12_RESOURCE_DESC *>(pDesc), InitialState, OptimizedClearValue, riid,
++        ppResource
++    );
++  }
++
++  void STDMETHODCALLTYPE
++  CreateSamplerFeedbackUnorderedAccessView(
++      ID3D12Resource *pTargetedResource, ID3D12Resource *pFeedbackResource, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor
++  ) {
++    WARN("CreateSamplerFeedbackUnorderedAccessView: not supported");
++  }
++
++  void STDMETHODCALLTYPE
++  GetCopyableFootprints1(
++      const D3D12_RESOURCE_DESC1 *pDesc, UINT FirstSubresource, UINT NumSubresources, UINT64 BaseOffset,
++      D3D12_PLACED_SUBRESOURCE_FOOTPRINT *pLayouts, UINT *pNumRows, UINT64 *pRowSizeInBytes, UINT64 *pTotalBytes
++  ) {
++    GetCopyableFootprints(
++        reinterpret_cast<const D3D12_RESOURCE_DESC *>(pDesc), FirstSubresource, NumSubresources, BaseOffset, pLayouts,
++        pNumRows, pRowSizeInBytes, pTotalBytes
++    );
++  }
++
++  HRESULT STDMETHODCALLTYPE
++  CreateShaderCacheSession(const D3D12_SHADER_CACHE_SESSION_DESC *pDesc, REFIID riid, void **ppSession) {
++    InitReturnPtr(ppSession);
++    return DXGI_ERROR_UNSUPPORTED;
++  }
++
++  HRESULT STDMETHODCALLTYPE
++  ShaderCacheControl(D3D12_SHADER_CACHE_KIND_FLAGS Kinds, D3D12_SHADER_CACHE_CONTROL_FLAGS Control) {
++    return DXGI_ERROR_UNSUPPORTED;
++  }
++
++  HRESULT STDMETHODCALLTYPE
++  CreateCommandQueue1(const D3D12_COMMAND_QUEUE_DESC *pDesc, REFIID CreatorId, REFIID riid, void **ppCommandQueue) {
++    return CreateCommandQueue(pDesc, riid, ppCommandQueue);
++  }
++
+   HRESULT STDMETHODCALLTYPE
+   EnqueueMakeResident(
+       D3D12_RESIDENCY_FLAGS Flags, UINT NumObjects, ID3D12Pageable *const *ppObjects, ID3D12Fence *pFence,
+       UINT64 FenceValue
+   ) {
+-    return E_NOTIMPL;
++    return pFence ? pFence->Signal(FenceValue) : E_INVALIDARG;
+   }
+ 
+   HRESULT STDMETHODCALLTYPE
+   CreateCommandList1(
+       UINT NodeMask, D3D12_COMMAND_LIST_TYPE Type, D3D12_COMMAND_LIST_FLAGS Flags, REFIID riid, void **ppCommandList
+   ) {
+-    return E_NOTIMPL;
++    // the list is created closed, its first allocator is thrown away
++    InitReturnPtr(ppCommandList);
++    Com<ID3D12CommandAllocator> allocator;
++    HRESULT hr = CreateCommandAllocator(Type, IID_PPV_ARGS(&allocator));
++    if (FAILED(hr))
++      return hr;
++    Com<ID3D12GraphicsCommandList> list;
++    if (FAILED(hr = CreateCommandList(NodeMask, Type, allocator.ptr(), nullptr, IID_PPV_ARGS(&list))))
++      return hr;
++    if (FAILED(hr = list->Close()))
++      return hr;
++    return list->QueryInterface(riid, ppCommandList);
+   }
+ 
+   HRESULT STDMETHODCALLTYPE
+@@ -1144,12 +1335,14 @@ public:
+       D3D12_RESOURCE_STATES InitialState, const D3D12_CLEAR_VALUE *OptimizedClearValue,
+       ID3D12ProtectedResourceSession *pSession, REFIID riid, void **ppResource
+   ) {
+-    return E_NOTIMPL;
++    return CreateCommittedResource(
++        pHeapProps, HeapFlags, pDesc, InitialState, OptimizedClearValue, riid, ppResource
++    );
+   }
+ 
+   HRESULT STDMETHODCALLTYPE
+   CreateHeap1(const D3D12_HEAP_DESC *pDesc, ID3D12ProtectedResourceSession *pSession, REFIID riid, void **ppHeap) {
+-    return E_NOTIMPL;
++    return CreateHeap(pDesc, riid, ppHeap);
+   }
+ 
+   HRESULT STDMETHODCALLTYPE
+@@ -1158,7 +1351,7 @@ public:
+       const D3D12_CLEAR_VALUE *OptimizedClearValue, ID3D12ProtectedResourceSession *pSession, REFIID riid,
+       void **ppResource
+   ) {
+-    return E_NOTIMPL;
++    return CreateReservedResource(pDesc, InitialState, OptimizedClearValue, riid, ppResource);
+   }
+ 
+   D3D12_RESOURCE_ALLOCATION_INFO *STDMETHODCALLTYPE
+@@ -1230,6 +1423,8 @@ public:
+ 
+   HRESULT STDMETHODCALLTYPE
+   EnumerateMetaCommands(UINT *pCount, D3D12_META_COMMAND_DESC *pDescs) {
++    if (!pCount)
++      return E_INVALIDARG;
+     *pCount = 0;
+     return S_OK;
+   }
+@@ -1239,7 +1434,7 @@ public:
+       REFGUID id, D3D12_META_COMMAND_PARAMETER_STAGE Stage, UINT *pTotalSizeInBytes, UINT *pParameterCount,
+       D3D12_META_COMMAND_PARAMETER_DESC *pParameterDescs
+   ) {
+-    return E_NOTIMPL;
++    return E_INVALIDARG;
+   }
+ 
+   HRESULT STDMETHODCALLTYPE
+diff --git a/src/d3d12/d3d12_device.hpp b/src/d3d12/d3d12_device.hpp
+index b5ef8da..0e1fdfb 100644
+--- a/src/d3d12/d3d12_device.hpp
++++ b/src/d3d12/d3d12_device.hpp
+@@ -60,11 +60,27 @@ public:
+   virtual HRESULT Present(Presenter *presenter, ID3D12Resource *backbuffer, HANDLE hLantecyWaitable, double after) = 0;
+ };
+ 
+-class MTLD3D12Resource : public ID3D12Resource {
++class MTLD3D12Resource : public ID3D12Resource2 {
+ public:
+   Rc<Texture> texture;
+   Rc<Buffer> buffer;
+ 
++  HRESULT STDMETHODCALLTYPE
++  GetProtectedResourceSession(REFIID riid, void **ppSession) override {
++    if (ppSession)
++      *ppSession = nullptr;
++    return DXGI_ERROR_NOT_FOUND;
++  }
++
++  D3D12_RESOURCE_DESC1 *STDMETHODCALLTYPE
++  GetDesc1(D3D12_RESOURCE_DESC1 *__ret) override {
++    D3D12_RESOURCE_DESC desc;
++    static_cast<ID3D12Resource *>(this)->GetDesc(&desc);
++    *__ret = {};
++    memcpy(__ret, &desc, sizeof(desc));
++    return __ret;
++  }
++
+   virtual HRESULT STDMETHODCALLTYPE
+   CreateShaderResourceView(const D3D12_SHADER_RESOURCE_VIEW_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor) = 0;
+ 
+@@ -86,6 +102,9 @@ public:
+ 
+ class MTLD3D12Heap : public ID3D12Heap {
+ public:
++  virtual void AddRefPrivate() = 0;
++  virtual void ReleasePrivate() = 0;
++
+   WMT::Reference<WMT::Heap> heap;
+ };
+ 
+@@ -124,6 +143,7 @@ public:
+ 
+ class MTLD3D12QueryHeap : public ID3D12QueryHeap {
+ public:
++  std::shared_ptr<TimestampQueryResults> timestamps;
+   WMT::Reference<WMT::Buffer> query_heap;
+   uint64_t query_heap_address;
+   size_t query_count;
+@@ -170,7 +190,7 @@ public:
+   virtual void ReleasePrivate() = 0;
+ };
+ 
+-class MTLD3D12Device : public ID3D12Device5 {
++class MTLD3D12Device : public ID3D12Device9 {
+ public:
+   virtual WMT::Device GetMTLDevice() = 0;
+ 
+@@ -350,6 +370,9 @@ HRESULT ExtractEntireResourceViewDescription(const D3D12_RESOURCE_DESC &Resource
+ 
+ constexpr auto kDefaultShader4Component = 0b1'011'010'001'000;
+ 
++/// Pipelines are not serialized: hand out a small blob that games can store and give back, it is never read.
++HRESULT CreateEmptyCachedBlob(ID3DBlob **ppBlob);
++
+ HRESULT ValidateResourceStates(D3D12_RESOURCE_STATES State, const D3D12_HEAP_PROPERTIES *pHeapProps);
+ 
+ HRESULT ValidateResourceDescs(const D3D12_RESOURCE_DESC *pDesc, const D3D12_HEAP_PROPERTIES *pHeapProps);
+diff --git a/src/d3d12/d3d12_pipeline_compute.cpp b/src/d3d12/d3d12_pipeline_compute.cpp
+index 5bf5188..f9e6510 100644
+--- a/src/d3d12/d3d12_pipeline_compute.cpp
++++ b/src/d3d12/d3d12_pipeline_compute.cpp
+@@ -122,8 +122,7 @@ public:
+ 
+   virtual HRESULT STDMETHODCALLTYPE
+   GetCachedBlob(ID3DBlob **blob) {
+-    IMPLEMENT_ME
+-    return E_NOTIMPL;
++    return CreateEmptyCachedBlob(blob);
+   }
+ };
+ 
+diff --git a/src/d3d12/d3d12_pipeline_graphics.cpp b/src/d3d12/d3d12_pipeline_graphics.cpp
+index 00839f4..2528312 100644
+--- a/src/d3d12/d3d12_pipeline_graphics.cpp
++++ b/src/d3d12/d3d12_pipeline_graphics.cpp
+@@ -475,8 +475,7 @@ public:
+   virtual HRESULT
+   Initialize(const D3D12_GRAPHICS_PIPELINE_STATE_DESC *pDesc) {
+     if (pDesc->StreamOutput.NumEntries) {
+-      ERR("CreatePipelineState: SO not supported");
+-      return E_NOTIMPL;
++      WARN("CreatePipelineState: stream output is ignored");
+     }
+ 
+     if (pDesc->GS.pShaderBytecode) {
+@@ -656,8 +655,7 @@ public:
+ 
+   virtual HRESULT STDMETHODCALLTYPE
+   GetCachedBlob(ID3DBlob **blob) {
+-    IMPLEMENT_ME
+-    return E_NOTIMPL;
++    return CreateEmptyCachedBlob(blob);
+   }
+ 
+   virtual WMT::DepthStencilState
+@@ -718,8 +716,7 @@ public:
+   virtual HRESULT
+   Initialize(const D3D12_GRAPHICS_PIPELINE_STATE_DESC *pDesc) {
+     if (pDesc->StreamOutput.NumEntries) {
+-      ERR("CreatePipelineState: SO not supported");
+-      return E_NOTIMPL;
++      WARN("CreatePipelineState: stream output is ignored");
+     }
+ 
+     if (pDesc->HS.pShaderBytecode || pDesc->DS.pShaderBytecode) {
+@@ -954,8 +951,7 @@ public:
+   virtual HRESULT
+   Initialize(const D3D12_GRAPHICS_PIPELINE_STATE_DESC *pDesc) {
+     if (pDesc->StreamOutput.NumEntries) {
+-      ERR("CreatePipelineState: SO not supported");
+-      return E_NOTIMPL;
++      WARN("CreatePipelineState: stream output is ignored");
+     }
+ 
+     if (!pDesc->VS.pShaderBytecode || !pDesc->HS.pShaderBytecode || !pDesc->DS.pShaderBytecode) {
+diff --git a/src/d3d12/d3d12_query_heap.cpp b/src/d3d12/d3d12_query_heap.cpp
+index 75fef85..353b955 100644
+--- a/src/d3d12/d3d12_query_heap.cpp
++++ b/src/d3d12/d3d12_query_heap.cpp
+@@ -29,6 +29,11 @@ public:
+   Initialize(const D3D12_QUERY_HEAP_DESC *pDesc) {
+     query_count = pDesc->Count;
+ 
++    if (pDesc->Type == D3D12_QUERY_HEAP_TYPE_TIMESTAMP || pDesc->Type == D3D12_QUERY_HEAP_TYPE_COPY_QUEUE_TIMESTAMP) {
++      timestamps = std::make_shared<TimestampQueryResults>();
++      timestamps->values.resize(query_count);
++    }
++
+     /**
+     Two uint64_t are allocated for each occlusion query slot, one for binary occlusion.
+     We need to store both numerical and binary value because we implement `ResolveQueryData` as a blit, where
+diff --git a/src/d3d12/d3d12_resource_helper.cpp b/src/d3d12/d3d12_resource_helper.cpp
+index 402bcc9..902efef 100644
+--- a/src/d3d12/d3d12_resource_helper.cpp
++++ b/src/d3d12/d3d12_resource_helper.cpp
+@@ -18,9 +18,21 @@
+ 
+ #include "d3d12_device.hpp"
+ #include "util_bit.hpp"
++#include "../d3d10/d3d10_blob.hpp"
+ 
+ namespace dxmt {
+ 
++HRESULT
++CreateEmptyCachedBlob(ID3DBlob **ppBlob) {
++  if (!ppBlob)
++    return E_POINTER;
++  HRESULT hr = CreateBlobFromMalloc(16, ppBlob);
++  if (SUCCEEDED(hr))
++    memset((*ppBlob)->GetBufferPointer(), 0, 16);
++  return hr;
++}
++
++
+ template <>
+ HRESULT
+ ExtractEntireResourceViewDescription<D3D12_DEPTH_STENCIL_VIEW_DESC>(
+diff --git a/src/d3d12/d3d12_sampler.cpp b/src/d3d12/d3d12_sampler.cpp
+index 1299102..482d0ff 100644
+--- a/src/d3d12/d3d12_sampler.cpp
++++ b/src/d3d12/d3d12_sampler.cpp
+@@ -70,6 +70,17 @@ void
+ PopulateWMTSamplerInfo(WMT::Device Device, WMTSamplerInfo &InfoOut, D3D12_STATIC_SAMPLER_DESC const &Desc) {
+ 
+   InfoOut.lod_average = false;
++  switch (D3D12_DECODE_FILTER_REDUCTION(Desc.Filter)) {
++  case D3D12_FILTER_REDUCTION_TYPE_MINIMUM:
++    InfoOut.reduction_mode = WMTSamplerReductionModeMinimum;
++    break;
++  case D3D12_FILTER_REDUCTION_TYPE_MAXIMUM:
++    InfoOut.reduction_mode = WMTSamplerReductionModeMaximum;
++    break;
++  default:
++    InfoOut.reduction_mode = WMTSamplerReductionModeWeightedAverage;
++    break;
++  }
+   InfoOut.mip_filter = WMTSamplerMipFilterNotMipmapped;
+   // filter
+   if (D3D12_DECODE_MIN_FILTER(Desc.Filter)) { // LINEAR = 1
+@@ -137,6 +148,17 @@ void
+ PopulateWMTSamplerInfo(WMT::Device Device, WMTSamplerInfo &InfoOut, D3D12_SAMPLER_DESC const &Desc) {
+ 
+   InfoOut.lod_average = false;
++  switch (D3D12_DECODE_FILTER_REDUCTION(Desc.Filter)) {
++  case D3D12_FILTER_REDUCTION_TYPE_MINIMUM:
++    InfoOut.reduction_mode = WMTSamplerReductionModeMinimum;
++    break;
++  case D3D12_FILTER_REDUCTION_TYPE_MAXIMUM:
++    InfoOut.reduction_mode = WMTSamplerReductionModeMaximum;
++    break;
++  default:
++    InfoOut.reduction_mode = WMTSamplerReductionModeWeightedAverage;
++    break;
++  }
+   InfoOut.mip_filter = WMTSamplerMipFilterNotMipmapped;
+   // filter
+   if (D3D12_DECODE_MIN_FILTER(Desc.Filter)) { // LINEAR = 1
+diff --git a/src/d3d12/d3d12_swapchain.cpp b/src/d3d12/d3d12_swapchain.cpp
+index 021bcfe..1237ffa 100644
+--- a/src/d3d12/d3d12_swapchain.cpp
++++ b/src/d3d12/d3d12_swapchain.cpp
+@@ -741,42 +741,57 @@ public:
+   HRESULT
+   STDMETHODCALLTYPE
+   GetRestrictToOutput(IDXGIOutput **ppRestrictToOutput) final {
+-    IMPLEMENT_ME;
++    if (!ppRestrictToOutput)
++      return E_INVALIDARG;
++    *ppRestrictToOutput = nullptr;
++    return S_OK;
+   };
+ 
+   HRESULT
+   STDMETHODCALLTYPE
+   SetBackgroundColor(const DXGI_RGBA *pColor) final {
+-    IMPLEMENT_ME;
++    return S_OK;
+   };
+ 
+   HRESULT
+   STDMETHODCALLTYPE
+   GetBackgroundColor(DXGI_RGBA *pColor) final {
+-    IMPLEMENT_ME;
++    if (!pColor)
++      return E_INVALIDARG;
++    *pColor = {0, 0, 0, 1};
++    return S_OK;
+   };
+ 
+   HRESULT
+   STDMETHODCALLTYPE
+   SetRotation(DXGI_MODE_ROTATION Rotation) final {
+-    IMPLEMENT_ME;
++    return Rotation <= DXGI_MODE_ROTATION_IDENTITY ? S_OK : DXGI_ERROR_INVALID_CALL;
+   };
+ 
+   HRESULT
+   STDMETHODCALLTYPE
+   GetRotation(DXGI_MODE_ROTATION *pRotation) final {
+-    IMPLEMENT_ME;
++    if (!pRotation)
++      return E_INVALIDARG;
++    *pRotation = DXGI_MODE_ROTATION_IDENTITY;
++    return S_OK;
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+   SetSourceSize(UINT width, UINT height) override {
+-    IMPLEMENT_ME
++    if (!width || !height || width > desc_.Width || height > desc_.Height)
++      return E_INVALIDARG;
++    if (width != desc_.Width || height != desc_.Height)
++      WARN("SetSourceSize: ignored");
+     return S_OK;
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+   GetSourceSize(UINT *width, UINT *height) override {
+-    IMPLEMENT_ME
++    if (width)
++      *width = desc_.Width;
++    if (height)
++      *height = desc_.Height;
+     return S_OK;
+   };
+ 
+diff --git a/src/d3d12/d3d12_texture.cpp b/src/d3d12/d3d12_texture.cpp
+index acc9432..7982f4b 100644
+--- a/src/d3d12/d3d12_texture.cpp
++++ b/src/d3d12/d3d12_texture.cpp
+@@ -174,6 +174,7 @@ class MTLD3D12Texture : public MTLD3D12Pageable<MTLD3D12Resource> {
+   D3D12_RESOURCE_DESC desc_;
+   D3D12_HEAP_PROPERTIES heap_props_;
+   D3D12_HEAP_FLAGS heap_flags_;
++  Com<MTLD3D12Heap, false> heap_; // a placed resource keeps its heap resident after the app releases the heap
+ 
+ public:
+   MTLD3D12Texture(MTLD3D12Device *pDevice) : MTLD3D12Pageable<MTLD3D12Resource>(pDevice) {}
+@@ -221,6 +222,7 @@ public:
+     Flags<TextureAllocationFlag> flags = {};
+     if (pHeap) {
+       texture->rename(texture->allocate(flags, pHeap->heap, HeapOffset));
++      heap_ = pHeap;
+     } else {
+       texture->rename(texture->allocate(flags));
+       device_->RegisterResidency(texture->current()->texture());
+@@ -243,7 +245,8 @@ public:
+     *ppvObject = nullptr;
+ 
+     if (riid == __uuidof(IUnknown) || riid == __uuidof(ID3D12Object) || riid == __uuidof(ID3D12DeviceChild) ||
+-        riid == __uuidof(ID3D12Pageable) || riid == __uuidof(ID3D12Resource)) {
++        riid == __uuidof(ID3D12Pageable) || riid == __uuidof(ID3D12Resource) ||
++        riid == __uuidof(ID3D12Resource1) || riid == __uuidof(ID3D12Resource2)) {
+       *ppvObject = ref(this);
+       return S_OK;
+     }
+@@ -521,7 +524,7 @@ public:
+       return E_INVALIDARG;
+     }
+ 
+-    ResourceMinLODClamp = FLOAT((INT)ResourceMinLODClamp - view_descriptor.firstMiplevel);
++    ResourceMinLODClamp = ResourceMinLODClamp - FLOAT(view_descriptor.firstMiplevel);
+ 
+     return Heap->AddShaderResourceView(Index, texture.ptr(), View, ResourceMinLODClamp);
+   };
+@@ -666,14 +669,14 @@ public:
+       view_descriptor.miplevelCount = 1;
+       view_descriptor.firstArraySlice = ViewDesc.Texture1DArray.FirstArraySlice;
+       view_descriptor.arraySize =
+-          ViewDesc.Texture1DArray.ArraySize == ~0u ? texture->arrayLength() : ViewDesc.Texture1DArray.ArraySize;
++          std::min<UINT>(ViewDesc.Texture1DArray.ArraySize, texture->arrayLength() - ViewDesc.Texture1DArray.FirstArraySlice);
+       RenderTargetDesc.RenderTargetArrayLength = view_descriptor.arraySize;
+       View = texture->createView(view_descriptor);
+       break;
+     }
+     case D3D12_RTV_DIMENSION_TEXTURE2D: {
+       if (ViewDesc.Texture2D.PlaneSlice)
+-        IMPLEMENT_ME
++        return E_INVALIDARG;
+       view_descriptor.type = WMTTextureType2D;
+       view_descriptor.firstMiplevel = ViewDesc.Texture2D.MipSlice;
+       view_descriptor.miplevelCount = 1;
+@@ -684,13 +687,13 @@ public:
+     }
+     case D3D12_RTV_DIMENSION_TEXTURE2DARRAY: {
+       if (ViewDesc.Texture2DArray.PlaneSlice)
+-        IMPLEMENT_ME
++        return E_INVALIDARG;
+       view_descriptor.type = WMTTextureType2DArray;
+       view_descriptor.firstMiplevel = ViewDesc.Texture2DArray.MipSlice;
+       view_descriptor.miplevelCount = 1;
+       view_descriptor.firstArraySlice = ViewDesc.Texture2DArray.FirstArraySlice;
+       view_descriptor.arraySize =
+-          ViewDesc.Texture2DArray.ArraySize == ~0u ? texture->arrayLength() : ViewDesc.Texture2DArray.ArraySize;
++          std::min<UINT>(ViewDesc.Texture2DArray.ArraySize, texture->arrayLength() - ViewDesc.Texture2DArray.FirstArraySlice);
+       RenderTargetDesc.RenderTargetArrayLength = view_descriptor.arraySize;
+       View = texture->createView(view_descriptor);
+       break;
+@@ -710,7 +713,7 @@ public:
+       view_descriptor.miplevelCount = 1;
+       view_descriptor.firstArraySlice = ViewDesc.Texture2DMSArray.FirstArraySlice;
+       view_descriptor.arraySize =
+-          ViewDesc.Texture2DMSArray.ArraySize == ~0u ? texture->arrayLength() : ViewDesc.Texture2DMSArray.ArraySize;
++          std::min<UINT>(ViewDesc.Texture2DMSArray.ArraySize, texture->arrayLength() - ViewDesc.Texture2DMSArray.FirstArraySlice);
+       RenderTargetDesc.RenderTargetArrayLength = view_descriptor.arraySize;
+       View = texture->createView(view_descriptor);
+       break;
+@@ -784,7 +787,7 @@ public:
+       view_descriptor.miplevelCount = 1;
+       view_descriptor.firstArraySlice = ViewDesc.Texture1DArray.FirstArraySlice;
+       view_descriptor.arraySize =
+-          ViewDesc.Texture1DArray.ArraySize == ~0u ? texture->arrayLength() : ViewDesc.Texture1DArray.ArraySize;
++          std::min<UINT>(ViewDesc.Texture1DArray.ArraySize, texture->arrayLength() - ViewDesc.Texture1DArray.FirstArraySlice);
+       RenderTargetDesc.RenderTargetArrayLength = view_descriptor.arraySize;
+       View = texture->createView(view_descriptor);
+       break;
+@@ -804,7 +807,7 @@ public:
+       view_descriptor.miplevelCount = 1;
+       view_descriptor.firstArraySlice = ViewDesc.Texture2DArray.FirstArraySlice;
+       view_descriptor.arraySize =
+-          ViewDesc.Texture2DArray.ArraySize == ~0u ? texture->arrayLength() : ViewDesc.Texture2DArray.ArraySize;
++          std::min<UINT>(ViewDesc.Texture2DArray.ArraySize, texture->arrayLength() - ViewDesc.Texture2DArray.FirstArraySlice);
+       RenderTargetDesc.RenderTargetArrayLength = view_descriptor.arraySize;
+       View = texture->createView(view_descriptor);
+       break;
+@@ -824,7 +827,7 @@ public:
+       view_descriptor.miplevelCount = 1;
+       view_descriptor.firstArraySlice = ViewDesc.Texture2DMSArray.FirstArraySlice;
+       view_descriptor.arraySize =
+-          ViewDesc.Texture2DMSArray.ArraySize == ~0u ? texture->arrayLength() : ViewDesc.Texture2DMSArray.ArraySize;
++          std::min<UINT>(ViewDesc.Texture2DMSArray.ArraySize, texture->arrayLength() - ViewDesc.Texture2DMSArray.FirstArraySlice);
+       RenderTargetDesc.RenderTargetArrayLength = view_descriptor.arraySize;
+       View = texture->createView(view_descriptor);
+       break;
+@@ -845,7 +848,10 @@ public:
+       UINT *TotalTileCount, D3D12_PACKED_MIP_INFO *PackedMipInfo, D3D12_TILE_SHAPE *StandardTitleShape,
+       UINT *SubresourceTilingCount, UINT FirstSubresourceTiling, D3D12_SUBRESOURCE_TILING *SubresourceTilings
+   ) {
+-    IMPLEMENT_ME
++    if (TotalTileCount)
++      *TotalTileCount = 0;
++    if (SubresourceTilingCount)
++      *SubresourceTilingCount = 0;
+   };
+ };
+ 
+diff --git a/src/dxmt/dxmt_command_queue.cpp b/src/dxmt/dxmt_command_queue.cpp
+index 89ffc37..3e87b50 100644
+--- a/src/dxmt/dxmt_command_queue.cpp
++++ b/src/dxmt/dxmt_command_queue.cpp
+@@ -38,8 +38,6 @@ CommandQueue::CommandQueue(WMT::Device device) :
+     finishThread([this]() { this->WaitForFinishThread(); }),
+     device(device),
+     commandQueue(device.newCommandQueue(kCommandChunkCount)),
+-    shared_event_listener(SharedEventListener_create()),
+-    event_listener_thread([this]() { SharedEventListener_start(this->shared_event_listener); }),
+     staging_allocator({
+         device, WMTResourceOptionCPUCacheModeWriteCombined | WMTResourceHazardTrackingModeUntracked |
+                     WMTResourceStorageModeManaged, false
+@@ -79,14 +77,25 @@ CommandQueue::~CommandQueue() {
+   ready_for_encode.notify_one();
+   ready_for_commit++;
+   ready_for_commit.notify_one();
+-  SharedEventListener_destroy(shared_event_listener);
++  if (event_listener_thread.joinable()) {
++    // Stopping a run loop that is not running yet has no effect and the thread
++    // would never finish. This event is set from inside the run loop, after
++    // every notification that was already due.
++    if (HANDLE running = CreateEventW(nullptr, FALSE, FALSE, nullptr)) {
++      MTLSharedEvent_setWin32EventAtValue(event, shared_event_listener, running, 0);
++      WaitForSingleObject(running, INFINITE);
++      CloseHandle(running);
++    }
++    SharedEventListener_destroy(shared_event_listener);
++  }
+   encodeThread.join();
+   finishThread.join();
+   for (unsigned i = 0; i < kCommandChunkCount; i++) {
+     auto &chunk = chunks[i];
+     chunk.reset();
+   };
+-  event_listener_thread.join();
++  if (event_listener_thread.joinable())
++    event_listener_thread.join();
+   TRACE("Destructed command queue");
+ }
+ 
+diff --git a/src/dxmt/dxmt_command_queue.hpp b/src/dxmt/dxmt_command_queue.hpp
+index e109af7..59c6c6b 100644
+--- a/src/dxmt/dxmt_command_queue.hpp
++++ b/src/dxmt/dxmt_command_queue.hpp
+@@ -37,6 +37,7 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstdlib>
++#include <mutex>
+ #include <span>
+ 
+ namespace dxmt {
+@@ -177,8 +178,11 @@ private:
+   WMT::Device device;
+   WMT::Reference<WMT::CommandQueue> commandQueue;
+ 
+-  obj_handle_t shared_event_listener;
++  // Started on first use: stopping a run loop that is not running yet has no
++  // effect, so a device destroyed right after creation would never finish.
++  obj_handle_t shared_event_listener = 0;
+   dxmt::thread event_listener_thread;
++  std::once_flag event_listener_once;
+ 
+   friend class CommandChunk;
+   uint64_t
+@@ -239,6 +243,10 @@ public:
+   };
+ 
+   obj_handle_t GetSharedEventListener() {
++    std::call_once(event_listener_once, [this]() {
++      shared_event_listener = SharedEventListener_create();
++      event_listener_thread = dxmt::thread([this]() { SharedEventListener_start(this->shared_event_listener); });
++    });
+     return shared_event_listener;
+   }
+ 
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index c40ae16..6b150ee 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -217,6 +217,10 @@ struct RenderEncoderData : EncoderData {
+   bool use_emulated_so = 0;
+   TileBarrierPSOKey tile_barrier_pso_key = {};
+   WMT::RenderPipelineState last_pso = {};
++  /* pipeline of the current draws that is still compiling (MTLCompiledGraphicsPipeline), or null */
++  void *pending_pso = nullptr;
++  /* every attachment has been drawn to in each of the last frames, so what is missing now is drawn again soon */
++  bool is_live_view = false;
+ };
+ 
+ struct ComputeEncoderData : EncoderData {
+@@ -574,6 +578,8 @@ public:
+   template <PipelineStage stage, PipelineKind kind>
+   void
+   makeResident(Buffer *buffer, bool read = true, bool write = false) {
++    if (!read && !write) // e.g. a shader only touches the counter of the uav
++      return;
+     auto allocation = buffer->current();
+     uint64_t encoder_id = currentEncoder()->id;
+     DXMT_RESOURCE_RESIDENCY requested = GetResidencyMask<kind>(stage, read, write);
+@@ -584,6 +590,8 @@ public:
+   template <PipelineStage stage, PipelineKind kind>
+   void
+   makeResident(Buffer *buffer, uint64_t viewId, bool read = true, bool write = false) {
++    if (!read && !write)
++      return;
+     auto allocation = buffer->current();
+     uint64_t encoder_id = currentEncoder()->id;
+     DXMT_RESOURCE_RESIDENCY requested = GetResidencyMask<kind>(stage, read, write);
+@@ -594,6 +602,8 @@ public:
+   template <PipelineStage stage, PipelineKind kind>
+   void
+   makeResident(Texture *texture, uint64_t viewId, bool read = true, bool write = false) {
++    if (!read && !write)
++      return;
+     auto allocation = texture->current();
+     uint64_t encoder_id = currentEncoder()->id;
+     DXMT_RESOURCE_RESIDENCY requested = GetResidencyMask<kind>(stage, read, write);
+@@ -788,6 +798,8 @@ public:
+   $$setEncodingContext(uint64_t seq_id, uint64_t frame_id);
+ 
+   void bumpVisibilityResultOffset();
++
++  bool hasActiveVisibilityQuery() const { return active_visibility_query_count_ != 0; }
+   void beginVisibilityResultQuery(Rc<VisibilityResultQuery> &&query);
+   void endVisibilityResultQuery(Rc<VisibilityResultQuery> &&query);
+   void
+diff --git a/src/dxmt/dxmt_tasks.hpp b/src/dxmt/dxmt_tasks.hpp
+index 6762d47..be0e3fe 100644
+--- a/src/dxmt/dxmt_tasks.hpp
++++ b/src/dxmt/dxmt_tasks.hpp
+@@ -56,7 +56,12 @@ template <typename Task> task_scheduler<Task>::task_scheduler() {
+ }
+ 
+ template <typename Task> task_scheduler<Task>::~task_scheduler() {
+-  destroyed.store(true);
++  {
++    // A worker that has checked `destroyed` but is not asleep yet would miss the
++    // notification and never exit. The mutex closes that gap.
++    std::unique_lock<dxmt::mutex> lock(worker_mutex_);
++    destroyed.store(true);
++  }
+   worker_cond_.notify_all();
+ 
+   for (auto &worker : workers_) {
+diff --git a/src/dxmt/dxmt_texture.hpp b/src/dxmt/dxmt_texture.hpp
+index ba57499..383fde7 100644
+--- a/src/dxmt/dxmt_texture.hpp
++++ b/src/dxmt/dxmt_texture.hpp
+@@ -291,6 +291,17 @@ public:
+ 
+   Texture(unsigned bytes_per_image, unsigned bytes_per_row, const WMTTextureInfo &info, WMT::Device device);
+ 
++  /* Encoding thread only. Returns true if the texture has been a render target in each of the last frames
++   * (every other frame counts too, for pairs that are swapped). */
++  bool
++  markRenderedInFrame(uint64_t frame) {
++    if (frame != rendered_frame_) {
++      rendered_run_ = frame - rendered_frame_ <= 2 ? rendered_run_ + 1 : 1;
++      rendered_frame_ = frame;
++    }
++    return rendered_run_ >= 8;
++  }
++
+ private:
+   void prepareAllocationViews(TextureAllocation* allocation);
+ 
+@@ -300,6 +311,8 @@ private:
+ 
+   Rc<TextureAllocation> current_;
+   uint32_t version_ = 0;
++  uint32_t rendered_run_ = 0;
++  uint64_t rendered_frame_ = 0;
+   std::atomic<uint32_t> refcount_ = {0u};
+ 
+   small_vector<TextureViewDescriptor, 4> viewDescriptors_;
+diff --git a/src/winemetal/Metal.hpp b/src/winemetal/Metal.hpp
+index 8224a0c..267d15d 100644
+--- a/src/winemetal/Metal.hpp
++++ b/src/winemetal/Metal.hpp
+@@ -664,6 +664,11 @@ public:
+     return LogContainer{MTLCommandBuffer_logs(handle)};
+   }
+ 
++  uint64_t
++  gpuStartTime() {
++    return MTLCommandBuffer_property(handle, WMTCommandBufferPropertyGPUStartTime);
++  }
++
+   uint64_t
+   gpuEndTime() {
+     return MTLCommandBuffer_property(handle, WMTCommandBufferPropertyGPUEndTime);
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index 2776e47..b2b5b1c 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -193,6 +193,12 @@ _MTLDevice_newSamplerState(void *obj) {
+   sampler_desc.lodAverage = info->lod_average;
+   sampler_desc.normalizedCoordinates = info->normalized_coords;
+   sampler_desc.supportArgumentBuffers = info->support_argument_buffers;
++#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
++  if (info->reduction_mode != WMTSamplerReductionModeWeightedAverage) {
++    if (@available(macOS 26.0, *))
++      sampler_desc.reductionMode = (MTLSamplerReductionMode)info->reduction_mode;
++  }
++#endif
+ 
+   id<MTLSamplerState> sampler = [device newSamplerStateWithDescriptor:sampler_desc];
+   info->gpu_resource_id = info->support_argument_buffers ? [sampler gpuResourceID]._impl : 0;
+diff --git a/src/winemetal/winemetal.h b/src/winemetal/winemetal.h
+index 97fffc7..a7cecc7 100644
+--- a/src/winemetal/winemetal.h
++++ b/src/winemetal/winemetal.h
+@@ -240,6 +240,12 @@ enum WMTCompareFunction : uint8_t {
+   WMTCompareFunctionAlways = 7,
+ };
+ 
++enum WMTSamplerReductionMode : uint8_t {
++  WMTSamplerReductionModeWeightedAverage = 0,
++  WMTSamplerReductionModeMinimum = 1,
++  WMTSamplerReductionModeMaximum = 2,
++};
++
+ struct WMTSamplerInfo {
+   enum WMTSamplerMinMagFilter min_filter;
+   enum WMTSamplerMinMagFilter mag_filter;
+@@ -255,6 +261,7 @@ struct WMTSamplerInfo {
+   bool normalized_coords;
+   bool lod_average;
+   bool support_argument_buffers;
++  enum WMTSamplerReductionMode reduction_mode;
+   uint64_t gpu_resource_id; // out
+ };
+ 
