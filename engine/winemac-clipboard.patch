@@ -1,0 +1,229 @@
+Wine의 맥 클립보드에서 WinRunner에 필요한 세 가지를 고친다.
+
+1. 맥에서 복사한 파일: 윈도우 프로그램은 맥 파일을 읽지 못하므로(Sources/Core/Isolation.swift) 붙여 넣어도 열 수 없는
+   \\?\unix\ 경로만 받았다. 앱이 그 파일을 C:\winrunner\clipboard\<클립보드 번호>\<순서>에 복사해 두고(Sources/Core/MacShare.swift)
+   여기서는 그 경로를 대신 준다. 복사해 둔 것이 없고 읽을 수도 없으면 아무것도 주지 않는다. 끌어다 놓은 것에는 쓰지 않는다.
+2. Finder에서 복사한 이름처럼 자모가 풀린 한글을 글자로 모은다. 그대로 두면 윈도우 프로그램에서 'ㅎㅏㄴ'처럼 보인다.
+3. AppKit은 그림을 위에서 아래로 적는다(높이가 음수). 윈도우는 클립보드에 그런 그림을 두지 않아 뒤집어 놓는다.
+
+시험은 engine/tests/clipboard.c.
+
+--- a/dlls/winemac.drv/clipboard.c
++++ b/dlls/winemac.drv/clipboard.c
+@@ -27,6 +27,11 @@
+ #endif
+ 
+ #include "config.h"
++
++#include <dirent.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
+ #include "macdrv.h"
+ 
+ 
+@@ -192,6 +197,7 @@
+ static unsigned int last_get_seqno;
+ static WINE_CLIPFORMAT **current_mac_formats;
+ static unsigned int nb_current_mac_formats;
++static int rendered_change_count = -1;  /* the pasteboard being rendered, -1 for dragged data */
+ 
+ 
+ /**************************************************************************
+@@ -503,6 +509,37 @@
+ 
+ 
+ /**************************************************************************
++ *              make_dib_bottom_up
++ *
++ *  AppKit writes top-down bitmaps.  Windows itself never puts those on the
++ *  clipboard and many programs don't expect a negative height.
++ */
++static void make_dib_bottom_up(BITMAPINFO *info, CFIndex len, CFIndex offset)
++{
++    BITMAPINFOHEADER *header = &info->bmiHeader;
++    CFIndex stride, height, i;
++    BYTE *bits = (BYTE *)info + offset, *line;
++
++    if (len < sizeof(*header) || header->biSize < sizeof(*header) || header->biHeight >= 0) return;
++    if (header->biCompression != BI_RGB && header->biCompression != BI_BITFIELDS) return;
++    if (header->biWidth <= 0 || header->biHeight == INT_MIN || header->biBitCount > 32) return;
++    height = -(CFIndex)header->biHeight;
++    stride = ((CFIndex)header->biWidth * header->biBitCount + 31) / 32 * 4;
++    if (offset < (CFIndex)header->biSize || offset > len || !stride || height > (len - offset) / stride) return;
++    if (!(line = malloc(stride))) return;
++    for (i = 0; i < height / 2; i++)
++    {
++        BYTE *top = bits + i * stride, *bottom = bits + (height - 1 - i) * stride;
++        memcpy(line, top, stride);
++        memcpy(top, bottom, stride);
++        memcpy(bottom, line, stride);
++    }
++    free(line);
++    header->biHeight = height;
++}
++
++
++/**************************************************************************
+  *              import_bmp_to_dib
+  *
+  *  Import BMP data, converting to CF_DIB or CF_DIBV5 format.  This just
+@@ -524,6 +561,7 @@
+         {
+             memcpy(ret, bmi, len);
+             *ret_size = len;
++            make_dib_bottom_up(ret, len, (CFIndex)bfh->bfOffBits - sizeof(*bfh));
+         }
+     }
+ 
+@@ -581,6 +619,36 @@
+ 
+ 
+ /**************************************************************************
++ *              get_handed_over_file
++ *
++ *  Programs can't read the user's Mac files.  WinRunner copies the files the
++ *  user copied in a Mac app to C:\winrunner\clipboard\<change count>\<index>,
++ *  and works in <change count>.new until all of them are there.
++ */
++static char *get_handed_over_file(CFIndex index)
++{
++    const char *prefix = getenv("WINEPREFIX");
++    char dir[PATH_MAX], work[PATH_MAX], *ret = NULL;
++    struct dirent *entry;
++    struct stat st;
++    DIR *files;
++    int i;
++
++    if (!prefix || rendered_change_count == -1) return NULL;
++    snprintf(work, sizeof(work), "%s/drive_c/winrunner/clipboard/%d.new", prefix, rendered_change_count);
++    for (i = 0; !index && i < 60 && !stat(work, &st); i++) usleep(50000);
++
++    if (snprintf(dir, sizeof(dir), "%s/drive_c/winrunner/clipboard/%d/%ld", prefix,
++                 rendered_change_count, (long)index) >= sizeof(dir)) return NULL;
++    if (!(files = opendir(dir))) return NULL;
++    while (!ret && (entry = readdir(files)))
++        if (entry->d_name[0] != '.' && asprintf(&ret, "%s/%s", dir, entry->d_name) == -1) ret = NULL;
++    closedir(files);
++    return ret;
++}
++
++
++/**************************************************************************
+  *              import_nsfilenames_to_hdrop
+  *
+  *  Import NSFilenamesPboardType data, converting the property-list-
+@@ -642,16 +710,22 @@
+     for (i = 0; i < count; i++)
+     {
+         CFStringRef name = (CFStringRef)CFArrayGetValueAtIndex(names, i);
++        char *copy;
++
+         if (!CFStringGetFileSystemRepresentation(name, buffer, len))
+         {
+             WARN("failed to get file-system representation for %s\n", debugstr_cf(name));
+             goto done;
+         }
+-        if (ntdll_get_dos_file_name( buffer, &paths[i], FILE_OPEN ))
++        copy = get_handed_over_file(i);
++        /* No data is better than a path the program can't open, and it may be asked for again later. */
++        if ((!copy && access(buffer, R_OK)) || ntdll_get_dos_file_name( copy ? copy : buffer, &paths[i], FILE_OPEN ))
+         {
+             WARN("failed to get DOS path for %s\n", debugstr_a(buffer));
++            free(copy);
+             goto done;
+         }
++        free(copy);
+     }
+ 
+     len = 1; /* for the terminating null */
+@@ -692,6 +766,30 @@
+ 
+ 
+ /**************************************************************************
++ *              compose_hangul
++ *
++ *  Mac file names, and text copied from them, have each Korean syllable split
++ *  into its letters.  Windows programs draw those letters one by one.
++ */
++static size_t compose_hangul(WCHAR *text, size_t len)
++{
++    size_t i, j;
++
++    for (i = j = 0; i < len; i++)
++    {
++        WCHAR ch = text[i];
++        if (ch >= 0x1100 && ch <= 0x1112 && i + 1 < len && text[i + 1] >= 0x1161 && text[i + 1] <= 0x1175)
++        {
++            ch = 0xac00 + ((ch - 0x1100) * 21 + text[++i] - 0x1161) * 28;
++            if (i + 1 < len && text[i + 1] >= 0x11a8 && text[i + 1] <= 0x11c2) ch += text[++i] - 0x11a7;
++        }
++        text[j++] = ch;
++    }
++    return j;
++}
++
++
++/**************************************************************************
+  *              import_utf8_to_unicodetext
+  *
+  *  Import a UTF-8 string, converting the string to CF_UNICODETEXT.
+@@ -728,7 +826,7 @@
+         {
+             DWORD dst_size;
+             RtlUTF8ToUnicodeN(ret, j * sizeof(WCHAR), &dst_size, dst, j);
+-            *ret_size = dst_size;
++            *ret_size = compose_hangul(ret, dst_size / sizeof(WCHAR)) * sizeof(WCHAR);
+         }
+ 
+         free(dst);
+@@ -774,7 +872,8 @@
+             if (src[i] == '\r' && (i + 1 >= src_len || src[i + 1] != '\n'))
+                 dst[j++] = '\n';
+         }
+-        dst[j] = 0;
++        dst[j++] = 0;
++        *ret_size = compose_hangul(dst, j) * sizeof(WCHAR);
+     }
+ 
+     return dst;
+@@ -1275,7 +1374,9 @@
+         if (pasteboard_data)
+         {
+             struct set_clipboard_params params = { 0 };
++            rendered_change_count = macdrv_get_pasteboard_change_count();
+             params.data = current_mac_formats[i]->import_func(pasteboard_data, &params.size);
++            rendered_change_count = -1;
+             CFRelease(pasteboard_data);
+             if (!params.data) continue;
+             NtUserSetClipboardData(id, 0, &params);
+--- a/dlls/winemac.drv/cocoa_clipboard.m
++++ b/dlls/winemac.drv/cocoa_clipboard.m
+@@ -75,6 +75,17 @@
+ }
+ 
+ /***********************************************************************
++ *              macdrv_get_pasteboard_change_count
++ */
++int macdrv_get_pasteboard_change_count(void)
++{
++    __block int ret;
++
++    OnMainThread(^{ ret = [[NSPasteboard generalPasteboard] changeCount]; });
++    return ret;
++}
++
++/***********************************************************************
+  *              macdrv_copy_pasteboard_types
+  *
+  * Returns an array of UTI strings for the types of data available on
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -531,6 +531,7 @@
+ extern CFDataRef macdrv_copy_pasteboard_data(CFTypeRef pasteboard, CFStringRef type);
+ extern bool macdrv_is_pasteboard_owner(WineWindow *window);
+ extern bool macdrv_has_pasteboard_changed(void);
++extern int macdrv_get_pasteboard_change_count(void);
+ extern void macdrv_clear_pasteboard(WineWindow *window);
+ extern bool macdrv_set_pasteboard_data(CFStringRef type, CFDataRef data, WineWindow *window);
+ 

@@ -119,6 +119,8 @@ done
 for fix in notepad-ansi-tail win32u-menu-lock-copy ntdll-msync-remove-wait ntdll-thread-pool-load; do
   patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
 done
+# 맥에서 복사한 파일을 윈도우 프로그램에 붙일 수 있게 하고, 자모가 풀린 한글과 위아래가 거꾸로 적힌 그림을 바로잡는다.
+patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-clipboard.patch"
 mkdir -p "$work/inotify/sys"
 cp "$downloads/libinotify-20240724.h" "$work/inotify/sys/inotify.h"
 ln -s "$base/Wine Devel.app/Contents/Resources/wine/lib/libinotify.0.dylib" "$work/inotify/libinotify.dylib"

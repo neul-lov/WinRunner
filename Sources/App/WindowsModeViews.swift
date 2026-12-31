@@ -216,7 +216,7 @@ struct DesktopView: View {
             let folder = files.userFolder("Desktop")
             Button("새 폴더") { mode.attempt { try files.create(folder: true, named: "새 폴더", in: folder) } }
             Button("새 텍스트 문서") { mode.attempt { try files.create(folder: false, named: "새 텍스트 문서.txt", in: folder) } }
-            Button("붙여넣기") { mode.paste(into: folder) }.disabled(mode.clipboard == nil)
+            Button("붙여넣기") { mode.paste(into: folder) }
             Divider()
             Button("맥에서 파일 가져오기…") { mode.importFromMac(into: folder) }
             Button("새로 고침") { mode.filesChanged() }

@@ -275,7 +275,8 @@ public struct BottleFiles: Sendable {
         // 사용자 폴더와 그 안의 바탕 화면, 문서 같은 폴더도 없어지면 프로그램이 파일을 저장하지 못한다.
         let parts = path.split(separator: "/")
         let isUserFolder = parts.first == "users" && (parts.count == 2 || parts.count == 3 &&
-            ["desktop", "documents", "downloads", "pictures", "music", "videos", "appdata"].contains(parts[2]))
+            ["desktop", "documents", "downloads", "pictures", "music", "videos", "appdata"].contains(parts[2])
+            || parts.count == 4 && parts[2] == "desktop" && parts[3].precomposedStringWithCanonicalMapping == MacShare.folderName)
         if parent.path == drive.deletingLastPathComponent().path || locked.contains(path) || path.hasPrefix("windows/") || isUserFolder {
             throw CocoaError(.fileWriteNoPermission, userInfo: [NSLocalizedDescriptionKey: "윈도우가 쓰는 폴더라서 바꿀 수 없습니다."])
         }

@@ -133,7 +133,7 @@ struct ExplorerView: View {
                 Divider().frame(height: 18)
                 ToolButton("scissors", "잘라내기", enabled: !model.selection.isEmpty) { mode.clipboard = (model.selected, true) }
                 ToolButton("doc.on.doc", "복사", enabled: !model.selection.isEmpty) { mode.clipboard = (model.selected, false) }
-                ToolButton("clipboard", "붙여넣기", enabled: mode.clipboard != nil) { mode.paste(into: model.folder) }
+                ToolButton("clipboard", "붙여넣기") { mode.paste(into: model.folder) }
                 ToolButton("character.cursor.ibeam", "이름 바꾸기", enabled: model.selection.count == 1) { model.renaming = model.selection.first }
                 ToolButton("trash", "맥 휴지통으로 옮기기", enabled: !model.selection.isEmpty) { mode.trash(model.selected) }
                 Divider().frame(height: 18)
@@ -218,6 +218,7 @@ struct ExplorerView: View {
                 place(ExplorerModel.name(of: URL(filePath: name)), symbol, model.files.userFolder(name), theme)
             }
             Rectangle().fill(theme.line).frame(height: 1).padding(.vertical, 6)
+            place(MacShare.folderName, "folder.badge.person.crop", MacShare(files: model.files).sharedFolder, theme)
             place("로컬 디스크 (C:)", "internaldrive", model.files.drive, theme)
             Spacer()
         }
@@ -273,7 +274,7 @@ struct ExplorerView: View {
             Button("새 폴더") { model.create(folder: true) }
             Button("새 텍스트 문서") { model.create(folder: false) }
             Divider()
-            Button("붙여넣기") { mode.paste(into: model.folder) }.disabled(mode.clipboard == nil)
+            Button("붙여넣기") { mode.paste(into: model.folder) }
             Button("맥에서 파일 가져오기…") { mode.importFromMac(into: model.folder) }
             Button("새로 고침") { model.reload() }
         }
@@ -310,9 +311,13 @@ private extension BottleFiles.Order.Key {
 
 extension WindowsMode {
     func paste(into folder: URL) {
-        guard let files, let clipboard else { return }
-        let (urls, moving) = clipboard
-        if moving { self.clipboard = nil } // 두 번 붙여넣지 않게 먼저 비운다.
+        guard let (urls, moving) = ownClipboard else { return pasteFromBoard(into: folder) }
+        if moving { clipboard = nil } // 두 번 붙여넣지 않게 먼저 비운다.
+        paste(urls, moving: moving, into: folder)
+    }
+
+    func paste(_ urls: [URL], moving: Bool, into folder: URL) {
+        guard let files else { return }
         // 게임 폴더처럼 큰 것을 복사하는 동안에도 화면이 멈추지 않게 뒤에서 한다.
         let work = begin(moving ? "옮기는 중…" : "복사하는 중…", name: moving ? "파일 옮기기" : "파일 복사")
         Task {
