@@ -15,7 +15,7 @@ final class TaskManagerModel {
     enum Column: String { case name = "이름", status = "상태", cpu = "CPU", memory = "메모리", disk = "디스크", gpu = "GPU", pid = "PID", user = "사용자 이름", threads = "스레드", bits = "아키텍처", path = "경로" }
     enum Selection: Hashable { case group(String), process(WindowsProcess.ID) }
     /// 끝내기 전에 한 번 더 묻는 것
-    enum Question: Equatable { case system(name: String, [WindowsProcess.ID]), everything }
+    enum Question: Equatable { case system(name: String, [WindowsProcess.ID]), everything, app }
 
     var page: Page
     var query = ""
@@ -33,7 +33,13 @@ final class TaskManagerModel {
     private(set) var ending = Set<WindowsProcess.ID>()
     static let points = 60
 
+    /// WinRunner가 멈춰 지킴이가 직접 연 창인지, 그 뒤에 WinRunner가 다시 답했는지, 지킴이 창에 알릴 말
+    var isAlone: Bool { mode?.keeper != nil }
+    private(set) var isAppAnswering = false
+    private(set) var notice: String?
+
     @ObservationIgnored private weak var mode: WindowsMode?
+    @ObservationIgnored private let runner: WineRunner
     @ObservationIgnored private let monitor: TaskMonitor
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var hung = Set<BottleWindow.ID>()
@@ -43,6 +49,7 @@ final class TaskManagerModel {
 
     init(runner: WineRunner, mode: WindowsMode) {
         self.mode = mode
+        self.runner = runner
         monitor = TaskMonitor(runner: runner)
         page = Page(rawValue: mode.settings.tasksPage) ?? .processes
         loop = Task { [weak self] in
@@ -63,6 +70,7 @@ final class TaskManagerModel {
     }
 
     private var isShown: Bool {
+        if isAlone { return true }
         guard let mode, mode.isOn, !mode.isLocked else { return false }
         return mode.shellWindows.contains { if case .tasks(let model) = $0.kind { model === self && !$0.isMinimizedInMode } else { false } }
     }
@@ -81,13 +89,18 @@ final class TaskManagerModel {
         let names = await monitor.gameNames(Set(new.processes.map(\.path)))
         guard !Task.isCancelled else { return }
         // Wine이 막 켜지는 동안에는 도우미가 늦게 준비된다.
-        let silent = ProcessInfo.processInfo.systemUptime - heard > (mode.isHelperReady ? 6 : 25)
+        let silent = !isAlone && ProcessInfo.processInfo.systemUptime - heard > (mode.isHelperReady ? 6 : 25)
         if isWineSilent != silent { isWineSilent = silent }
         snapshot = new
         ending.formIntersection(new.processes.map(\.id))
         let alive = Set(new.processes.map { $0.path.lowercased() })
         // 도우미가 멈추면 창 목록도 멈춘다. 이미 끝난 프로그램의 창은 뺀다.
-        groups = TaskGroup.make(new.processes, windows: mode.windows.filter { alive.contains($0.executable.lowercased()) }, hung: hung, owners: mode.windowOwners(), games: names)
+        let shown = mode.keeper?.windowOwners()
+        isAppAnswering = mode.keeper?.isAppAnswering ?? true
+        groups = TaskGroup.make(new.processes, windows: mode.windows.filter { alive.contains($0.executable.lowercased()) }, hung: hung, owners: mode.windowOwners(), games: names, visible: shown?.visible ?? [])
+        #if DEBUG
+        if isAlone, ticks == 1 { print("keeper first list", TaskSignal.now); fflush(stdout) }
+        #endif
         if new.machine.cpu != nil { history = (history + [new.machine]).suffix(Self.points + 1) }
         switch selection {
         case .group(let id) where !groups.contains { $0.id == id }: selection = nil
@@ -98,7 +111,7 @@ final class TaskManagerModel {
         if !hasChosen, !groups.isEmpty {
             hasChosen = true
             let games = mode.gameWindows
-            if selection == nil, let game = groups.first(where: { $0.windows.contains { games.contains($0.id) } }) { selection = .group(game.id) }
+            if selection == nil, let game = groups.first(where: { $0.section != .system && ($0.windows.contains { games.contains($0.id) } || $0.processes.contains { shown?.games.contains($0.id.pid) == true }) }) { selection = .group(game.id) }
         }
     }
 
@@ -198,7 +211,21 @@ final class TaskManagerModel {
         Task {
             let left = await monitor.end(ids)
             ending.subtract(ids)
-            if !left.isEmpty { mode?.show("\(name.withObjectParticle) 끝내지 못했습니다. '윈도우 모두 끝내기'를 눌러 보세요.", seconds: 10) }
+            if !left.isEmpty { say("\(name.withObjectParticle) 끝내지 못했습니다. '윈도우 모두 끝내기'를 눌러 보세요.", seconds: 10) }
+            await refresh()
+        }
+    }
+
+    private func say(_ text: String, seconds: Double) {
+        if isAlone { notice = text } else { mode?.show(text, seconds: seconds) }
+    }
+
+    /// WinRunner의 답을 기다릴 수 없으므로 지킴이가 직접 모두 끝낸다.
+    private func endEverythingAlone() {
+        notice = "윈도우를 모두 끝내는 중…"
+        Task { [runner] in
+            let failed = await Task.detached { () -> Bool in do { try runner.forceStop(); return false } catch { return true } }.value
+            notice = failed ? "끝나지 않는 윈도우 프로그램이 있습니다. 맥을 다시 시작해야 할 수 있습니다." : "윈도우를 모두 끝냈습니다."
             await refresh()
         }
     }
@@ -209,7 +236,8 @@ final class TaskManagerModel {
         guard yes else { return }
         switch asked {
         case .system(let name, let ids): end(ids, name: name)
-        case .everything: mode?.restartWindows()
+        case .everything: if isAlone { endEverythingAlone() } else { mode?.restartWindows() }
+        case .app: mode?.keeper?.restartApp()
         case nil: break
         }
     }
@@ -229,6 +257,7 @@ struct TaskManagerView: View {
             sidebar(theme)
             VStack(spacing: 0) {
                 header(theme)
+                if model.isAlone { alone(theme) }
                 if model.isWineSilent { silence(theme) }
                 Rectangle().fill(theme.line).frame(height: 1)
                 switch model.page {
@@ -313,7 +342,7 @@ struct TaskManagerView: View {
                 .background(theme.field, in: .rect(cornerRadius: 4))
                 .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(theme.line) }
             }
-            BarButton(symbol: "macwindow.badge.plus", name: "새 작업 실행", theme: theme) { mode.openShell(.run) }
+            if !model.isAlone { BarButton(symbol: "macwindow.badge.plus", name: "새 작업 실행", theme: theme) { mode.openShell(.run) } }
             if model.page == .processes || model.page == .details {
                 BarButton(symbol: "nosign", name: "작업 끝내기", enabled: model.canEnd, theme: theme) { model.endSelected() }
             }
@@ -340,10 +369,25 @@ struct TaskManagerView: View {
         .background(.orange.opacity(0.14))
     }
 
+    /// WinRunner가 멈춰 따로 연 창에 늘 보이는 줄
+    private func alone(_ theme: Theme) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: model.isAppAnswering ? "info.circle.fill" : "exclamationmark.triangle.fill").foregroundStyle(model.isAppAnswering ? theme.accent : .orange)
+            Text(model.notice ?? (model.isAppAnswering ? "WinRunner가 다시 응답합니다. 이 창은 닫아도 됩니다."
+                : "WinRunner가 응답하지 않아 작업 관리자만 따로 열었습니다. 어느 프로그램이 멈췄는지는 표시하지 못합니다.")).font(.system(size: 12)).lineLimit(2)
+            Spacer()
+            Button("WinRunner 다시 시작") { model.question = .app }.font(.system(size: 12))
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 44)
+        .background((model.isAppAnswering ? theme.accent : .orange).opacity(0.14))
+    }
+
     private func ask(_ question: TaskManagerModel.Question, _ theme: Theme) -> some View {
         let (title, text, yes) = switch question {
         case .system(let name, _): ("\(name.withObjectParticle) 끝낼까요?", "윈도우가 쓰는 프로세스입니다. 끝내면 윈도우가 불안정해지거나 다른 프로그램이 함께 꺼질 수 있습니다.", "끝내기")
-        case .everything: ("윈도우를 모두 끝낼까요?", "게임, 스팀, 뒤에서 도는 것까지 모두 바로 끝내고 윈도우를 다시 켭니다. 저장하지 않은 내용은 사라집니다. 맥 앱은 그대로입니다.", "모두 끝내기")
+        case .app: ("WinRunner를 다시 시작할까요?", "멈춘 윈도우 화면을 끝내고 다시 엽니다. 켜 둔 윈도우 프로그램은 그대로 남습니다.", "다시 시작")
+        case .everything: ("윈도우를 모두 끝낼까요?", "게임, 스팀, 뒤에서 도는 것까지 모두 바로 끝냅니다. 저장하지 않은 내용은 사라집니다. 맥 앱은 그대로입니다.", "모두 끝내기")
         }
         return ZStack {
             Color.black.opacity(0.3)
@@ -500,7 +544,7 @@ private struct ProcessTable: View {
             Button("작업 끝내기") { model.selection = .group(group.id); model.end(group) }
             Divider()
             Button("세부 정보로 이동") { model.showDetails(of: group) }
-            if let folder = folder(group) { Button("파일 위치 열기") { mode.openExplorer(folder) } }
+            if !model.isAlone, let folder = folder(group) { Button("파일 위치 열기") { mode.openExplorer(folder) } }
         }
         if isOpen {
             if group.processes.count > 1 {

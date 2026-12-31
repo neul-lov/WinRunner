@@ -6,7 +6,13 @@ import notify
 /// 윈도우 모드라고 알린 동안에만 Wine 창이 보인다. 이 앱이 꺼지거나 강제로 끝나면 macOS가 알려 주므로 창은 스스로 숨는다.
 public enum ModeSignal {
     /// 시험용 앱이 진짜 앱의 창을 보이거나 숨기지 않게 이름을 나눈다.
-    public static let name = Bundle.main.bundleIdentifier.flatMap { $0.hasSuffix(".debug") ? $0 + ".mode" : nil } ?? "local.winrunner.app.mode"
+    public static let name = appID.hasSuffix(".debug") ? appID + ".mode" : "local.winrunner.app.mode"
+
+    /// WinRunner의 번들 ID. 안에 든 작업 관리자 지킴이의 ID는 여기에 .tasks가 붙는다.
+    public static var appID: String {
+        let id = Bundle.main.bundleIdentifier ?? "local.winrunner.app"
+        return id.hasSuffix(".tasks") ? String(id.dropLast(6)) : id
+    }
 
     private static let mode = register(name), drag = register(name + ".drag")
 

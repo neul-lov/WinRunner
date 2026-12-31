@@ -32,7 +32,10 @@ final class ShellSettings {
     var tasksSpeed: Double { didSet { store.set(tasksSpeed, forKey: "shell.tasksSpeed") } }
     var tasksOnTop: Bool { didSet { store.set(tasksOnTop, forKey: "shell.tasksOnTop") } }
 
-    @ObservationIgnored private let store = UserDefaults.standard
+    @ObservationIgnored private let store = store
+
+    /// 작업 관리자 지킴이도 WinRunner의 설정을 쓴다.
+    private static let store = Bundle.main.bundleIdentifier == ModeSignal.appID ? UserDefaults.standard : UserDefaults(suiteName: ModeSignal.appID) ?? .standard
 
     init() {
         background = store.string(forKey: "shell.background").flatMap(Background.init) ?? .bloom
@@ -44,7 +47,7 @@ final class ShellSettings {
         discordHidden = Set(store.stringArray(forKey: "shell.discordHidden") ?? [])
         upscaleOff = GameGraphics.off(in: store)
         // 예전 버전에서 고정한 작업 관리자는 Wine의 것이었다.
-        let current = { (key: String) in (UserDefaults.standard.stringArray(forKey: key) ?? []).map { $0 == "taskmgr.exe" ? "\(BottleProgram.shell)\u{1}tasks" : $0 } }
+        let current = { (key: String) in (Self.store.stringArray(forKey: key) ?? []).map { $0 == "taskmgr.exe" ? "\(BottleProgram.shell)\u{1}tasks" : $0 } }
         pinned = current("shell.pinned")
         recent = current("shell.recent")
         tasksPage = store.string(forKey: "shell.tasksPage") ?? "프로세스"

@@ -355,9 +355,10 @@ public struct TaskGroup: Equatable, Sendable, Identifiable {
         return known.isEmpty ? nil : known.reduce(0, +)
     }
 
+    /// visible: 창 목록을 모를 때(도우미가 없을 때) 화면에 창이 있는 프로세스 번호
     /// owners: 창을 띄운 프로세스 번호(아는 것만), games: 실행 파일 경로와 스팀 게임 이름
     public static func make(_ processes: [WindowsProcess], windows: [BottleWindow], hung: Set<BottleWindow.ID>,
-                            owners: [BottleWindow.ID: pid_t], games: [String: String]) -> [TaskGroup] {
+                            owners: [BottleWindow.ID: pid_t], games: [String: String], visible: Set<pid_t> = []) -> [TaskGroup] {
         func key(_ path: String) -> String {
             if WineRunner.isSteam(path) || WineRunner.fileName(path) == "steamservice.exe" { return "steam" }
             // 오류 보고나 치트 방지처럼 게임에 딸린 프로그램도 게임과 한 줄로 묶는다.
@@ -380,7 +381,7 @@ public struct TaskGroup: Equatable, Sendable, Identifiable {
             let name = id == "steam" ? "Steam" : members.lazy.compactMap { games[$0.path] }.first ?? main.title
             // 바탕화면처럼 Wine이 뒤에서 켜 두는 것은 창이 있어도 앱이 아니다. 명령 프롬프트의 창만 conhost.exe가 띄운다.
             let isSystem = members.allSatisfy(\.isSystem) && (mine.isEmpty || main.name.lowercased() != "conhost.exe")
-            return TaskGroup(id: id, name: name, section: isSystem ? .system : mine.isEmpty ? .background : .apps, processes: members, windows: mine,
+            return TaskGroup(id: id, name: name, section: isSystem ? .system : mine.isEmpty && !members.contains { visible.contains($0.id.pid) } ? .background : .apps, processes: members, windows: mine,
                              hung: stuck, isHung: mine.contains { hung.contains($0.id) })
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }

@@ -39,6 +39,23 @@ mkdir -p "$app/Contents/Resources"
 swift scripts/draw-icon.swift .build/icon.iconset
 iconutil -c icns .build/icon.iconset -o "$app/Contents/Resources/icon.icns"
 /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string icon" "$plist"
+
+# WinRunner가 멈춰도 작업 관리자를 여는 지킴이. 같은 실행 파일을 이름이 다른 작은 앱으로 넣는다.
+keeper="$app/Contents/Helpers/TaskManager.app"
+mkdir -p "$keeper/Contents/MacOS"
+cp "$bin/WinRunnerApp" "$keeper/Contents/MacOS/TaskManager"
+/usr/libexec/PlistBuddy \
+  -c "Add :CFBundleExecutable string TaskManager" \
+  -c "Add :CFBundleIdentifier string $id.tasks" \
+  -c "Add :CFBundleName string 작업 관리자" \
+  -c "Add :CFBundlePackageType string APPL" \
+  -c "Add :CFBundleVersion string 1" \
+  -c "Add :CFBundleDevelopmentRegion string ko" \
+  -c "Add :LSMinimumSystemVersion string 15.0" \
+  -c "Add :LSUIElement bool true" \
+  -c "Add :NSHighResolutionCapable bool true" \
+  -c "Add :WinRunnerHome string $home" "$keeper/Contents/Info.plist" >/dev/null
+codesign --force --sign - "$keeper"
 codesign --force --sign - "$app"
 rm -rf "$final"; mv "$app" "$final"; rmdir "$(dirname "$app")"; app=$final
 

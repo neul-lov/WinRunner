@@ -11,6 +11,7 @@ extension NSWindow.Level {
     static let modeFlyout = NSWindow.Level(35)
     static let modeOverGame = NSWindow.Level(39) // 게임이 연 로그인 페이지처럼 게임 위에 보여야 하는 우리 창
     static let modeLock = NSWindow.Level(39) // 전체 화면 게임(38)보다 위
+    static let modeKeeper = NSWindow.Level(41) // WinRunner가 멈췄을 때 따로 여는 작업 관리자. 멈춘 WinRunner의 무엇보다도 위
     static let modeSwitcher = NSWindow.Level(40) // '항상 위'인 전체 화면 게임(39)보다 위
 }
 

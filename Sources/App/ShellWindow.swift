@@ -175,7 +175,7 @@ private struct ShellWindowView: View {
                 Text(window.kind.title).font(.system(size: 12)).lineLimit(1)
                 Spacer(minLength: 0)
                 CaptionButtons(theme: theme, focused: window.isKey, isMaximized: window.isMaximizedInMode,
-                               minimize: resizable(window.kind) ? { mode.minimize(.shell(window)) } : nil,
+                               minimize: resizable(window.kind) && mode.keeper == nil ? { mode.minimize(.shell(window)) } : nil,
                                maximize: resizable(window.kind) ? { window.toggleMaximize() } : nil,
                                close: { window.close() })
             }

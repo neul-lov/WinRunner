@@ -95,6 +95,9 @@ final class WindowsMode {
     @ObservationIgnored private var lockSwipe: Swipe?
     @ObservationIgnored private var tabKeys: [HotKey] = []
     @ObservationIgnored private var taskKey: HotKey?
+    @ObservationIgnored private var keeperLink: TaskKeeperLink?
+    /// 작업 관리자 지킴이 안에서만 있다. 그때 이 모드는 켜지지 않고 설정만 쓴다.
+    @ObservationIgnored weak var keeper: TaskKeeper?
     /// 윈도우를 모두 끝내고 다시 켜는 중. 그동안에는 도우미가 스스로 되살아나지 않게 한다.
     @ObservationIgnored private var isRestartingWindows = false
     @ObservationIgnored private var covers: [ModePanel] = []
@@ -592,6 +595,7 @@ final class WindowsMode {
     }
 
     func shellClosed(_ window: ShellWindow) {
+        if let keeper { return keeper.closed() }
         shellWindows.removeAll { $0 === window }
         let id = TaskWindow.shell(window).id
         previews[id] = nil
@@ -1562,13 +1566,26 @@ final class WindowsMode {
         if tabKeys.count < 2 { CommandTab.setMac(enabled: true) }
     }
 
-    /// 게임이 전체 화면이거나 멈춰 있어도 받는다. 단축키는 앞에 있는 프로그램을 거치지 않고 맥이 이 앱에 바로 준다.
+    /// 게임이나 이 앱이 멈춰 있어도 받도록, 단축키는 따로 도는 지킴이(TaskKeeper)가 받는다.
     private func takeTaskKey() {
+        if keeperLink == nil {
+            keeperLink = TaskKeeperLink { [weak self] in self?.openTasks() } noKey: { [weak self] in self?.warnTaskKey() } failed: { [weak self] in self?.takeTaskKeyHere() }
+        }
+        if let runner { keeperLink?.start(bottle: runner.bottle.id) }
+    }
+
+    /// 지킴이를 띄울 수 없을 때만 앱이 직접 받는다. 이때는 앱까지 멈추면 열리지 않는다.
+    private func takeTaskKeyHere() {
         #if DEBUG
-        if SelfTest.isInvisible { return }
+        if SelfTest.isInvisible { return print("no keeper") }
         #endif
+        guard isOn, taskKey == nil else { return }
         taskKey = HotKey(kVK_Escape, cmdKey | shiftKey) { [weak self] in self?.openTasks() }
-        if taskKey == nil { show("다른 앱이 Command+Shift+Esc를 쓰고 있어 작업 관리자를 단축키로 열 수 없습니다. 시작 단추의 오른쪽 메뉴에서 여세요.", seconds: 10) }
+        if taskKey == nil { warnTaskKey() }
+    }
+
+    private func warnTaskKey() {
+        show("다른 앱이 Command+Shift+Esc를 쓰고 있어 작업 관리자를 단축키로 열 수 없습니다. 작업 표시줄의 오른쪽 메뉴에서 여세요.", seconds: 10)
     }
 
     #if DEBUG

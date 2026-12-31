@@ -6,6 +6,7 @@ import SwiftUI
 enum Main {
     static func main() {
         if CommandLine.arguments.contains(CommandTab.guardArgument) { return CommandTab.runGuard() }
+        if let at = CommandLine.arguments.firstIndex(of: TaskKeeperLink.argument) { return MainActor.assumeIsolated { TaskKeeper.run(Array(CommandLine.arguments[at...])) } }
         WinRunnerApp.main()
     }
 }
