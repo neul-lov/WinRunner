@@ -141,3 +141,13 @@ private var fm: FileManager { .default }
     order.choose(.size); #expect(names() == "폴더가나다")
     order.choose(.size); #expect(names() == "폴더다나가")
 }
+
+@Test func 제목만_바뀐_창은_같은_창으로_본다() throws {
+    func window(_ flags: String, _ x: Int, _ title: String) throws -> BottleWindow {
+        try #require(BottleWindow(line: "W\t65\t\(flags)\t\(x)\t20\t300\t200\tC:\\a.exe\t\(title)"))
+    }
+    let old = try window("fc", 10, "받는 중 5%")
+    #expect(old.isSame(exceptTitle: try window("fc", 10, "받는 중 6%")))
+    #expect(!old.isSame(exceptTitle: try window("fc", 11, "받는 중 5%")))
+    #expect(!old.isSame(exceptTitle: try window("c", 10, "받는 중 5%")))
+}
