@@ -1,0 +1,31 @@
+맥의 시간대 이름을 읽지 못해 시차가 같은 것 가운데 첫째를 고르던 것을 고친다. /etc/localtime의 링크가 /usr/share/zoneinfo가 아니라 /var/db/timezone으로 이어지기 때문이다.
+프로그램마다 시간대 목록을 다 훑던 것도 없어져, 윈도우를 처음 켤 때 wineserver에 묻는 횟수가 17,200 -> 13,800번으로 준다.
+
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -3084,6 +3084,9 @@
+     char path[PATH_MAX];
+     const char *str;
+     int len;
++#ifdef __APPLE__
++    static const char zoneinfo[] = "/zoneinfo/";
++#endif
+ 
+     if ((str = getenv( "TZ" )))
+     {
+@@ -3091,6 +3094,15 @@
+         return get_tz_info_from_zoneinfo_name( tzi, str, year );
+     }
+ 
++#ifdef __APPLE__
++    /* a link to /var/db/timezone/zoneinfo/<name>, which is itself a link to the current version of the data */
++    if ((len = readlink( "/etc/localtime", path, sizeof(path) - 1 )) > 0)
++    {
++        path[len] = 0;
++        if ((str = strstr( path, zoneinfo )))
++            return get_tz_info_from_zoneinfo_name( tzi, str + sizeof(zoneinfo) - 1, year );
++    }
++#endif
+     if (!realpath( "/etc/localtime", path )) return FALSE;
+     len = sizeof( default_tzinfo_dir ) - 1;
+     if (strncmp( path, default_tzinfo_dir, len )) return FALSE;

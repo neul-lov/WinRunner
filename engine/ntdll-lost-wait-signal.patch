@@ -1,0 +1,86 @@
+RegisterWaitForSingleObject나 SetThreadpoolWait로 건 기다림을 취소하거나 바꾼 뒤에 온 신호가 사라져, 프로그램이 끝없이 기다리던 것을 고친다.
+기다리는 스레드가 아직 옛 기다림으로 신호를 받아 버렸다. 원래 Wine의 코드에 있던 문제인데 msync에서 드러난다. 받은 신호를 돌려놓고 새 기다림이 받게 한다.
+고치기 전에는 3000번에 여러 번 사라졌다. 시험: engine/tests/wait-signal.c
+
+--- a/dlls/ntdll/threadpool.c
++++ b/dlls/ntdll/threadpool.c
+@@ -198,6 +198,8 @@
+             ULONGLONG       timeout;
+             HANDLE          handle;
+             HANDLE          duped_handle;
++            HANDLE          waiting_handle; /* duped handle that the wait queue thread waits for now */
++            BOOL            close_waiting_handle;
+             DWORD           flags;
+             RTL_WAITORTIMERCALLBACKFUNC rtl_callback;
+         } wait;
+@@ -1330,6 +1332,24 @@
+     RtlLeaveCriticalSection( &timerqueue.cs );
+ }
+ 
++/* An auto-reset object satisfied a wait that its owner cancelled or changed in the meantime.
++ * Windows removes such a wait at once, and the signal stays for others that wait for the object. */
++static void give_back_signal( HANDLE handle )
++{
++    SEMAPHORE_BASIC_INFORMATION semaphore;
++    EVENT_BASIC_INFORMATION event;
++    MUTANT_BASIC_INFORMATION mutant;
++
++    if (!NtQueryEvent( handle, EventBasicInformation, &event, sizeof(event), NULL ))
++    {
++        if (event.EventType == SynchronizationEvent) NtSetEvent( handle, NULL );
++    }
++    else if (!NtQuerySemaphore( handle, SemaphoreBasicInformation, &semaphore, sizeof(semaphore), NULL ))
++        NtReleaseSemaphore( handle, 1, NULL );
++    else if (!NtQueryMutant( handle, MutantBasicInformation, &mutant, sizeof(mutant), NULL ))
++        NtReleaseMutant( handle, NULL );
++}
++
+ /***********************************************************************
+  *           waitqueue_thread_proc    (internal)
+  */
+@@ -1393,6 +1413,7 @@
+                  * handles immediately after submission, so we need a duplicate for those in particular. */
+                 handles[num_handles] = wait->u.wait.duped_handle ? wait->u.wait.duped_handle : wait->u.wait.handle;
+                 update_serials[num_handles] = wait->update_serial;
++                wait->u.wait.waiting_handle = wait->u.wait.duped_handle;
+                 num_handles++;
+             }
+         }
+@@ -1445,6 +1466,7 @@
+                 {
+                     WARN("wait object %p triggered while object was %s.\n",
+                             wait, wait->u.wait.bucket ? "updated" : "destroyed");
++                    if (wait->u.wait.waiting_handle) give_back_signal( wait->u.wait.waiting_handle );
+                 }
+             }
+ 
+@@ -1453,6 +1475,9 @@
+             {
+                 wait = objects[--num_handles];
+                 assert( wait->type == TP_OBJECT_TYPE_WAIT );
++                if (wait->u.wait.close_waiting_handle) NtClose( wait->u.wait.waiting_handle );
++                wait->u.wait.close_waiting_handle = FALSE;
++                wait->u.wait.waiting_handle = NULL;
+                 tp_object_release( wait );
+             }
+         }
+@@ -1533,6 +1558,8 @@
+     wait->u.wait.timeout        = 0;
+     wait->u.wait.handle         = NULL;
+     wait->u.wait.duped_handle   = NULL;
++    wait->u.wait.waiting_handle = NULL;
++    wait->u.wait.close_waiting_handle = FALSE;
+ 
+     RtlEnterCriticalSection( &waitqueue.cs );
+ 
+@@ -2223,7 +2250,9 @@
+ {
+     if (wait->u.wait.duped_handle)
+     {
+-        NtClose( wait->u.wait.duped_handle );
++        /* the wait queue thread still needs the handle if the wait is satisfied now */
++        if (wait->u.wait.duped_handle == wait->u.wait.waiting_handle) wait->u.wait.close_waiting_handle = TRUE;
++        else NtClose( wait->u.wait.duped_handle );
+         wait->u.wait.duped_handle = NULL;
+     }
+ }

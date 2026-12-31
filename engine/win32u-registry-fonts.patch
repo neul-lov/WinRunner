@@ -1,0 +1,202 @@
+창을 여는 프로그램마다 레지스트리의 글꼴 740여 개를 하나씩 읽던 것을 없앤다. 첫 프로그램이 못 찾은 것만 적어 두고, 레지스트리의 글꼴이 바뀌지 않았으면 그것만 읽는다.
+시간대 패치와 함께 창 없는 작은 프로그램이 켜지는 시간 48 -> 44ms, 윈도우를 처음 켜는 시간 660 -> 627ms(다섯 번씩). 글꼴 목록은 그대로다. win32u-start-time.patch 다음에 넣는다.
+
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -6743,17 +6743,94 @@
+     NtClose( hkey );
+ }
+ 
+-static void load_registry_fonts(void)
++static const WCHAR registry_fontsW[] = {'R','e','g','i','s','t','r','y',' ','F','o','n','t','s',0};
++
++static LONGLONG get_registry_fonts_time( HKEY hkey )
++{
++    char buffer[offsetof( KEY_BASIC_INFORMATION, Name[MAX_PATH] )];
++    KEY_BASIC_INFORMATION *info = (KEY_BASIC_INFORMATION *)buffer;
++    ULONG len;
++
++    if (NtQueryKey( hkey, KeyBasicInformation, buffer, sizeof(buffer), &len )) return 0;
++    return info->LastWriteTime.QuadPart;
++}
++
++/* The first process saves which fonts of the key were not in its list, usually very few. The next processes
++ * only have to look at these, unless somebody changes the key. */
++struct registry_fonts
++{
++    LONGLONG time;         /* last change of the key */
++    WCHAR    names[2044];  /* each one with its terminating null */
++};
++
++static void save_registry_fonts( struct registry_fonts *fonts, unsigned int len )
++{
++    HKEY hkey;
++
++    fonts->time = 0;
++    if (len != ~0u && !is_win9x() &&
++        (hkey = reg_open_key( NULL, fonts_winnt_config_keyW, sizeof(fonts_winnt_config_keyW) )))
++    {
++        fonts->time = get_registry_fonts_time( hkey );
++        NtClose( hkey );
++    }
++    if (!fonts->time) len = 0;
++    set_reg_value( wine_fonts_cache_key, registry_fontsW, REG_BINARY, fonts,
++                   offsetof( struct registry_fonts, names[len] ));
++}
++
++static void load_registry_font( HKEY hkey, const WCHAR *value )
+ {
+     char value_buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data[MAX_PATH * sizeof(WCHAR)])];
+     KEY_VALUE_PARTIAL_INFORMATION *info = (void *)value_buffer;
++    static const WCHAR dot_fonW[] = {'.','f','o','n',0};
++    WCHAR *path;
++    DWORD dlen;
++
++    if (!(dlen = query_reg_value( hkey, value, info, sizeof(value_buffer) )) ||
++        info->Type != REG_SZ)
++    {
++        WARN( "Unable to get face path %s\n", debugstr_w(value) );
++        return;
++    }
++
++    path = get_nt_path( (WCHAR *)info->Data );
++    dlen = wcslen( path );
++    if (*path == '\\')
++        add_font_resource( path, ADDFONT_ALLOW_BITMAP );
++    else if (dlen >= 5 && !wcsicmp( path + dlen - 4, dot_fonW ))
++        add_system_font_resource( path, ADDFONT_ALLOW_BITMAP );
++    free( path );
++}
++
++/* load only the fonts that the first process has missed */
++static BOOL load_saved_registry_fonts( HKEY hkey )
++{
++    char buffer[offsetof( KEY_VALUE_PARTIAL_INFORMATION, Data[sizeof(struct registry_fonts)] )];
++    KEY_VALUE_PARTIAL_INFORMATION *info = (void *)buffer;
++    struct registry_fonts fonts;
++    const WCHAR *name;
++    ULONG size;
++
++    size = query_reg_value( wine_fonts_cache_key, registry_fontsW, info, sizeof(buffer) );
++    if (size < offsetof( struct registry_fonts, names ) || size > sizeof(fonts)) return FALSE;
++    memcpy( &fonts, info->Data, size );
++    if (!fonts.time || fonts.time != get_registry_fonts_time( hkey )) return FALSE;
++    for (name = fonts.names; (const char *)name < (const char *)&fonts + size; name += wcslen( name ) + 1)
++        load_registry_font( hkey, name );
++    return TRUE;
++}
++
++/* returns the length of the missed names, ~0u if they don't fit */
++static unsigned int load_registry_fonts( struct registry_fonts *missed )
++{
++    char value_buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data[MAX_PATH * sizeof(WCHAR)])];
+     KEY_VALUE_FULL_INFORMATION *enum_info = (KEY_VALUE_FULL_INFORMATION *)value_buffer;
+-    WCHAR value[LF_FULLFACESIZE + 12], *tmp, *path;
+-    DWORD i = 0, dlen;
++    WCHAR value[LF_FULLFACESIZE + 12], *tmp;
++    unsigned int len = 0, value_len;
++    DWORD i = 0;
+     HKEY hkey;
+ 
+-    static const WCHAR dot_fonW[] = {'.','f','o','n',0};
+-
+     /* Look under HKLM\Software\Microsoft\Windows[ NT]\CurrentVersion\Fonts
+        for any fonts not installed in %WINDOWSDIR%\Fonts.  They will have their
+        full path as the entry.  Also look for any .fon fonts, since ReadFontDir
+@@ -6762,8 +6839,14 @@
+         hkey = reg_open_key( NULL, fonts_win9x_config_keyW, sizeof(fonts_win9x_config_keyW) );
+     else
+         hkey = reg_open_key( NULL, fonts_winnt_config_keyW, sizeof(fonts_winnt_config_keyW) );
+-    if (!hkey) return;
++    if (!hkey) return ~0u;
+ 
++    if (!missed && !is_win9x() && load_saved_registry_fonts( hkey ))
++    {
++        NtClose( hkey );
++        return 0;
++    }
++
+     while (reg_enum_value( hkey, i++, enum_info, sizeof(value_buffer), value, sizeof(value) ))
+     {
+         if (enum_info->Type != REG_SZ) continue;
+@@ -6771,22 +6854,18 @@
+         if (find_face_from_full_name( value )) continue;
+         if (tmp && !*tmp) *tmp = ' ';
+ 
+-        if (!(dlen = query_reg_value( hkey, value, info, sizeof(value_buffer) )) ||
+-            info->Type != REG_SZ)
+-        {
+-            WARN( "Unable to get face path %s\n", debugstr_w(value) );
+-            continue;
+-        }
++        load_registry_font( hkey, value );
+ 
+-        path = get_nt_path( (WCHAR *)info->Data );
+-        dlen = wcslen( path );
+-        if (*path == '\\')
+-            add_font_resource( path, ADDFONT_ALLOW_BITMAP );
+-        else if (dlen >= 5 && !wcsicmp( path + dlen - 4, dot_fonW ))
+-            add_system_font_resource( path, ADDFONT_ALLOW_BITMAP );
+-        free( path );
++        value_len = wcslen( value ) + 1;
++        if (missed && len + value_len <= ARRAY_SIZE( missed->names ))
++        {
++            memcpy( missed->names + len, value, value_len * sizeof(WCHAR) );
++            len += value_len;
++        }
++        else missed = NULL;
+     }
+     NtClose( hkey );
++    return missed ? len : ~0u;
+ }
+ 
+ static HKEY open_hkcu(void)
+@@ -6916,6 +6995,7 @@
+     HANDLE mutex;
+     DWORD disposition;
+     UINT dpi = 0;
++    BOOL new_list = FALSE, have_list = FALSE;
+ 
+     static WCHAR wine_font_mutexW[] =
+         {'\\','B','a','s','e','N','a','m','e','d','O','b','j','e','c','t','s',
+@@ -6943,6 +7023,7 @@
+         load_file_system_fonts();
+         font_funcs->load_fonts();
+         startup_fonts = recorded_fonts;
++        new_list = TRUE;
+         recorded_fonts = NULL;
+     }
+ 
+@@ -6959,21 +7040,29 @@
+ 
+     if (startup_fonts)
+     {
+-        set_reg_value( wine_fonts_cache_key, startup_fontsW, REG_BINARY, startup_fonts, startup_fonts->size );
++        have_list = set_reg_value( wine_fonts_cache_key, startup_fontsW, REG_BINARY, startup_fonts, startup_fonts->size );
+         free( startup_fonts );
+     }
+ 
+     if (disposition == REG_CREATED_NEW_KEY)
+     {
+-        load_registry_fonts();
++        struct registry_fonts missed;
++        unsigned int len = load_registry_fonts( &missed );
++
+         update_external_font_keys();
++        save_registry_fonts( &missed, have_list ? len : ~0u );
++    }
++    else if (new_list)
++    {
++        struct registry_fonts none;
++        save_registry_fonts( &none, ~0u );
+     }
+ 
+     NtReleaseMutant( mutex, NULL );
+ 
+     if (disposition != REG_CREATED_NEW_KEY)
+     {
+-        load_registry_fonts();
++        load_registry_fonts( NULL );
+         load_font_list_from_cache();
+     }
+ 

@@ -1,0 +1,263 @@
+작업이 몰릴 때 스레드가 140~260개까지 늘어나던 것을 줄인다(ntdll-thread-pool, -load 패치 뒤에 남은 문제).
+프로세서 수를 넘는 스레드는 아직 아무 스레드도 맡지 않은 작업만 바로 하고 다시 기다린다. 나머지는 다른 스레드가 10ms 동안 하나도 못 가져갈 때만 돕는다.
+- 기다리는 작업이 몰릴 때 142~144 -> 43개, 바쁜 작업이 몰릴 때 261~264 -> 45개, 0.4ms마다 오는 바쁜 작업 123~131 -> 13개.
+- 그동안 다른 작업이 밀리는 시간의 90% 값 2~4.8ms -> 0.02ms. 서로 기다리는 작업 40개는 전처럼 약 0.24초에 모두 돈다.
+따로따로 맡긴 바쁜 작업 2000개는 전처럼(원래 Wine처럼) 약 300개까지 는다. 시험: engine/tests/thread-pool.c
+
+--- a/dlls/ntdll/threadpool.c
++++ b/dlls/ntdll/threadpool.c
+@@ -108,11 +108,14 @@
+     /* Pools of work items, locked via .cs, order matches TP_CALLBACK_PRIORITY - high, normal, low. */
+     struct list             pools[3];
+     RTL_CONDITION_VARIABLE  update_event;
++    RTL_CONDITION_VARIABLE  reserve_event; /* for the threads in threadpool_reserve_proc */
+     /* information about worker threads, locked via .cs */
+     int                     max_workers;
+     int                     min_workers;
+     int                     num_workers;
+     int                     num_busy_workers;
++    int                     num_idle_workers;  /* waiting for update_event */
++    int                     num_reserves;      /* waiting for reserve_event */
+     unsigned int            num_started_items; /* to notice when the pool is stuck */
+     HANDLE                  compl_port;
+     TP_POOL_STACK_INFORMATION stack_info;
+@@ -371,6 +374,7 @@
+     return (struct threadpool_instance *)instance;
+ }
+ 
++static void CALLBACK threadpool_reserve_proc( void *param );
+ static void CALLBACK threadpool_worker_proc( void *param );
+ static void tp_object_submit( struct threadpool_object *object, BOOL signaled );
+ static void tp_object_execute( struct threadpool_object *object, BOOL wait_thread );
+@@ -1223,6 +1227,12 @@
+     return status;
+ }
+ 
++/* More threads than processors are only for callbacks that wait. */
++static BOOL tp_enough_workers( const struct threadpool *pool )
++{
++    return pool->num_workers >= NtCurrentTeb()->Peb->NumberOfProcessors;
++}
++
+ /***********************************************************************
+  *           tp_timerqueue_lock    (internal)
+  *
+@@ -1776,11 +1786,14 @@
+     for (i = 0; i < ARRAY_SIZE(pool->pools); ++i)
+         list_init( &pool->pools[i] );
+     RtlInitializeConditionVariable( &pool->update_event );
++    RtlInitializeConditionVariable( &pool->reserve_event );
+ 
+     pool->max_workers             = 500;
+     pool->min_workers             = 0;
+     pool->num_workers             = 0;
+     pool->num_busy_workers        = 0;
++    pool->num_idle_workers        = 0;
++    pool->num_reserves            = 0;
+     pool->num_started_items       = 0;
+     pool->stack_info.StackReserve = nt->OptionalHeader.SizeOfStackReserve;
+     pool->stack_info.StackCommit  = nt->OptionalHeader.SizeOfStackCommit;
+@@ -1804,6 +1817,7 @@
+ 
+     pool->shutdown = TRUE;
+     RtlWakeAllConditionVariable( &pool->update_event );
++    RtlWakeAllConditionVariable( &pool->reserve_event );
+ }
+ 
+ /***********************************************************************
+@@ -2089,7 +2103,7 @@
+     /* Start new worker threads if required. */
+     if (pool->num_busy_workers >= pool->num_workers &&
+         pool->num_workers < pool->max_workers)
+-        status = tp_new_worker_thread( pool, threadpool_worker_proc );
++        status = tp_new_worker_thread( pool, tp_enough_workers( pool ) ? threadpool_reserve_proc : threadpool_worker_proc );
+ 
+     /* Queue work item and increment refcount. */
+     InterlockedIncrement( &object->refcount );
+@@ -2104,7 +2118,8 @@
+     if (status != STATUS_SUCCESS)
+     {
+         assert( pool->num_workers > 0 );
+-        RtlWakeConditionVariable( &pool->update_event );
++        if (pool->num_idle_workers || !pool->num_reserves) RtlWakeConditionVariable( &pool->update_event );
++        else if (!object->num_running_callbacks) RtlWakeConditionVariable( &pool->reserve_event );
+     }
+ 
+     RtlLeaveCriticalSection( &pool->cs );
+@@ -2441,12 +2456,57 @@
+     if (NtQueryInformationProcess( GetCurrentProcess(), ProcessTimes, &times, sizeof(times), NULL )) return 0;
+     return times.KernelTime.QuadPart + times.UserTime.QuadPart;
+ }
++
++/* The first queued object that no thread works for yet. */
++static struct threadpool_object *tp_get_unserved_object( struct threadpool *pool )
++{
++    struct threadpool_object *object;
++    unsigned int i;
+ 
++    for (i = 0; i < ARRAY_SIZE(pool->pools); ++i)
++        LIST_FOR_EACH_ENTRY( object, &pool->pools[i], struct threadpool_object, pool_entry )
++            if (!object->num_running_callbacks) return object;
++    return NULL;
++}
++
++/* Called with the pool locked after taking an item. An object that was submitted several times is in the queue only
++ * once, so that it didn't get enough threads then. Its callbacks may run at the same time and wait for each other. */
++static void tp_start_more_workers( struct threadpool *pool )
++{
++    if (pool->shutdown) return;
++    if (pool->num_reserves && !pool->num_idle_workers && tp_get_unserved_object( pool ))
++        RtlWakeConditionVariable( &pool->reserve_event );
++    if (pool->num_busy_workers <= pool->num_workers || pool->num_workers >= pool->max_workers) return;
++    tp_new_worker_thread( pool, tp_enough_workers( pool ) ? threadpool_reserve_proc : threadpool_worker_proc );
++}
++
++/* Take one item of an object out of the queue and execute it, called with the pool locked. */
++static void tp_run_item( struct threadpool *pool, struct threadpool_object *object )
++{
++    assert( object->num_pending_callbacks > 0 );
++
++    /* If further pending callbacks are queued, move the work item to
++     * the end of the pool list. Otherwise remove it from the pool. */
++    list_remove( &object->pool_entry );
++    if (object->num_pending_callbacks > 1)
++        tp_object_prio_queue( object );
++
++    pool->num_started_items++;
++    tp_start_more_workers( pool );
++    tp_object_execute( object, FALSE );
++
++    assert(pool->num_busy_workers);
++    pool->num_busy_workers--;
++
++    tp_object_release( object );
++}
++
+ /***********************************************************************
+  *           threadpool_reserve_proc    (internal)
+  *
+- * A worker thread beyond the number of processors. It only starts to work when
+- * no other thread has taken an item for a while, because they all wait.
++ * A worker thread beyond the number of processors. It works at once for an
++ * object that has no thread at all yet. It only helps with the others when no
++ * other thread has taken an item for a while, because they all wait.
+  * While the process keeps the processors busy, the callbacks are more likely at
+  * work than waiting, and one more thread would only take time from the others.
+  * It still starts after a while, as they may wait actively for each other.
+@@ -2454,27 +2514,36 @@
+ static void CALLBACK threadpool_reserve_proc( void *param )
+ {
+     struct threadpool *pool = param;
++    struct threadpool_object *object;
+     LARGE_INTEGER timeout, start, now;
+-    ULONGLONG cpu_start, cpu;
+-    unsigned int started;
++    ULONGLONG cpu_start = 0, cpu;
++    unsigned int started = 0;
++    BOOL measuring = FALSE;
++    NTSTATUS status;
+ 
++    set_thread_name(L"wine_threadpool_worker");
++
+     timeout.QuadPart = -10 * 10000;
+     RtlEnterCriticalSection( &pool->cs );
+-    started = pool->num_started_items;
+-    cpu_start = get_process_cpu_time();
+-    NtQuerySystemTime( &start );
+     while (!pool->shutdown && threadpool_get_next_item( pool ))
+     {
+-        NTSTATUS status = RtlSleepConditionVariableCS( &pool->update_event, &pool->cs, &timeout );
+-
+-        if (started != pool->num_started_items)
++        if ((object = tp_get_unserved_object( pool )))
+         {
++            tp_run_item( pool, object );
++            measuring = FALSE;
++            continue;
++        }
++        if (!measuring || started != pool->num_started_items)
++        {
++            measuring = TRUE;
+             started = pool->num_started_items;
+             cpu_start = get_process_cpu_time();
+             NtQuerySystemTime( &start );
+-            continue;
+         }
+-        if (status != STATUS_TIMEOUT) continue;
++        pool->num_reserves++;
++        status = RtlSleepConditionVariableCS( &pool->reserve_event, &pool->cs, &timeout );
++        pool->num_reserves--;
++        if (status != STATUS_TIMEOUT || started != pool->num_started_items) continue;
+         cpu = get_process_cpu_time() - cpu_start;
+         NtQuerySystemTime( &now );
+         now.QuadPart -= start.QuadPart;
+@@ -2483,21 +2552,6 @@
+     }
+     RtlLeaveCriticalSection( &pool->cs );
+     threadpool_worker_proc( pool );
+-}
+-
+-/* Called with the pool locked after taking an item. An object that was submitted several times is in the queue only
+- * once, so that it didn't get enough threads then. Its callbacks may run at the same time and wait for each other.
+- * An object that has no thread at all yet does not wait for a reserve thread. */
+-static void tp_start_more_workers( struct threadpool *pool )
+-{
+-    struct list *ptr;
+-    BOOL reserve;
+-
+-    if (pool->shutdown || pool->num_busy_workers <= pool->num_workers || pool->num_workers >= pool->max_workers) return;
+-    reserve = pool->num_workers >= NtCurrentTeb()->Peb->NumberOfProcessors;
+-    if (reserve && (ptr = threadpool_get_next_item( pool )) &&
+-        !LIST_ENTRY( ptr, struct threadpool_object, pool_entry )->num_running_callbacks) reserve = FALSE;
+-    tp_new_worker_thread( pool, reserve ? threadpool_reserve_proc : threadpool_worker_proc );
+ }
+ 
+ /***********************************************************************
+@@ -2508,6 +2562,7 @@
+     struct threadpool *pool = param;
+     LARGE_INTEGER timeout;
+     struct list *ptr;
++    NTSTATUS status;
+ 
+     TRACE( "starting worker thread for pool %p\n", pool );
+     set_thread_name(L"wine_threadpool_worker");
+@@ -2516,26 +2571,8 @@
+     for (;;)
+     {
+         while ((ptr = threadpool_get_next_item( pool )))
+-        {
+-            struct threadpool_object *object = LIST_ENTRY( ptr, struct threadpool_object, pool_entry );
+-            assert( object->num_pending_callbacks > 0 );
+-
+-            /* If further pending callbacks are queued, move the work item to
+-             * the end of the pool list. Otherwise remove it from the pool. */
+-            list_remove( &object->pool_entry );
+-            if (object->num_pending_callbacks > 1)
+-                tp_object_prio_queue( object );
++            tp_run_item( pool, LIST_ENTRY( ptr, struct threadpool_object, pool_entry ));
+ 
+-            pool->num_started_items++;
+-            tp_start_more_workers( pool );
+-            tp_object_execute( object, FALSE );
+-
+-            assert(pool->num_busy_workers);
+-            pool->num_busy_workers--;
+-
+-            tp_object_release( object );
+-        }
+-
+         /* Shutdown worker thread if requested. */
+         if (pool->shutdown)
+             break;
+@@ -2546,7 +2583,10 @@
+          * min_workers == 0, then objcount is used to detect if the last thread
+          * can be terminated. */
+         timeout.QuadPart = (ULONGLONG)THREADPOOL_WORKER_TIMEOUT * -10000;
+-        if (RtlSleepConditionVariableCS( &pool->update_event, &pool->cs, &timeout ) == STATUS_TIMEOUT &&
++        pool->num_idle_workers++;
++        status = RtlSleepConditionVariableCS( &pool->update_event, &pool->cs, &timeout );
++        pool->num_idle_workers--;
++        if (status == STATUS_TIMEOUT &&
+             !threadpool_get_next_item( pool ) && (pool->num_workers > max( pool->min_workers, 1 ) ||
+             (!pool->min_workers && !pool->objcount)))
+         {

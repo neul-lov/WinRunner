@@ -121,6 +121,11 @@ done
 for fix in notepad-ansi-tail win32u-menu-lock-copy ntdll-msync-remove-wait ntdll-thread-pool-load; do
   patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
 done
+# 작업이 몰릴 때 스레드가 지나치게 느는 것, 기다림을 바꾼 뒤 신호가 사라지는 것, 타이머를 쓴 프로그램이 쉬는 동안 CPU를 쓰는 것,
+# 맥의 시간대를 틀리게 고르는 것을 고치고, 켜지는 시간과 짧은 자물쇠를 빠르게 한다. 순서를 지켜야 한다.
+for fix in ntdll-thread-pool-reuse ntdll-lost-wait-signal ntdll-long-timeouts ntdll-mac-timezone win32u-registry-fonts ntdll-srw-spin; do
+  patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
+done
 # 맥에서 복사한 파일을 윈도우 프로그램에 붙일 수 있게 하고, 자모가 풀린 한글과 위아래가 거꾸로 적힌 그림을 바로잡는다.
 patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-clipboard.patch"
 mkdir -p "$work/inotify/sys"

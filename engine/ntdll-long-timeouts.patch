@@ -1,0 +1,61 @@
+타이머(SetThreadpoolTimer, CreateTimerQueueTimer 등)를 한 번이라도 쓴 프로그램이 걸린 타이머가 없는 동안 CPU를 계속 쓰던 것을 고친다.
+끝없이 기다리라는 시간이 wineserver에서 넘쳐 바로 끝났다. 그 스레드가 쉬지 않고 돌면서 자물쇠를 잡아 타이머를 거는 일이 0.1~2초 멈추기도 했다. 원래 Wine에도 있다.
+- 쉬는 동안의 CPU 24~35% -> 0%. 200ms 타이머 40개 가운데 20개 넘게 늦던 것(가장 늦은 것 2초)이 거의 제때 끝난다.
+- 아주 긴 시간을 건 SetWaitableTimer도 바로 끝나지 않는다.
+시험: engine/tests/long-timeouts.c, timer-late.c
+
+--- a/dlls/ntdll/threadpool.c
++++ b/dlls/ntdll/threadpool.c
+@@ -1154,7 +1154,9 @@
+     if (timerqueue.objcount)
+     {
+         timeout.QuadPart = get_next_timeout( &timerqueue.rel_timers );
+-        if (timeout.QuadPart > rel_now)
++        if (timeout.QuadPart == MAXLONGLONG)
++            ;  /* no timer, wait forever */
++        else if (timeout.QuadPart > rel_now)
+             timeout.QuadPart = rel_now - timeout.QuadPart;
+         else
+             timeout.QuadPart = 0;
+--- a/dlls/ntdll/unix/msync.c
++++ b/dlls/ntdll/unix/msync.c
+@@ -69,12 +69,11 @@
+ static LONGLONG update_timeout( ULONGLONG end )
+ {
+     LARGE_INTEGER now;
+-    LONGLONG timeleft;
+ 
+     NtQuerySystemTime( &now );
+-    timeleft = end - now.QuadPart;
+-    if (timeleft < 0) timeleft = 0;
+-    return timeleft;
++    if (end <= now.QuadPart) return 0;
++    /* must not overflow in ns; the callers wait again until the end */
++    return min( end - now.QuadPart, (ULONGLONG)TICKSPERSEC * 3600 );
+ }
+ 
+ #define UL_COMPARE_AND_WAIT_SHARED  0x3
+--- a/server/file.h
++++ b/server/file.h
+@@ -141,7 +141,9 @@
+ 
+ static inline abstime_t timeout_to_abstime( timeout_t timeout )
+ {
+-    return timeout > 0 ? timeout : timeout - monotonic_time;
++    /* leave room for the subtraction, more than 20000 years are as good as infinite */
++    static const timeout_t longest = -((timeout_t)7 << 60);
++    return timeout > 0 ? timeout : max( timeout, longest ) - monotonic_time;
+ }
+ 
+ static inline timeout_t abstime_to_timeout( abstime_t abstime )
+--- a/server/timer.c
++++ b/server/timer.c
+@@ -152,7 +152,7 @@
+         timer->signaled = 0;
+         reset_sync( timer->sync );
+     }
+-    timer->when     = (expire <= 0) ? expire - monotonic_time : max( expire, current_time );
++    timer->when     = (expire <= 0) ? timeout_to_abstime( expire ) : max( expire, current_time );
+     timer->period   = period;
+     timer->callback = callback;
+     timer->arg      = arg;
