@@ -1,10 +1,11 @@
 #!/bin/sh
-# DirectX 10, 11을 Metal로 그리는 게임용 엔진(engines/wine-devel-11.23-dxmt-fast)을 만든다.
-# 받아 둔 Wine 11.23 엔진을 복사하고, DXMT와 함께 쓰도록 고친 맥 창 코드(winemac.so)와 DXMT 파일을 넣는다.
+# DirectX 8~12를 Metal로 그리는 게임용 엔진(engines/wine-devel-11.23-dxmt-fast)을 만든다.
+# 기본 엔진(Wine 11.23 공식 빌드, 없으면 받는다)을 복사하고, 고친 Wine 파일과 그래픽 파일(engine/graphics/build.sh)을 넣는다.
 # 동기화를 빠르게 고친 ntdll.so와 wineserver(engine/ntdll-sync.patch)도 넣는다. 둘은 서로 짝이라 함께 바꿔야 한다.
 # 예전 엔진(wine-devel-11.23-dxmt)이 있으면 건드리지 않는다. 앱에서 엔진을 골라 되돌릴 수 있다.
 # 메모장도 BOM 없는 UTF-8 파일을 알아보게 고쳐 두 엔진에 넣는다.
-# Homebrew의 bison, gettext, llvm, lld가 필요하다.
+# 쓰던 엔진은 지우지 않고 engines-old/<이름>-<날짜>로 옮긴다. 되돌리려면 윈도우 프로그램을 모두 끄고 그 폴더를 engines/<이름>으로 다시 옮긴다.
+# Homebrew의 bison, gettext, llvm, lld, freetype과 engine/graphics/build.sh에 적힌 것이 필요하다. 없으면 무엇을 설치할지 알리고 멈춘다.
 set -eu
 app=$(cd "$(dirname "$0")/.." && pwd)
 home=${WINRUNNER_HOME:-$(dirname "$app")}
@@ -23,7 +24,14 @@ stop_if_running() {
 }
 stop_if_running
 
-rm -rf "$work"; mkdir -p "$work/build" "$work/dxmt" "$downloads"
+# 몇십 분 걸리는 일이라 필요한 것이 없으면 처음에 알린다.
+brew=$(brew --prefix)
+for tool in bison gettext llvm lld freetype; do
+  [ -d "$brew/opt/$tool" ] || { echo "먼저 설치하세요: brew install bison gettext llvm lld freetype" >&2; exit 1; }
+done
+"$app/engine/graphics/build.sh" check
+
+rm -rf "$work"; mkdir -p "$work/build" "$downloads"
 
 fetch() { # 주소, 파일, SHA-256. 체크섬이 다르면 멈춘다.
   [ -f "$2" ] || { curl -fL "$1" -o "$2.part" && mv "$2.part" "$2"; }
@@ -31,15 +39,35 @@ fetch() { # 주소, 파일, SHA-256. 체크섬이 다르면 멈춘다.
 }
 fetch https://dl.winehq.org/wine/source/11.x/wine-11.23.tar.xz "$downloads/wine-11.23.tar.xz" \
   b3eeee8837383b3eefb65e5b95851a2568d1dc54702cb100207dd0082b1a227f
-fetch https://github.com/3Shain/dxmt/releases/download/v0.81/dxmt-v0.81.tar.gz "$downloads/dxmt-v0.81.tar.gz" \
-  476e59eccd974c3dc74510ea8a9d8d923684414ff1a67c3c76d919cc05eccbe3
+
+# 기본 엔진. 앱은 manifest.json이 있는 폴더만 엔진으로 본다.
+if [ ! -d "$base" ]; then
+  fetch https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.23/wine-devel-11.23-macos-x64.tar.xz \
+    "$downloads/wine-devel-11.23-macos-x64.tar.xz" 65b8b5c9a3efce2c9048e3f1210d2e16800266fd641b4ed608a74332fad23a40
+  mkdir -p "$work/base" "$home/engines"
+  tar xJf "$downloads/wine-devel-11.23-macos-x64.tar.xz" -C "$work/base"
+  [ -x "$work/base/Wine Devel.app/Contents/Resources/wine/bin/wine" ] || { echo "받은 기본 엔진의 모양이 다릅니다." >&2; exit 1; }
+  cat > "$work/base/manifest.json" <<JSON
+{
+  "formatVersion": 1,
+  "id": "wine-devel-11.23",
+  "name": "Wine Devel",
+  "version": "11.23",
+  "cpuMode": "rosetta",
+  "supports32Bit": true,
+  "directXVersions": [],
+  "winePath": "Wine Devel.app/Contents/Resources/wine/bin/wine",
+  "wineserverPath": "Wine Devel.app/Contents/Resources/wine/bin/wineserver"
+}
+JSON
+  mv "$work/base" "$base"
+fi
 
 # wineserver가 파일 변경을 알아채는 데 쓰는 libinotify(MIT)의 머리 파일. 라이브러리는 받아 둔 엔진에 들어 있다.
 fetch https://raw.githubusercontent.com/libinotify-kqueue/libinotify-kqueue/20240724/sys/inotify.h \
   "$downloads/libinotify-20240724.h" 8b59eb4e1c93299a20855b4eeae7903162b486a60ff8e11221b21a7364dbf0d4
 
 tar xJf "$downloads/wine-11.23.tar.xz" -C "$work"
-tar xzf "$downloads/dxmt-v0.81.tar.gz" -C "$work/dxmt" --strip-components 1
 patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-dxmt.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-mac-apps.patch"
 patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-windows-mode.patch"
@@ -92,7 +120,6 @@ cp "$downloads/libinotify-20240724.h" "$work/inotify/sys/inotify.h"
 ln -s "$base/Wine Devel.app/Contents/Resources/wine/lib/libinotify.0.dylib" "$work/inotify/libinotify.dylib"
 
 # 몇 파일만 쓰므로 나머지 기능은 끄고 설정한다. winegstreamer는 DLL만 만들어서 GStreamer 없이도 된다. pipe2는 새 SDK에만 있어 옛 macOS에서 죽으므로 끈다(공식 빌드도 같다).
-brew=$(brew --prefix)
 export MACOSX_DEPLOYMENT_TARGET=10.15
 export PATH="$brew/opt/bison/bin:$brew/opt/gettext/bin:$brew/opt/llvm/bin:$brew/opt/lld/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 cd "$work/build"
@@ -120,7 +147,11 @@ arch -x86_64 /usr/bin/make -j8 dlls/winemac.drv/winemac.so dlls/winecoreaudio.dr
   dlls/winhttp/x86_64-windows/winhttp.dll dlls/winhttp/i386-windows/winhttp.dll > make.log 2>&1
 strings - dlls/win32u/win32u.so | grep -q libfreetype.6 || { echo "win32u.so에 글꼴 설정이 빠졌습니다." >&2; exit 1; }
 
-stop_if_running # 만드는 몇 분 사이에 켰을 수도 있다.
+# DirectX 8~12 파일. 처음에는 LLVM까지 만들어 오래 걸리고, 다음부터는 .build/graphics에 남은 것을 쓴다.
+"$app/engine/graphics/build.sh" "$work/wine-11.23" "$work/build"
+graphics=${GFX_WORK:-$app/.build/graphics}/pack
+
+stop_if_running # 만드는 사이에 켰을 수도 있다.
 
 # 기본 엔진도 윈도우 모드에서만 창이 보이도록 맥 창 코드만 바꾼다. 원본은 winemac.so.orig로 남긴다.
 unix="Wine Devel.app/Contents/Resources/wine/lib/wine/x86_64-unix"
@@ -135,12 +166,11 @@ mv "$base/$windows/notepad.exe.new" "$base/$windows/notepad.exe"
 new=$work/$name
 cp -Rc "$base" "$new" # APFS 복사라 디스크를 거의 더 쓰지 않는다.
 lib="$new/Wine Devel.app/Contents/Resources/wine/lib/wine"
-cp dlls/winemac.drv/winemac.so "$work/dxmt/x86_64-unix/winemetal.so" "$lib/x86_64-unix/"
+cp dlls/winemac.drv/winemac.so "$lib/x86_64-unix/"
 # 이어폰을 뺐다 꽂아도 게임 소리가 지금 쓰는 출력 장치로 따라가게 한다.
 cp dlls/winecoreaudio.drv/winecoreaudio.so "$lib/x86_64-unix/"
-cp "$work"/dxmt/x86_64-windows/*.dll "$lib/x86_64-windows/"
-cp "$work"/dxmt/i386-windows/*.dll "$lib/i386-windows/"
 wine="$new/Wine Devel.app/Contents/Resources/wine"
+cp -R "$graphics/lib" "$graphics/share" "$wine/"
 # Rosetta에서 다른 스레드가 멈춰 세운 순간 스레드가 끝없이 도는 오류도 고쳤다(스팀이 코어 하나를 계속 쓰던 것). 시험은 engine/tests/suspend-spin.c.
 cp dlls/ntdll/ntdll.so dlls/win32u/win32u.so "$lib/x86_64-unix/"
 cp dlls/mmdevapi/x86_64-windows/mmdevapi.dll dlls/winebus.sys/x86_64-windows/winebus.sys "$lib/x86_64-windows/"
@@ -180,11 +210,11 @@ cat > "$new/manifest.json" <<JSON
 {
   "formatVersion": 1,
   "id": "$name",
-  "name": "Wine Devel + DXMT 0.81 + msync",
+  "name": "Wine Devel + DXMT + DXVK + msync",
   "version": "11.23",
   "cpuMode": "rosetta",
   "supports32Bit": true,
-  "directXVersions": [10, 11],
+  "directXVersions": [8, 9, 10, 11, 12],
   "winePath": "Wine Devel.app/Contents/Resources/wine/bin/wine",
   "wineserverPath": "Wine Devel.app/Contents/Resources/wine/bin/wineserver",
   "environment": {
@@ -195,8 +225,15 @@ cat > "$new/manifest.json" <<JSON
 }
 JSON
 stop_if_running
-if [ -e "$home/engines/$name" ]; then mv "$home/engines/$name" "$work/old"; fi
-mv "$new" "$home/engines/$name"
+# 쓰던 엔진은 engines 밖에 둔다. engines 안에 있으면 앱이 같은 이름의 엔진 둘을 보게 된다.
+old=
+if [ -e "$home/engines/$name" ]; then
+  old="$home/engines-old/$name-$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "$home/engines-old"
+  mv "$home/engines/$name" "$old"
+fi
+mv "$new" "$home/engines/$name" || { [ -z "$old" ] || mv "$old" "$home/engines/$name"; echo "새 엔진을 넣지 못해 쓰던 엔진을 그대로 두었습니다." >&2; exit 1; }
 cd "$app"; rm -rf "$work"
 "$app/scripts/warm-engine.sh" "$home/engines/$name"
 echo "만든 엔진: $home/engines/$name"
+[ -z "$old" ] || echo "쓰던 엔진: $old (새 엔진이 잘 되면 지워도 된다)"

@@ -1,0 +1,44 @@
+diff --git a/src/d3d11/d3d11_inspection.cpp b/src/d3d11/d3d11_inspection.cpp
+index c64077b..ab2cd7a 100644
+--- a/src/d3d11/d3d11_inspection.cpp
++++ b/src/d3d11/d3d11_inspection.cpp
+@@ -80,10 +80,10 @@ MTLD3D11Inspection::MTLD3D11Inspection(WMT::Device pDevice)
+ 
+   m_d3d11Options1.ClearViewAlsoSupportsDepthOnlyFormats = TRUE;
+   m_d3d11Options1.MapOnDefaultBuffers = TRUE;
+-  // MTLSamplerDescriptor.reductionMode
++  // MTLSamplerDescriptor.reductionMode: macOS 26 and the Apple10 family (M5) or later
+   uint64_t macos_major_version = 0;
+   WMTGetOSVersion(&macos_major_version, nullptr, nullptr);
+-  m_d3d11Options1.MinMaxFiltering = macos_major_version >= 26;
++  m_d3d11Options1.MinMaxFiltering = macos_major_version >= 26 && pDevice.supportsFamily(WMTGPUFamilyApple10);
+   m_d3d11Options1.TiledResourcesTier = D3D11_TILED_RESOURCES_NOT_SUPPORTED;
+ 
+   m_d3d11Options2.TiledResourcesTier = D3D11_TILED_RESOURCES_NOT_SUPPORTED;
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index 7ecd82a..9faf479 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -196,7 +196,9 @@ _MTLDevice_newSamplerState(void *obj) {
+ #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+   /* Metal looks up the name of an unknown value in a table and crashes inside the Objective-C runtime, which then stays
+    * locked for the whole process. */
+-  if (info->reduction_mode == WMTSamplerReductionModeMinimum || info->reduction_mode == WMTSamplerReductionModeMaximum) {
++  /* Older GPUs than the Apple10 family cannot do it. Games ask for it there without checking: give them the usual average. */
++  if ((info->reduction_mode == WMTSamplerReductionModeMinimum || info->reduction_mode == WMTSamplerReductionModeMaximum) &&
++      [device supportsFamily:(MTLGPUFamily)WMTGPUFamilyApple10]) {
+     if (@available(macOS 26.0, *))
+       sampler_desc.reductionMode = (MTLSamplerReductionMode)info->reduction_mode;
+   }
+diff --git a/src/winemetal/winemetal.h b/src/winemetal/winemetal.h
+index a7cecc7..9c01dd6 100644
+--- a/src/winemetal/winemetal.h
++++ b/src/winemetal/winemetal.h
+@@ -1666,6 +1666,7 @@ enum WMTGPUFamily {
+   WMTGPUFamilyApple7 = 1007,
+   WMTGPUFamilyApple8 = 1008,
+   WMTGPUFamilyApple9 = 1009,
++  WMTGPUFamilyApple10 = 1010,
+   WMTGPUFamilyMac1 = 2001,
+   WMTGPUFamilyMac2 = 2002,
+   WMTGPUFamilyCommon1 = 3001,
