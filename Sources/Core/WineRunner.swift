@@ -64,15 +64,25 @@ public struct WineRunner: Sendable {
 
     /// 프로그램 둘을 함께 켜도 같은 파일을 동시에 바꾸지 않게 한다.
     private static let preparing = NSLock()
+    /// 이 앱에서 한 번 켜 본 엔진. 새 엔진이거나 macOS가 바뀐 뒤 처음 켤 때는 Rosetta가 번역하느라 오래 걸린다. preparing으로 잠그고 쓴다.
+    nonisolated(unsafe) private static var warmEngines = Set<URL>()
 
     /// 프로그램을 시작하기 전에 할 일. 꺼져 있던 보틀은 여기서 켜진다.
     func prepare() throws {
-        try Self.preparing.withLock { try prepareFiles() }
-        guard !isActive() else { return }
+        try Self.preparing.withLock {
+            try prepareFiles()
+            guard !isActive() else { return }
+            clearIfDead()
+            try startEngine()
+        }
+    }
+
+    private func startEngine() throws {
         // Wine은 켜질 때마다 맥 이름(예: macbook.local)에서 도메인 'local'을 가져와 'wpad.local'이라는 프록시 서버를 찾는다.
         // 없는 이름에도 주소를 돌려주는 통신사에서는 스팀 업데이트가 그 주소를 기다리다 멈추므로 도메인을 비운다.
         try run(wineProcess(["reg.exe", "add", "HKLM\\System\\CurrentControlSet\\Services\\Tcpip\\Parameters",
-                             "/v", "Domain", "/d", "", "/f"]), name: "네트워크 준비", timeout: 60)
+                             "/v", "Domain", "/d", "", "/f"]), name: "네트워크 준비", timeout: Self.warmEngines.contains(engine.directory) ? 60 : 180)
+        Self.warmEngines.insert(engine.directory)
     }
 
     private func prepareFiles() throws {
@@ -104,6 +114,20 @@ public struct WineRunner: Sendable {
     public func requestClose(_ program: String, force: Bool = false) throws {
         let process = wineProcess(["taskkill"] + (force ? ["/f"] : []) + ["/im", program])
         try run(process, name: "종료 요청", timeout: 20)
+    }
+
+    /// wineserver가 죽은 뒤 멈춘 채 남은 프로그램을 치운다. 새 엔진을 켜도 이것들은 이어지지 않는다. 치운 것이 있으면 true.
+    public func clearDeadEngine() -> Bool { Self.preparing.withLock { clearIfDead() } }
+
+    /// 느리기만 한 엔진을 건드리지 않게, Wine에 물어도 맥에서 찾아도 wineserver가 없을 때만 한다.
+    /// 막 켜지는 보틀에도 wineserver가 잠깐 없으므로 오래된 프로그램이 있는지도 본다.
+    @discardableResult
+    private func clearIfDead() -> Bool {
+        let left = Leftovers.find(engine: engine.directory, bottle: bottle.directory)
+        guard left.contains(where: { Leftovers.startDate(of: $0).map { Date().timeIntervalSince($0) > 10 } ?? false }),
+              Leftovers.server(program: engine.wineserver, bottle: bottle.prefix) == nil, !isActive() else { return false }
+        try? forceStop()
+        return true
     }
 
     /// 보틀 안의 모든 프로그램을 바로 끝낸다. 저장하지 않은 내용은 사라진다.

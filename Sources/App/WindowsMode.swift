@@ -155,6 +155,7 @@ final class WindowsMode {
         links = [:]
         zOrder = []
         helperFailures = 0
+        engineDeaths = []
         isGaming = false
         isRestoring = true
         now = Date()
@@ -612,19 +613,26 @@ final class WindowsMode {
     }
 
     /// 이 윈도우의 프로그램과 Wine을 모두 바로 끝내고 다시 켠다. Wine까지 멈췄을 때 쓴다.
-    func restartWindows(because reason: String? = nil) {
+    /// reason은 엔진이 죽어서 하는 것일 때의 알림이고, 그때 reopens가 false면 치우기만 한다.
+    func restartWindows(because reason: String? = nil, reopens: Bool = true) {
         guard isOn, shutdown == nil, !isRestartingWindows, let runner else { return }
         isRestartingWindows = true
         show(reason ?? "윈도우를 모두 끝내는 중…", seconds: 60, progress: true)
         Task {
             let failed = await Task.detached { () -> Bool in do { try runner.forceStop(); return false } catch { return true } }.value
             isRestartingWindows = false
-            barOrder = []
-            knownTray = []
+            forgetPrograms()
             show(failed ? "끝나지 않는 윈도우 프로그램이 있습니다. 맥을 다시 시작해야 할 수 있습니다." : reason ?? "윈도우를 모두 끝냈습니다. 다시 켜는 중입니다.", seconds: reason == nil ? 8 : 12)
             helperFailures = 0
-            if isOn, helper == nil, shutdown == nil { startHelper() }
+            if reason == nil { engineDeaths = [] }
+            if reopens, isOn, helper == nil, shutdown == nil { startHelper() }
         }
+    }
+
+    /// 윈도우 프로그램이 모두 끝났을 때, 다시 켠 것에 옛 순서와 트레이를 잇지 않게 한다.
+    private func forgetPrograms() {
+        barOrder = []
+        knownTray = []
     }
 
     func shellClosed(_ window: ShellWindow) {
@@ -632,6 +640,7 @@ final class WindowsMode {
         shellWindows.removeAll { $0 === window }
         let id = TaskWindow.shell(window).id
         previews[id] = nil
+        quitIfDone() // 파일을 받던 인터넷 창을 닫으면 받기도 그만둔다.
         stack.removeAll { $0.id == id }
         desktopHidden?.removeAll { $0 == id }
         refreshSwitcher()
@@ -843,7 +852,12 @@ final class WindowsMode {
 
     func end(_ id: Work.ID) {
         works.removeAll { $0.id == id }
-        guard works.isEmpty, quitsAfterWork else { return }
+        quitIfDone()
+    }
+
+    /// '끝나면 종료'를 골랐으면 남은 일이 없을 때 끝낸다.
+    func quitIfDone() {
+        guard !isBusy, quitsAfterWork else { return }
         quitsAfterWork = false
         Task { NSApp.terminate(nil) } // 결과를 알리는 일까지 마친 뒤에
     }
@@ -856,19 +870,22 @@ final class WindowsMode {
 
     /// 앱을 끝내려 할 때 하던 일이 있으면 어떻게 할지 묻는다. 끝내지 말아야 하면 true.
     func waitsForWork() -> Bool {
-        guard let work = works.last, shutdown != .final, !abandonsWork else { return false }
+        guard isBusy, shutdown != .final, !abandonsWork else { return false }
         let alert = NSAlert()
-        alert.messageText = "\(work.name)이(가) 아직 끝나지 않았습니다."
-        alert.informativeText = "지금 종료하면 일부만 남을 수 있습니다."
+        alert.messageText = "\(works.last?.name ?? "파일 받기") 작업이 아직 끝나지 않았습니다."
+        alert.informativeText = works.isEmpty ? "지금 종료하면 받던 파일은 지워집니다." : "지금 종료하면 일부만 남을 수 있습니다."
         alert.addButton(withTitle: "끝나면 종료")
         alert.addButton(withTitle: "지금 종료")
         alert.addButton(withTitle: "취소")
         // 윈도우 바탕화면은 보통 창보다 위에 있어, 그대로 두면 묻는 창이 가려진 채 앱이 멈춘 것처럼 된다.
         if isOn { alert.window.level = .modeSwitcher }
+        #if DEBUG
+        SelfTest.dim(alert.window)
+        #endif
         NSApp.activate()
         switch alert.runModal() {
         case .alertFirstButtonReturn:
-            quitsAfterWork = !works.isEmpty // 묻는 사이에 끝났으면 바로 종료한다.
+            quitsAfterWork = isBusy // 묻는 사이에 끝났으면 바로 종료한다.
             return quitsAfterWork
         case .alertSecondButtonReturn:
             abandonsWork = true
@@ -1398,6 +1415,13 @@ final class WindowsMode {
         let height = Int(taskbar.frame.height), current = session
         Task {
             do {
+                // 맥에 나가 있는 동안이나 앱이 꺼진 동안 엔진이 죽었으면 멈춘 프로그램부터 치운다.
+                let cleared = await Task.detached { runner.clearDeadEngine() }.value
+                if cleared || diedAway == runner.bottle.id {
+                    diedAway = nil
+                    forgetPrograms()
+                    if session == current, isOn { show("윈도우 엔진이 갑자기 꺼져, 열려 있던 프로그램이 모두 닫혔습니다.", seconds: 12) }
+                }
                 let helper = try await Task.detached {
                     try runner.startHelper { message in
                         Task { @MainActor in self.handle(message, session: current) }
@@ -1430,6 +1454,10 @@ final class WindowsMode {
     }
 
     @ObservationIgnored private var serverWatch: (any DispatchSourceProcess)?
+    /// 최근에 엔진이 죽은 때. 망가진 엔진을 끝없이 다시 켜지 않게 한다.
+    @ObservationIgnored private var engineDeaths: [Date] = []
+    /// 맥에 나가 있는 동안 엔진이 죽은 보틀. 돌아오면 알린다.
+    @ObservationIgnored private var diedAway: String?
 
     /// Wine의 중심인 wineserver가 죽으면 도우미도 프로그램도 끝나지 않고 멈춘 채 남아, 창 목록이 그대로여서 멀쩡해 보인다.
     /// 되살릴 방법이 없으므로 남은 것을 치우고 다시 켠다. 스스로 끝난 것이면 도우미도 곧 끝나므로 조금 기다려 본다.
@@ -1441,12 +1469,26 @@ final class WindowsMode {
                 runner.watchServer {
                     Task { @MainActor in
                         try? await Task.sleep(for: .seconds(1))
-                        guard self.helper === helper else { return }
-                        self.restartWindows(because: "윈도우 엔진이 갑자기 꺼져, 열려 있던 프로그램이 모두 닫혔습니다. 다시 켜는 중입니다.")
+                        if self.helper === helper { self.engineDied() } else if !self.isOn { self.engineDiedAway(runner) }
                     }
                 }
             }.value
-            if self.helper === helper { serverWatch = watch } else { watch?.cancel() }
+            if self.helper === helper || !isOn { serverWatch = watch } else { watch?.cancel() }
+        }
+    }
+
+    private func engineDied() {
+        engineDeaths = engineDeaths.filter { Date().timeIntervalSince($0) < 300 } + [Date()]
+        let isBroken = engineDeaths.count >= 3
+        restartWindows(because: "윈도우 엔진이 갑자기 꺼져, 열려 있던 프로그램이 모두 닫혔습니다. "
+            + (isBroken ? "자꾸 꺼져서 다시 켜지 않았습니다. 맥으로 돌아갔다 오면 다시 켭니다." : "다시 켜는 중입니다."), reopens: !isBroken)
+    }
+
+    /// 멈춘 프로그램은 창도 없이 남아 게임이 켜진 것처럼 보이므로 바로 치운다. 일부러 끈 것이면 곧 모두 끝나므로 조금 기다려 본다.
+    private func engineDiedAway(_ runner: WineRunner) {
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            if await Task.detached(operation: { runner.clearDeadEngine() }).value { diedAway = runner.bottle.id }
         }
     }
 
