@@ -28,6 +28,8 @@ final class TitleBars {
     fileprivate struct Drag {
         var mouse: NSPoint, origin: CGPoint
         var moved = false, restoring = false
+        /// 끌린다고 알린 맥 창 번호. 놓으면 이 창에 끝났다고 알린다.
+        var target: Int?
     }
 
     #if DEBUG
@@ -53,6 +55,8 @@ final class TitleBars {
     func update(_ shown: [(window: BottleWindow, screen: ScreenWindow)], order: [Int], focused: BottleWindow.ID?) {
         let wanted = shown.filter { $0.window.hasCaption && $0.screen.frame.height > Self.height }
         for (id, bar) in bars where !wanted.contains(where: { $0.window.id == id }) {
+            // 답이 없는 프로그램의 창을 끌면 도우미가 옛 자리를 알려 짝을 잃는다. 창이 화면에 있으면 놓을 때까지 둔다.
+            if let target = bar.drag?.target, order.contains(target) { continue }
             discard(bar)
             bars[id] = nil
         }
@@ -77,8 +81,16 @@ final class TitleBars {
 
     /// 판의 내용이 bar를, bar가 판을 붙잡고 있어 여기서 끊어야 둘 다 지워진다.
     private func discard(_ bar: Bar) {
+        if bar.drag != nil { mode.hint(nil) }
+        endDrag(bar)
         bar.panel.close()
         bar.panel = nil
+    }
+
+    /// 끌던 창에 끝났다고 꼭 알린다. 알리지 않으면 Wine은 계속 끄는 줄 알고 그 프로그램의 클릭을 모두 버린다.
+    private func endDrag(_ bar: Bar) {
+        if let target = bar.drag?.target { ModeSignal.drag(window: target, to: nil) }
+        bar.drag = nil
     }
 
     private func make(_ window: BottleWindow) -> Bar {
@@ -113,22 +125,23 @@ final class TitleBars {
             }
             if drag.restoring {
                 let width = panel.frame.width, inside = min(drag.mouse.x - drag.origin.x, width - bar.buttonsWidth - 20)
-                bar.drag = Drag(mouse: mouse, origin: CGPoint(x: mouse.x - max(20, inside), y: mode.flipped(panel.frame).minY), moved: true)
+                bar.drag = Drag(mouse: mouse, origin: CGPoint(x: mouse.x - max(20, inside), y: mode.flipped(panel.frame).minY), moved: true, target: drag.target)
                 return
             }
             // 제목 줄은 바로 옮기고, 창은 같은 자리로 따라오게 한다.
             let spot = mode.clamped(CGPoint(x: drag.origin.x + x, y: drag.origin.y + y))
             panel.setFrameOrigin(mode.flipped(CGRect(origin: spot, size: panel.frame.size)).origin)
             bar.holdUntil = Date().addingTimeInterval(0.2)
-            ModeSignal.drag(window: bar.number, to: spot)
+            let target = drag.target ?? bar.number
+            bar.drag?.target = target
+            ModeSignal.drag(window: target, to: spot)
             if bar.window.canResize { mode.hint(mode.snap(at: mouse)) }
         }
         panel.onMouseUp = { [weak self, weak bar] _ in
             guard let self, let bar, let drag = bar.drag else { return }
-            bar.drag = nil
+            endDrag(bar) // 끄는 사이에 최대화됐어도 알린다.
             mode.hint(nil)
             guard drag.moved, !bar.window.isMaximized else { return }
-            ModeSignal.drag(window: bar.number, to: nil)
             if bar.window.canResize, let snap = mode.snap(at: Self.mouse) {
                 bar.holdUntil = .distantPast
                 mode.place(bar.window, snap)

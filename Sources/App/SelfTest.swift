@@ -284,7 +284,7 @@ enum SelfTest {
             w.sendEvent(down)
             TitleBars.testMouse = nil
             print("shelldrag", w.frame, w.isMaximizedInMode)
-        case "drag": // drag <판> <x> <y>: 제목 줄을 1초 동안 끌면서 제목 줄과 창이 벌어진 거리를 잰다.
+        case "drag": // drag <판> <x> <y> [초]: 제목 줄을 1초 동안 끌면서 제목 줄과 창이 벌어진 거리를 잰다. 초를 적으면 놓기 전에 그만큼 가만히 잡고, 제목 줄이 남아 있는지 본다.
             guard let panel = panel as? ModePanel, let dx = Double(words[2]), let dy = Double(words[3]) else { return print("no panel") }
             let start = NSPoint(x: panel.frame.minX + 100, y: panel.frame.midY)
             func send(_ type: NSEvent.EventType, _ mouse: NSPoint) {
@@ -306,6 +306,10 @@ enum SelfTest {
                     send(.leftMouseDragged, NSPoint(x: start.x + dx * Double(step) / 60, y: start.y - dy * Double(step) / 60))
                     try? await Task.sleep(for: .milliseconds(16))
                     gaps.append(gap())
+                }
+                if words.count > 4, let hold = Double(words[4]) {
+                    try? await Task.sleep(for: .seconds(hold))
+                    print("drag hold", panel.isVisible ? "kept" : "gone")
                 }
                 send(.leftMouseUp, TitleBars.testMouse!)
                 TitleBars.testMouse = nil
