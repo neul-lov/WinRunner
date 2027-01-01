@@ -772,7 +772,7 @@ final class WindowsMode {
         // 게임의 계정 연결은 로그인 페이지를 열고 기다린다. 전체 화면이라고 미루면 게임이 먼저 포기하므로 게임 위에 바로 띄운다.
         guard let runner, !isLocked else { return }
         if webLinks?.bottle.id != runner.bottle.id { webLinks = WebLinks(bottle: runner.bottle) }
-        webLinks?.take().forEach(openPage)
+        webLinks?.take().forEach { openPage($0, isFromProgram: true) }
     }
 
     /// 인터넷 창이 파일을 받는 중인지. 앱을 다시 열면 받던 것이 끊긴다.
@@ -786,8 +786,9 @@ final class WindowsMode {
         })
     }
 
-    func openPage(_ url: URL) {
-        let model = BrowserModel(mode: self, isFromProgram: true)
+    /// 윈도우 프로그램이 연 것만 isFromProgram을 켠다. 그 창의 페이지는 프로그램이 기다리는 포트에 요청을 보낼 수 있다.
+    func openPage(_ url: URL, isFromProgram: Bool = false) {
+        let model = BrowserModel(mode: self, isFromProgram: isFromProgram)
         model.load(url)
         openShell(.browser(model))
     }
