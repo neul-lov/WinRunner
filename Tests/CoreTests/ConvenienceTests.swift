@@ -144,3 +144,39 @@ private func zip(_ names: [Data]) -> Data {
     let folder = try Archive.unpack(link.appending(path: "묶음.zip"), in: files)
     #expect(try files.list(folder).map(\.name).contains("여행 계획.txt") && files.isShared(folder))
 }
+
+@Test func 지우기_취소는_하나가_없어도_나머지를_되돌린다() throws {
+    let fm = FileManager.default, (files, downloads) = try drive(), bin = fm.temporaryDirectory.appending(path: UUID().uuidString)
+    try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+    defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appending(path: "잠김").path); try? fm.removeItem(at: bin) }
+    func item(_ name: String) -> (trashed: URL, old: URL) { (bin.appending(path: name), downloads.appending(path: URL(filePath: name).lastPathComponent)) }
+    try fm.createDirectory(at: bin.appending(path: "잠김"), withIntermediateDirectories: true)
+    for name in ["b", "잠김/c", "d"] { try Data(name.utf8).write(to: bin.appending(path: name)) }
+    try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: bin.appending(path: "잠김").path)
+
+    let result = files.putBack([item("없음"), item("b"), item("잠김/c"), item("d")])
+    #expect(try files.list(downloads).map(\.name).sorted() == ["b", "d"])
+    #expect(result.left.map(\.old.lastPathComponent) == ["c"])
+    #expect(result.problem?.hasPrefix("1개는 맥 휴지통에 없어") == true && result.problem?.contains("\n1개를 되돌리지") == true)
+
+    try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appending(path: "잠김").path)
+    let again = files.putBack(result.left)
+    #expect(again.left.isEmpty && again.problem == nil)
+    #expect(try files.list(downloads).count == 3)
+}
+
+/// 진짜 설치 파일(WINRUNNER_STEAM_SETUP)이 있을 때만 끝까지 본다. 저장소에는 넣지 않는다.
+@Test func 스팀_설치_파일은_Valve가_서명한_것만_받는다() throws {
+    #expect(Authenticode.signer(of: Data()) == nil)
+    #expect(Authenticode.signer(of: Data("MZ".utf8) + Data(count: 4096)) == nil)
+    guard let path = ProcessInfo.processInfo.environment["WINRUNNER_STEAM_SETUP"] else { return }
+    let file = try Data(contentsOf: URL(filePath: path))
+    #expect(Authenticode.signer(of: file) == "Valve Corp." && Authenticode.isSigned(file, by: SteamInstall.companies))
+    #expect(!Authenticode.isSigned(file, by: ["Microsoft Corporation"]))
+    #expect(Authenticode.signer(of: Data([0]) + file) == nil && Authenticode.signer(of: (Data([0]) + file).dropFirst()) == "Valve Corp.")
+    let pe = Int(file[60]) | Int(file[61]) << 8, signature = Int(file[pe + 152]) | Int(file[pe + 153]) << 8 | Int(file[pe + 154]) << 16
+    for at in [2, 1000, signature / 2, signature - 1] { var bad = file; bad[at] ^= 1; #expect(Authenticode.signer(of: bad) == nil) }
+    #expect(Authenticode.signer(of: file + Data(count: 8)) == nil && Authenticode.signer(of: file.prefix(signature)) == nil)
+    // 서명 자리의 어디가 깨져도 꺼지지 않고, 다른 회사로 바뀌지도 않는다.
+    for at in stride(from: signature, to: file.count, by: 97) { var bad = file; bad[at] ^= 0xFF; #expect([nil, "Valve Corp."].contains(Authenticode.signer(of: bad))) }
+}

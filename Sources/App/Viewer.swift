@@ -106,7 +106,7 @@ struct ViewerView: View {
                     return .handled
                 }
             case _ where model.isBroken: broken(theme)
-            case .document: Document(document: model.document)
+            case .document: Document(document: model.document) { mode.openPage($0) }
             case .media: Player(player: model.player)
             }
         }
@@ -162,13 +162,15 @@ private struct Picture: NSViewRepresentable {
 
 private struct Document: NSViewRepresentable {
     let document: PDFDocument?
-    func makeNSView(context: Context) -> PDFView {
-        let view = PDFView()
+    let openPage: (URL) -> Void
+    func makeNSView(context: Context) -> LinkedPDFView {
+        let view = LinkedPDFView(frame: .zero)
+        view.openPage = openPage
         view.autoScales = true
         view.document = document
         return view
     }
-    func updateNSView(_ view: PDFView, context: Context) {}
+    func updateNSView(_ view: LinkedPDFView, context: Context) {}
 }
 
 private struct Player: NSViewRepresentable {

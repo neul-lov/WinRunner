@@ -354,7 +354,11 @@ extension WindowsMode {
     /// 마지막에 지운 것을 원래 자리로 되돌린다.
     func untrash() {
         guard let files, let last = trashed.popLast() else { return }
-        attempt { for item in last { try files.putBack(item.trashed, to: item.old) } }
+        // 맥 휴지통을 비워 하나가 없어졌어도 나머지는 되돌린다. 맥에서 막은 것처럼 다시 하면 될 수 있는 것은 목록에 남긴다.
+        let (left, problem) = files.putBack(last)
+        if !left.isEmpty { trashed.append(left) }
+        if let problem { show(problem) }
+        filesChanged()
     }
 
     /// 압축을 풀고, 푼 폴더를 보여 준다. 암호가 있으면 물어본다.

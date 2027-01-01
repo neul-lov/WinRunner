@@ -170,6 +170,20 @@ public struct BottleFiles: Sendable {
         try FileManager.default.moveItem(at: trashed, to: unused(old.lastPathComponent, in: folder))
     }
 
+    /// 여러 개를 되돌린다. 하나가 안 되어도 계속하고, 되돌리지 못했지만 아직 휴지통에 있는 것과 사용자에게 할 말을 돌려준다.
+    public func putBack(_ items: [(trashed: URL, old: URL)]) -> (left: [(trashed: URL, old: URL)], problem: String?) {
+        var left: [(trashed: URL, old: URL)] = [], gone = 0, reason: String?
+        for item in items {
+            do { try putBack(item.trashed, to: item.old) } catch {
+                // 휴지통을 읽을 수 없을 때도 없다고 나오지 않게, 확실히 없을 때만 포기한다.
+                var info = stat()
+                if lstat(item.trashed.path, &info) != 0, errno == ENOENT { gone += 1 } else { left.append(item); reason = reason ?? error.localizedDescription }
+            }
+        }
+        let lines = [gone > 0 ? "\(gone)개는 맥 휴지통에 없어 되돌리지 못했습니다." : nil, reason.map { "\(left.count)개를 되돌리지 못했습니다. \($0)" }].compactMap { $0 }
+        return (left, lines.isEmpty ? nil : lines.joined(separator: "\n"))
+    }
+
     /// 이름에 이 말이 든 것을 바탕 화면, 문서, 다운로드 같은 사용자 폴더에서 찾는다. 프로그램이 쓰는 AppData는 보지 않는다.
     /// 이름이 그 말로 시작하는 것이 먼저, 그다음은 최근에 바뀐 것이 먼저다.
     public func find(_ text: String, limit: Int) -> [Item] {
