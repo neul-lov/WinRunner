@@ -99,6 +99,13 @@ final class AppModel {
         return (runner, app, settings.discordHidden)
     }
 
+    /// 디스코드에 유튜브 노래를 알릴 때 쓸 것. 설정에서 껐거나 ID나 브라우저 스크립트가 없으면 nil이다.
+    func musicSource() -> MusicPresence.Source? {
+        let settings = windowsMode.settings, app = settings.discordApp.trimmingCharacters(in: .whitespaces)
+        guard settings.music, app.wholeMatch(of: /[0-9]{17,20}/) != nil, let key = settings.musicKey else { return nil }
+        return MusicPresence.Source(app: app, key: key, videos: settings.musicVideos)
+    }
+
     // MARK: 윈도우 모드
 
     func registerHotKey() {

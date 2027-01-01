@@ -14,6 +14,13 @@ actor GamePresence {
                 try? await Task.sleep(for: .seconds(5), tolerance: .seconds(1))
             }
         }
+        Task.detached(priority: .utility) { [weak model] in
+            let music = MusicPresence()
+            while let model {
+                await music.update(await model.musicSource())
+                try? await Task.sleep(for: MusicPresence.interval)
+            }
+        }
     }
 
     private func update(_ source: (runner: WineRunner, app: String, hidden: Set<String>)?) {
