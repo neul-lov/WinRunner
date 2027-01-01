@@ -30,6 +30,20 @@ public enum Archive {
         try unpack(file, in: files, password: password, space: space)
     }
 
+    /// 앱이 끝나기 전에 부른다. 푸는 일을 멈추고 풀던 것을 지울 때까지 잠깐 기다린다. 그냥 끝나면 bsdtar가 혼자 남아 끝까지 푼다.
+    public static func stop(_ tasks: [Task<URL, any Error>], within seconds: Double = 3) {
+        let group = DispatchGroup()
+        for task in tasks {
+            task.cancel()
+            group.enter()
+            Task.detached {
+                _ = await task.result
+                group.leave()
+            }
+        }
+        _ = group.wait(timeout: .now() + seconds)
+    }
+
     static func unpack(_ file: URL, in files: BottleFiles, password: String? = nil, space: (URL) -> Int64?) throws -> URL {
         let parent = file.deletingLastPathComponent(), manager = FileManager.default
         guard files.contains(file), files.contains(parent), let stem = stem(of: file.lastPathComponent) else { throw RunnerError.outsideDrive }

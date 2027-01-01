@@ -302,6 +302,7 @@ final class WindowsMode {
         for window in shellWindows { if case .browser(let model) = window.kind { model.stop() } }
         CommandTab.giveBack()
         helper?.stop()
+        Archive.stop(Array(unpacking.values))
     }
 
     /// 이 앱이 그리는 창 하나를 다시 열 때 필요한 것

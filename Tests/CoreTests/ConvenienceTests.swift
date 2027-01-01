@@ -124,6 +124,18 @@ private func zip(_ names: [Data]) -> Data {
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).map(\.precomposedStringWithCanonicalMapping) == ["끝없음.tar"])
 }
 
+@Test func 압축을_풀다_앱을_끝내도_남는_것이_없다() async throws {
+    let (files, folder) = try drive(), names = ["가.tar", "나.tar"]
+    // 아무도 쓰지 않는 파이프라서 bsdtar가 끝나지 않는다.
+    for name in names { try #require(mkfifo(folder.appending(path: name).path, 0o600) == 0) }
+    let tasks = names.map { name in Task.detached { try Archive.unpack(folder.appending(path: name), in: files) } }
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 4) // 푸는 중인 숨은 폴더가 둘 있다.
+    Archive.stop(tasks)
+    let left = try FileManager.default.contentsOfDirectory(atPath: folder.path).map(\.precomposedStringWithCanonicalMapping)
+    #expect(left.sorted() == names)
+}
+
 @Test func 압축을_푸는_프로그램은_그_파일과_폴더밖에_못_쓴다() throws {
     let (_, home) = try drive(), into = home.appending(path: "푸는 곳"), other = home.appending(path: "다른 곳"), file = home.appending(path: "a.tar")
     for folder in [into, other] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
