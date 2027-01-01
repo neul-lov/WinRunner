@@ -2,7 +2,7 @@ Subject: winemac.drv: Show pictures that another process draws into a window.
 Licence: LGPL-2.1-or-later, same as Wine. Written for WinRunner (2026-12-30).
 
 Programs made with Chromium (Electron, NW.js, CEF) draw in a separate process. Wine 11.23 can host such a layer, but it put it
-at the wrong place and did not follow size changes. Needs dxmt-cross-process.patch; without it these windows stay black.
+at the wrong place and did not follow size changes. Needs graphics/dxmt-winrunner-2.patch; without it these windows stay black.
 --- a/dlls/winemac.drv/cocoa_window.m
 +++ b/dlls/winemac.drv/cocoa_window.m
 @@ -276,6 +276,7 @@

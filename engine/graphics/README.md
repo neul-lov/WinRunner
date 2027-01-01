@@ -8,8 +8,7 @@ DirectX 8~12를 그리는 파일을 `build.sh` 하나로 소스에서 만든다.
 | DXVK (DX8, DX9) | DXVK 3.2.1 (커밋 83247ae) | `dxvk-3.2.1-kosmickrisp-2.patch` |
 | KosmicKrisp (DXVK가 쓰는 Vulkan) | Mesa 26.3.3 | `mesa-26.3.3-present-wait.patch` |
 
-`../dxmt-async-pipelines`, `../dxmt-cross-process`, `../dxmt-device-close`, `../dxmt-device-close-event`는 `dxmt-winrunner-2.patch` 안에 이미 들어 있어 따로 넣지 않는다.
-
+- `dxmt-winrunner-2`에는 다른 프로세스의 창에 그리기(Electron, CEF 프로그램의 검은 창)와 그래픽 장치를 닫을 때 영원히 멈추던 것도 들어 있다. 뒤의 것의 시험은 `../tests/device-close-event.c`.
 - `dxmt-d3d12-video`: DX12에서 영상(NV12, P010, P016)이 검게 나오던 것, 되지 않는 형식까지 된다고 답하던 것, 빈 깊이 버퍼에서 끝나지 않던 반복. Wine 쪽 짝은 `../winegstreamer-2d-samples.patch`.
 - `dxmt-sampler-reduction`: `dxmt-winrunner-2`가 더한 샘플러 값 하나를 채우지 않아, D3D11 장치를 자주 만드는 게임이 어쩌다 통째로 멈추던 것. 빼면 안 된다.
 - `dxmt-minmax-apple10`: 최솟값/최댓값 필터는 애플 표에 Apple10(M5)부터라고 적혀 있다. 그 앞의 맥(M1~M4)에서는 안 된다고 알리고, 그래도 쓰는 게임에는 보통 필터를 준다. 시험은 `../tests/minmax.cpp`.
