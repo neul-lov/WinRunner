@@ -6,7 +6,6 @@ import Foundation
 public final class DiscordLink {
     private var socket: Int32 = -1
     private var shown: RunningGame?
-    private var song: PlayingSong?
     private var shownApp = ""
     private let folder: String
 
@@ -32,37 +31,10 @@ public final class DiscordLink {
         return true
     }
 
-    /// 지금 듣는 노래를 알린다. 게임과 함께 띄우려면 게임과 다른 DiscordLink를 쓴다. 건너뛰거나 곡이 바뀌면 연결을 그대로 두고 내용만 바꾼다.
-    @discardableResult
-    public func play(_ song: PlayingSong?, app: String) -> Bool {
-        if socket >= 0, !isAlive() { close() }
-        if song == self.song, song == nil || app == shownApp { return true }
-        if song == nil || app != shownApp { close() }
-        guard let song else { return true }
-        guard socket >= 0 || (connect() && send(0, ["v": 1, "client_id": app]) && reply()?["evt"] as? String == "READY"),
-              set(Self.activity(song)) != nil else {
-            close()
-            return false
-        }
-        (self.song, shownApp) = (song, app)
-        return true
-    }
-
     public func close() {
         if socket >= 0 { Darwin.close(socket) }
         socket = -1
         shown = nil
-        song = nil
-    }
-
-    /// type 2는 '듣는 중'이다. 시작과 끝 시각이 있으면 디스코드가 재생바를 그린다.
-    static func activity(_ song: PlayingSong) -> [String: Any] {
-        var times = ["start": Int(song.start.timeIntervalSince1970)]
-        if let end = song.end { times["end"] = Int(end.timeIntervalSince1970) }
-        var activity: [String: Any] = ["type": 2, "name": "YouTube", "details": song.title, "status_display_type": 2, "timestamps": times]
-        if let artist = song.artist { activity["state"] = artist }
-        if let image = song.image { activity["assets"] = ["large_image": image] }
-        return ["cmd": "SET_ACTIVITY", "nonce": UUID().uuidString, "args": ["pid": Int(getpid()), "activity": activity] as [String: Any]]
     }
 
     /// 게임 이름, 시작한 시각, 공개된 표지 주소만 보낸다. 그림은 디스코드가 그 주소에서 받는다. status_display_type 2는 친구 목록에도 둘째 줄(details)을 보여 달라는 뜻이다.

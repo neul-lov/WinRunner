@@ -23,11 +23,6 @@ final class ShellSettings {
     var discordApp: String { didSet { store.set(discordApp, forKey: "shell.discordApp") } }
     /// 프로필에 띄우지 않을 스팀 게임의 번호. 사용자가 고르지 않은 게임은 새로 설치한 것도 모두 띄운다.
     var discordHidden: Set<String> { didSet { store.set(discordHidden.sorted(), forKey: "shell.discordHidden") } }
-    /// 맥의 유튜브에서 듣는 노래를 디스코드 프로필에 띄운다. 음악이 아닌 영상은 따로 켜야 띄운다.
-    var music: Bool { didSet { store.set(music, forKey: "shell.music") } }
-    var musicVideos: Bool { didSet { store.set(musicVideos, forKey: "shell.musicVideos") } }
-    /// scripts/youtube-script.sh가 브라우저 스크립트와 함께 만든 비밀값. 없으면 스크립트를 넣지 않은 것이다.
-    var musicKey: String? { store.string(forKey: "shell.musicKey") }
     /// 화면 선명하게 키우기를 끈 스팀 게임의 번호와 실행 파일 이름
     var upscaleOff: [String: [String]] { didSet { GameGraphics.save(upscaleOff, in: store) } }
     var pinned: [String] { didSet { store.set(pinned, forKey: "shell.pinned") } }
@@ -50,8 +45,6 @@ final class ShellSettings {
         discord = store.object(forKey: "shell.discord") as? Bool ?? true
         discordApp = store.string(forKey: "shell.discordApp") ?? ""
         discordHidden = Set(store.stringArray(forKey: "shell.discordHidden") ?? [])
-        music = store.object(forKey: "shell.music") as? Bool ?? true
-        musicVideos = store.bool(forKey: "shell.musicVideos")
         upscaleOff = GameGraphics.off(in: store)
         // 예전 버전에서 고정한 작업 관리자는 Wine의 것이었다.
         let current = { (key: String) in (Self.store.stringArray(forKey: key) ?? []).map { $0 == "taskmgr.exe" ? "\(BottleProgram.shell)\u{1}tasks" : $0 } }

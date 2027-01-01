@@ -15,14 +15,6 @@ actor GamePresence {
         return NSTemporaryDirectory()
     }
 
-    /// 브라우저의 소식을 받는 포트
-    private static var port: UInt16 {
-        #if DEBUG
-        if SelfTest.isInvisible { return MusicPresence.port + 1 }
-        #endif
-        return MusicPresence.port
-    }
-
     @MainActor static func start(_ model: AppModel) {
         Task.detached(priority: .utility) { [weak model] in
             let presence = GamePresence()
@@ -30,13 +22,6 @@ actor GamePresence {
                 await model.windowsMode.markFromBehind()
                 await presence.update(await model.gameSource())
                 try? await Task.sleep(for: .seconds(5), tolerance: .seconds(1))
-            }
-        }
-        Task.detached(priority: .utility) { [weak model] in
-            let music = MusicPresence(folder: folder, port: port)
-            while let model {
-                await music.update(await model.musicSource())
-                try? await Task.sleep(for: MusicPresence.interval)
             }
         }
     }
