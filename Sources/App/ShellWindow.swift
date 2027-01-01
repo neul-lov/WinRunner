@@ -372,10 +372,22 @@ struct SettingsView: View {
             SettingRow(title: "디스코드에 게임 표시", detail: "맥의 디스코드가 켜져 있으면 하는 스팀 게임의 이름과 시간이 프로필에 뜹니다. 숨길 게임은 아래에서 끄세요.") {
                 Toggle("", isOn: $settings.discord).toggleStyle(.switch).labelsHidden()
             }
-            if settings.discord {
+            SettingRow(title: "디스코드에 유튜브 노래 표시", detail: settings.musicKey == nil
+                ? "맥의 브라우저에 유튜브용 스크립트를 넣어야 합니다. WinRunner의 scripts/youtube-script.sh가 넣습니다."
+                : "맥의 유튜브에서 듣는 노래의 제목, 썸네일, 재생바가 프로필에 뜹니다. 맥 메뉴 막대의 '윈도우'를 오른쪽 클릭해도 끌 수 있습니다.") {
+                Toggle("", isOn: $settings.music).toggleStyle(.switch).labelsHidden().disabled(settings.musicKey == nil)
+            }
+            if settings.music, settings.musicKey != nil {
+                SettingRow(title: "음악이 아닌 유튜브 영상도 표시", detail: "끄면 유튜브에 '음악'으로 올라온 영상만 뜹니다. 일부 공개와 비공개 영상은 늘 숨깁니다.") {
+                    Toggle("", isOn: $settings.musicVideos).toggleStyle(.switch).labelsHidden()
+                }
+            }
+            if settings.discord || settings.music && settings.musicKey != nil {
                 SettingRow(title: "디스코드 애플리케이션 ID", detail: "디스코드 개발자 페이지에서 만든 애플리케이션의 숫자 ID입니다. 비어 있으면 표시하지 않습니다.") {
                     TextField("숫자 ID", text: $settings.discordApp).textFieldStyle(.roundedBorder).frame(width: 190)
                 }
+            }
+            if settings.discord {
                 ForEach(mode.runner?.steamGames() ?? []) { game in
                     SettingRow(title: "프로필에 표시: \(game.name)") {
                         Toggle("", isOn: Binding { !settings.discordHidden.contains(game.id) } set: { on in

@@ -12,7 +12,7 @@ import notify
 enum SelfTest {
     static var holdSwitcher = false
     /// 사용자가 맥을 쓰는 동안에도 시험할 수 있게 창을 투명하게 하고, 초점과 단축키를 건드리지 않는다. Wine 창은 투명하게 만드는 시험용 엔진을 쓴다.
-    static let isInvisible = ProcessInfo.processInfo.environment["WINRUNNER_INVISIBLE"] != nil
+    nonisolated static let isInvisible = ProcessInfo.processInfo.environment["WINRUNNER_INVISIBLE"] != nil
 
     static func hideIfAsked() {
         guard isInvisible else { return }

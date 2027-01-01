@@ -54,6 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
         if SelfTest.isInvisible {
+            // 가짜 디스코드를 주었을 때만 켠다. 사용자의 디스코드 프로필은 건드리지 않는다.
+            if ProcessInfo.processInfo.environment["WINRUNNER_DISCORD"] != nil { GamePresence.start(model) }
             model.enterWindowsMode()
             return SelfTest.startIfAsked(model)
         }
@@ -138,12 +140,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(withTitle: "윈도우로 가기", action: #selector(goToWindows), keyEquivalent: "").target = self
         menu.addItem(withTitle: "윈도우와 공유하는 폴더 열기", action: #selector(showSharedFolder), keyEquivalent: "").target = self
         menu.addItem(withTitle: "윈도우 관리…", action: #selector(showManager), keyEquivalent: "").target = self
+        if model.windowsMode.settings.musicKey != nil {
+            let item = menu.addItem(withTitle: "디스코드에 유튜브 노래 표시", action: #selector(toggleMusic), keyEquivalent: "")
+            item.target = self
+            item.state = model.windowsMode.settings.music ? .on : .off
+        }
         if quit {
             menu.addItem(.separator())
             menu.addItem(withTitle: "WinRunner 종료", action: #selector(NSApplication.terminate), keyEquivalent: "").target = NSApp
         }
         return menu
     }
+
+    @objc private func toggleMusic() { model.windowsMode.settings.music.toggle() }
 
     @objc private func goToWindows() { model.enterWindowsMode() }
 
