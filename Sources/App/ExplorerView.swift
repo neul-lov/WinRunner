@@ -395,7 +395,6 @@ extension WindowsMode {
 }
 
 private struct FileActions: ViewModifier {
-    @Environment(WindowsMode.self) private var mode
     let item: BottleFiles.Item
     let model: ExplorerModel
 

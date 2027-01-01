@@ -47,8 +47,6 @@ final class TitleBars {
 
     init(mode: WindowsMode) { self.mode = mode }
 
-    var panelNumbers: Set<Int> { Set(bars.values.map(\.panel.windowNumber)) }
-
     /// shown은 앞에서 뒤 순서로, 화면에 보이는 Wine 창과 그 맥 창이다.
     func update(_ shown: [(window: BottleWindow, screen: ScreenWindow)], order: [Int], focused: BottleWindow.ID?) {
         let wanted = shown.filter { $0.window.hasCaption && $0.screen.frame.height > Self.height }
