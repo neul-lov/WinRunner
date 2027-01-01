@@ -53,6 +53,8 @@ public enum Archive {
             // bsdtar는 zip의 암호만 풀 수 있다. 7z와 rar는 암호를 다시 물어도 소용없다.
             if says("passphrase") { throw Problem.needsPassword }
             if says("encrypt") || says("crypto") { throw says("support") || says("unavailable") ? Problem.cannotDecrypt : .needsPassword }
+            // zip은 암호가 맞는지 한 글자로만 가려, 틀린 암호 256개 가운데 하나쯤은 통과하고 풀린 내용이 깨져서야 드러난다.
+            if password != nil, says("ZIP bad CRC") || says("ZIP decompression failed") { throw Problem.needsPassword }
             if message.contains("No space left") { throw Problem.failed("맥의 저장 공간이 부족합니다.") }
             throw Problem.failed("파일이 망가졌거나 지원하지 않는 형식입니다.")
         }

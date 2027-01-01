@@ -89,6 +89,11 @@ private func zip(_ names: [Data]) -> Data {
     let file = folder.appending(path: "잠김.zip")
     #expect(throws: Archive.Problem.needsPassword) { try Archive.unpack(file, in: files) }
     #expect(throws: Archive.Problem.needsPassword) { try Archive.unpack(file, in: files, password: "틀림") }
+    // 틀린 암호인데 한 글자짜리 검사를 우연히 통과하는 것
+    let lucky = folder.appending(path: "우연.zip")
+    try #require(Data(base64Encoded: "UEsDBAoACQAAAJiWIV4yE2ceEgAAAAYAAAAFAAAAYS50eHSKr1e2Y89GWgYPsj7csj7tFVNQSwcIMhNnHhIAAAAGAAAAUEsBAh4DCgAJAAAAmJYhXjITZx4SAAAABgAAAAUAAAAAAAAAAQAAAKSBAAAAAGEudHh0UEsFBgAAAAABAAEAMwAAAEUAAAAAAA==")).write(to: lucky)
+    #expect(throws: Archive.Problem.needsPassword) { try Archive.unpack(lucky, in: files, password: "w883") }
+    #expect(throws: Never.self) { try Archive.unpack(lucky, in: files, password: "1234") }
     #expect(try String(contentsOf: Archive.unpack(file, in: files, password: "1234").appending(path: "a.txt"), encoding: .utf8) == "비밀")
 }
 
