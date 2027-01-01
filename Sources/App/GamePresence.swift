@@ -10,6 +10,7 @@ actor GamePresence {
         Task.detached(priority: .utility) { [weak model] in
             let presence = GamePresence()
             while let model {
+                await model.windowsMode.markFromBehind()
                 await presence.update(await model.gameSource())
                 try? await Task.sleep(for: .seconds(5), tolerance: .seconds(1))
             }

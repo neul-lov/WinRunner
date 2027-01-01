@@ -105,6 +105,17 @@ private func write(_ text: String, _ url: URL) throws {
     #expect(try !run(#"mv "$S" "$S/안""#))
     #expect(try run(#"ln -s "$0" "$S/링크""#) && !run(#"cat "$S/링크/비밀.txt""#)) // 링크는 만들어도 따라가지 못한다.
     #expect(try !run(#"rm -rf "$S"; ln -s "$0" "$S" && cat "$S/비밀.txt""#))
+    try write("a", shared.appending(path: "a.txt")) // 위의 rm이 안의 것은 지운다.
+    // 하드 링크로 밖의 파일에 안의 이름을 붙이지 못한다. 안에서 안으로 거는 것은 된다.
+    #expect(try !run(#"ln "$0/비밀.txt" "$S/x""#))
+    #expect(try !run(#"cat "$S/x""#) && run(#"ln "$S/a.txt" "$S/y" && cat "$S/y""#))
+    // 받은 파일 표시는 달지도, 바꾸지도, 떼지도 못한다. 다른 속성은 쓴다.
+    try write("m", shared.appending(path: "m.command"))
+    #expect(setxattr(shared.path + "/m.command", "com.apple.quarantine", "0083;0;a;", 9, 0, 0) == 0)
+    #expect(try !run(#"xattr -w com.apple.quarantine "00c3;0;a;" "$S/a.txt""#) && !mark(shared.appending(path: "a.txt")))
+    #expect(try !run(#"xattr -w com.apple.quarantine "00c3;0;a;" "$S/m.command""#))
+    #expect(try !run(#"xattr -d com.apple.quarantine "$S/m.command""#) && mark(shared.appending(path: "m.command")))
+    #expect(try run(#"xattr -w user.DOSATTRIB 1 "$S/m.command""#))
     var info = stat()
     #expect(lstat(shared.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR)
     // 맥 쪽에서 링크로 바뀌어 있으면 아무것도 열지 않는다.

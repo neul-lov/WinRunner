@@ -58,6 +58,8 @@ final class WindowsMode {
     @ObservationIgnored var clipboardNumber = -1
     @ObservationIgnored var handedOver = -1
     @ObservationIgnored var markedNumber = -1
+    /// 압축을 푸는 중인 파일. 취소하면 멈춘다.
+    var unpacking: [URL: Task<URL, any Error>] = [:]
     @ObservationIgnored var shareWatch: MacShare.Watch?
     @ObservationIgnored var watchedFolder: URL?
 

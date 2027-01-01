@@ -363,11 +363,14 @@ extension WindowsMode {
 
     /// 압축을 풀고, 푼 폴더를 보여 준다. 암호가 있으면 물어본다.
     func unpack(_ file: URL, password: String? = nil) {
-        guard let files else { return }
-        let work = begin("압축을 푸는 중…", name: "압축 풀기"), current = runner?.bottle.id
+        guard let files, unpacking[file] == nil else { return showWork() }
+        let work = begin("압축을 푸는 중… 멈추려면 압축 파일을 오른쪽 클릭하세요.", name: "압축 풀기"), current = runner?.bottle.id
         showWork()
+        let task = Task.detached { try Archive.unpack(file, in: files, password: password) }
+        unpacking[file] = task
         Task {
-            let result = await Task.detached { Result { try Archive.unpack(file, in: files, password: password) } }.value
+            let result = await task.result
+            unpacking[file] = nil
             end(work)
             guard runner?.bottle.id == current else { return }
             switch result {
@@ -378,6 +381,7 @@ extension WindowsMode {
             case .failure(Archive.Problem.needsPassword) where isOn && !isLocked:
                 hideWork()
                 openShell(.password(PasswordRequest(file: file, again: password != nil) { [weak self] in self?.unpack(file, password: $0) }))
+            case .failure(is CancellationError): show("압축 풀기를 멈췄습니다.")
             case .failure(let error): show(error.localizedDescription, seconds: 8)
             }
         }
@@ -441,7 +445,11 @@ struct FileMenu: View {
     var body: some View {
         if urls.count == 1, let url = urls.first {
             Button("열기", action: open)
-            if Archive.opens(url) { Button("압축 풀기") { mode.unpack(url) } }
+            if let task = mode.unpacking[url] {
+                Button("압축 풀기 멈추기") { task.cancel() }
+            } else if Archive.opens(url) {
+                Button("압축 풀기") { mode.unpack(url) }
+            }
             // 그림이나 동영상은 이 앱이 바로 보여 준다. 윈도우에 설치한 프로그램으로도 열 수 있게 한다.
             if ViewerModel.Content(url) != nil { Button("윈도우 프로그램으로 열기") { mode.openInWindows(url) } }
             Divider()

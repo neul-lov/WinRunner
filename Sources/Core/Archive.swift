@@ -3,10 +3,11 @@ import Foundation
 /// 압축 파일 풀기. Wine에는 압축을 푸는 프로그램이 없어 맥에 들어 있는 bsdtar로 푼다.
 public enum Archive {
     public enum Problem: LocalizedError, Equatable {
-        case needsPassword, failed(String)
+        case needsPassword, cannotDecrypt, failed(String)
         public var errorDescription: String? {
             switch self {
             case .needsPassword: "암호가 걸린 압축 파일입니다."
+            case .cannotDecrypt: "이 압축 파일은 암호를 알아도 여기서 풀 수 없습니다. 암호가 걸린 파일은 zip만 풀 수 있습니다. 윈도우용 압축 프로그램을 설치해 풀어 주세요."
             case .failed(let reason): "압축을 풀지 못했습니다. " + reason
             }
         }
@@ -24,7 +25,12 @@ public enum Archive {
     }
 
     /// 같은 폴더에 압축 파일과 이름이 같은 새 폴더를 만들어 푼다. 다 풀 때까지는 숨은 폴더에 두어 반쪽만 남지 않게 한다.
+    /// 부른 Task를 취소하면 멈추고 풀던 것을 지운다.
     public static func unpack(_ file: URL, in files: BottleFiles, password: String? = nil) throws -> URL {
+        try unpack(file, in: files, password: password, space: space)
+    }
+
+    static func unpack(_ file: URL, in files: BottleFiles, password: String? = nil, space: (URL) -> Int64?) throws -> URL {
         let parent = file.deletingLastPathComponent(), manager = FileManager.default
         guard files.contains(file), files.contains(parent), let stem = stem(of: file.lastPathComponent) else { throw RunnerError.outsideDrive }
         let staging = parent.appending(path: ".winrunner-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -36,9 +42,17 @@ public enum Archive {
         var arguments = ["-x", "-f", file.path, "-C", staging.path, "--no-same-owner", "--no-same-permissions", "--no-xattrs", "--no-acls", "--no-fflags"]
         if let password { arguments += ["--passphrase", password] }
         if file.pathExtension.lowercased() == "zip", let charset = zipCharset(file) { arguments += ["--options", "zip:hdrcharset=" + charset] }
-        let (code, message) = try run(arguments)
+        // 풀면 끝없이 커지는 파일이 맥의 저장 공간을 다 쓰지 않게, 5GB(처음부터 모자라면 남은 것의 절반)는 남긴다.
+        let least = space(staging).map { min(5_000_000_000, $0 / 2) }
+        let (code, message) = try run(arguments, profile: Isolation.unpackProfile(file: file, into: staging)) {
+            if Task.isCancelled { throw CancellationError() }
+            if let least, let left = space(staging), left < least { throw Problem.failed("맥의 저장 공간이 얼마 남지 않아 멈췄습니다.") }
+        }
         guard code == 0 else {
-            if message.localizedCaseInsensitiveContains("passphrase") || message.localizedCaseInsensitiveContains("encrypt") { throw Problem.needsPassword }
+            func says(_ word: String) -> Bool { message.localizedCaseInsensitiveContains(word) }
+            // bsdtar는 zip의 암호만 풀 수 있다. 7z와 rar는 암호를 다시 물어도 소용없다.
+            if says("passphrase") { throw Problem.needsPassword }
+            if says("encrypt") || says("crypto") { throw says("support") || says("unavailable") ? Problem.cannotDecrypt : .needsPassword }
             if message.contains("No space left") { throw Problem.failed("맥의 저장 공간이 부족합니다.") }
             throw Problem.failed("파일이 망가졌거나 지원하지 않는 형식입니다.")
         }
@@ -47,24 +61,45 @@ public enum Archive {
         let inside = try manager.contentsOfDirectory(at: staging, includingPropertiesForKeys: [.isDirectoryKey])
         let only = inside.count == 1 && (try? inside[0].resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true ? inside[0] : nil
         let target = files.unused(BottleFiles.windowsName(only?.lastPathComponent ?? stem), in: parent)
+        try Task.checkCancellation()
         try manager.moveItem(at: only ?? staging, to: target)
         return target
     }
 
-    private static func run(_ arguments: [String]) throws -> (Int32, String) {
+    /// 비울 수 있는 캐시까지 넣어 쓸 수 있는 공간
+    private static func space(_ folder: URL) -> Int64? {
+        var folder = folder
+        folder.removeAllCachedResourceValues()
+        let v = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        return [v?.volumeAvailableCapacityForImportantUsage, v?.volumeAvailableCapacity.map(Int64.init)].compactMap(\.self).max()
+    }
+
+    /// 도는 동안 check를 부르고, 그것이 오류를 내면 멈춘다.
+    private static func run(_ arguments: [String], profile: String, check: () throws -> Void) throws -> (Int32, String) {
+        final class Message: @unchecked Sendable { var data = Data() }
         let process = Process(), errors = Pipe()
-        process.executableURL = URL(filePath: "/usr/bin/bsdtar")
-        process.arguments = arguments
+        process.executableURL = URL(filePath: "/usr/bin/sandbox-exec")
+        process.arguments = ["-p", profile, "/usr/bin/bsdtar"] + arguments
         process.environment = ["LC_ALL": "en_US.UTF-8", "PATH": "/usr/bin:/bin"]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = errors
         try process.run()
         // 파일마다 한 줄씩 나올 수 있어 앞쪽만 남기고 끝까지 읽는다. 읽지 않으면 bsdtar가 멈춘다.
-        var message = Data()
-        while case let part = errors.fileHandleForReading.availableData, !part.isEmpty { if message.count < 65_536 { message.append(part) } }
+        let message = Message(), reading = DispatchGroup()
+        DispatchQueue.global(qos: .userInitiated).async(group: reading) {
+            while case let part = errors.fileHandleForReading.availableData, !part.isEmpty { if message.data.count < 65_536 { message.data.append(part) } }
+        }
+        do {
+            while reading.wait(timeout: .now() + 0.3) == .timedOut { try check() }
+        } catch {
+            process.terminate()
+            reading.wait()
+            process.waitUntilExit()
+            throw error
+        }
         process.waitUntilExit()
-        return (process.terminationStatus, String(decoding: message, as: UTF8.self))
+        return (process.terminationStatus, String(decoding: message.data, as: UTF8.self))
     }
 
     /// 읽거나 지울 수 없는 권한으로 든 폴더를 연다.

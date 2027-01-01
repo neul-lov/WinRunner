@@ -2,6 +2,7 @@
 import AppKit
 import Carbon.HIToolbox
 import Core
+import SwiftUI
 import notify
 
 /// 개발용. WINRUNNER_SELFTEST가 가리키는 파일에 줄을 덧붙이면 그대로 실행한다. 배포 빌드에는 들어가지 않는다.
@@ -190,6 +191,16 @@ enum SelfTest {
             mode.press(mode.tray[Int(words[1])!], right: words[2] == "right", clicks: Int(words[3])!, at: NSPoint(x: panel.frame.midX, y: panel.frame.midY))
         case "input": print("input", mode.status.inputLetter ?? "-")
         case "import": if let folder = mode.files?.folder(at: words[1]) { mode.importFromMac(words.dropFirst(2).map { URL(filePath: $0) }, into: folder) }
+        case "unpack": if let file = mode.files?.drive.appending(path: words.dropFirst().joined(separator: " ")) { mode.unpack(file) }
+        case "filemenu": // filemenu <번호 또는 -> <C:부터의 경로>: 그 파일의 오른쪽 메뉴를 찍고, 번호가 있으면 그 항목을 누른다.
+            let file = mode.files?.drive.appending(path: words.dropFirst(2).joined(separator: " "))
+            guard let file, let item = (try? mode.files?.list(file.deletingLastPathComponent()))?.first(where: { $0.name == file.lastPathComponent }) else { return print("filemenu no file") }
+            let menu = NSHostingMenu(rootView: FileMenu(urls: [item.url], open: {}, rename: {}).environment(mode))
+            menu.update()
+            print("filemenu", menu.items.map(\.title))
+            if let index = Int(words[1]) { menu.performActionForItem(at: index) }
+        case "stopunpack": mode.unpacking.values.forEach { $0.cancel() }
+        case "behind": mode.markFromBehind()
         case "flyout": WindowsMode.Flyout.allCases.first { "\($0)" == words[1] }.map(mode.toggle)
         case "clipboard": print("clipboard", mode.clipboard?.urls.map(\.lastPathComponent) ?? [])
         case "showdesktop": mode.showDesktop()

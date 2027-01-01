@@ -50,17 +50,45 @@ public enum Isolation {
         return found
     }
 
+    private static func quoted(_ path: String) -> String {
+        "\"" + path.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+
+    /// 규칙은 링크를 모두 푼 경로와 견준다. Foundation은 /private/var를 /var로 바꾸므로 realpath를 쓴다. 보틀을 처음 만들 때는 폴더가 아직 없다.
+    private static func real(_ url: URL) -> String {
+        if let path = realpath(url.path, nil) { defer { free(path) }; return String(cString: path) }
+        return url.path == "/" ? "/" : real(url.deletingLastPathComponent()) + "/" + url.lastPathComponent
+    }
+
+    /// 받은 파일 표시는 앱만 달고 지운다. 윈도우 프로그램이 이미 허락받은 모양의 표시를 달거나 있던 표시를 떼면 macOS가 묻지 않는다.
+    private static let keepsMark = #"(deny file-write-xattr (xattr "com.apple.quarantine"))"#
+
+    /// 압축을 푸는 bsdtar의 규칙. 압축 파일이 bsdtar의 잘못을 노려도 그 파일을 읽고 푸는 폴더에 쓰는 것밖에 못 한다.
+    static func unpackProfile(file: URL, into folder: URL, home: String = NSHomeDirectory()) -> String {
+        """
+        (version 1)
+        (allow default)
+        (deny network*)
+        (deny mach-lookup)
+        (deny lsopen)
+        (deny appleevent-send)
+        (deny job-creation)
+        (deny process-fork)
+        (deny process-exec*)
+        (allow process-exec (literal "/usr/bin/bsdtar"))
+        (deny file-write*)
+        (deny file-read* (subpath "/Volumes") (subpath \(quoted(real(URL(filePath: home))))))
+        (allow file-read-metadata)
+        (allow file-read* (literal \(quoted(real(file)))))
+        (allow file-write* (literal "/dev/null"))
+        (allow file-read* file-write* (subpath \(quoted(real(folder)))))
+        \(keepsMark)
+        """
+    }
+
     /// sandbox-exec 규칙. 뒤에 나온 규칙이 앞의 규칙보다 우선한다.
     static func sandboxProfile(prefix: URL, engine: URL, home: String = NSHomeDirectory(), shared: URL = MacShare.macFolder) -> String {
-        func quoted(_ path: String) -> String {
-            "\"" + path.replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "\"", with: "\\\"") + "\""
-        }
-        // 규칙은 링크를 모두 푼 경로와 견준다. Foundation은 /private/var를 /var로 바꾸므로 realpath를 쓴다. 보틀을 처음 만들 때는 폴더가 아직 없다.
-        func real(_ url: URL) -> String {
-            if let path = realpath(url.path, nil) { defer { free(path) }; return String(cString: path) }
-            return url.path == "/" ? "/" : real(url.deletingLastPathComponent()) + "/" + url.lastPathComponent
-        }
         let bottle = real(prefix), home = real(URL(filePath: home))
         // Metal과 DXMT가 번역한 셰이더를 두는 곳. 막으면 게임을 켤 때마다 다시 번역해 끊긴다.
         var folder = [CChar](repeating: 0, count: Int(PATH_MAX))
@@ -93,6 +121,7 @@ public enum Isolation {
             (subpath \(quoted(cache + "/dxmt"))))
         (allow file-read* file-write* (subpath \(quoted(bottle))))
         \(share)
+        \(keepsMark)
         """
     }
 }
