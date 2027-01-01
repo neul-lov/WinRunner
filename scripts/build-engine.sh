@@ -128,6 +128,8 @@ for fix in ntdll-thread-pool-reuse ntdll-lost-wait-signal ntdll-long-timeouts nt
 done
 # 맥에서 복사한 파일을 윈도우 프로그램에 붙일 수 있게 하고, 자모가 풀린 한글과 위아래가 거꾸로 적힌 그림을 바로잡는다.
 patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-clipboard.patch"
+# Command를 누른 채 다른 창으로 옮겨도 Ctrl이나 Alt가 눌린 채 남지 않게 한다.
+patch -d "$work/wine-11.23" -p1 < "$app/engine/winemac-command-focus.patch"
 mkdir -p "$work/inotify/sys"
 cp "$downloads/libinotify-20240724.h" "$work/inotify/sys/inotify.h"
 ln -s "$base/Wine Devel.app/Contents/Resources/wine/lib/libinotify.0.dylib" "$work/inotify/libinotify.dylib"

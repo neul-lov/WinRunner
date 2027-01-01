@@ -1,0 +1,149 @@
+Command를 누른 채 다른 창으로 옮기면(Command+Tab) Windows에서는 Ctrl이나 Alt가 눌린 채 남던 것을 고친다.
+키를 뗀 일은 새로 키보드를 받은 창으로만 가서, 눌러 둔 쪽이 알지 못한다. Command+C를 누른 채 옮기면 그냥 누른 V가 붙여넣기가 되고(winemac-command-shortcuts.patch),
+Command만 누른 채 옮기면 글자가 메뉴를 열었다(원래 Wine에도 있다). 창이 키보드를 잃을 때 Command와 함께 누른 키를 떼고, 다시 받을 때는 다음 키가 알려 줄 때까지 Command가 떼어진 것으로 본다.
+winemac-command-shortcuts.patch와 winemac-clipboard.patch 다음에 넣는다. Wine is LGPL-2.1-or-later, and so is this patch. 시험: engine/tests/command-focus.c
+
+--- a/dlls/winemac.drv/cocoa_app.h
++++ b/dlls/winemac.drv/cocoa_app.h
+@@ -136,6 +136,7 @@
+     - (BOOL) waitUntilQueryDone:(bool*)done timeout:(NSDate*)timeout processEvents:(BOOL)processEvents;
+ 
+     - (void) noteKey:(uint16_t)keyCode pressed:(BOOL)pressed;
++    - (BOOL) isKeyPressed:(uint16_t)keyCode;
+ 
+     - (void) window:(WineWindow*)window isBeingDragged:(BOOL)dragged;
+     - (void) windowWillOrderOut:(WineWindow*)window;
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -125,6 +125,8 @@
+     if ((*modifiers & (NX_ALTERNATEMASK | NX_DEVICELALTKEYMASK | NX_DEVICERALTKEYMASK)) == NX_ALTERNATEMASK)
+         *modifiers |= NX_DEVICELALTKEYMASK;
+ }
++
++static const NSUInteger command_mask = NX_COMMANDMASK | NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK;
+ 
+ /* As we manipulate individual bits of a modifier mask, we can end up with
+    inconsistent sets of flags.  In particular, we might set or clear one of the
+@@ -2089,7 +2091,7 @@
+         event = macdrv_create_event(pressed ? KEY_PRESS : KEY_RELEASE, self);
+         event->key.keycode   = keyCode;
+         event->key.modifiers = modifiers;
+-        event->key.time_ms   = [controller ticksForEventTime:[theEvent timestamp]];
++        event->key.time_ms   = [controller ticksForEventTime:theEvent ? [theEvent timestamp] : [[NSProcessInfo processInfo] systemUptime]];
+ 
+         if ((cgevent = [theEvent CGEvent]))
+             controller.keyboardType = CGEventGetIntegerValueField(cgevent, kCGKeyboardEventKeyboardType);
+@@ -2781,6 +2783,11 @@
+     }
+ 
+     - (void) flagsChanged:(NSEvent *)theEvent
++    {
++        [self changeModifiers:adjusted_modifiers_for_settings([theEvent modifierFlags]) event:theEvent];
++    }
++
++    - (void) changeModifiers:(NSUInteger)modifierFlags event:(NSEvent *)theEvent
+     {
+         static const struct {
+             NSUInteger  mask;
+@@ -2797,7 +2804,6 @@
+             { NX_DEVICERCMDKEYMASK,     kVK_RightCommand },
+         };
+ 
+-        NSUInteger modifierFlags = adjusted_modifiers_for_settings([theEvent modifierFlags]);
+         NSUInteger changed;
+         int i, last_changed;
+ 
+@@ -2881,7 +2887,12 @@
+         WineApplicationController* controller = [WineApplicationController sharedController];
+         NSEvent* event = [controller lastFlagsChanged];
+         if (event)
+-            [self flagsChanged:event];
++        {
++            /* The Command keys were released when the keyboard was lost, and we
++               don't know what happened to them since.  The next key tells. */
++            NSUInteger flags = adjusted_modifiers_for_settings([event modifierFlags]);
++            [self changeModifiers:(flags & ~command_mask) | (lastModifierFlags & command_mask) event:event];
++        }
+ 
+         if (causing_becomeKeyWindow) return;
+ 
+@@ -2978,9 +2989,40 @@
+ 
+     - (void)windowDidResignKey:(NSNotification *)notification
+     {
+-        if (causing_becomeKeyWindow) return;
++        if (!causing_becomeKeyWindow)
++            macdrv_window_lost_focus(hwnd);
++        [self releaseCommandKeys];
++    }
+ 
+-        macdrv_window_lost_focus(hwnd);
++    /* Command-Tab takes the keyboard away while Command, and maybe the letter of
++       a shortcut, is still held.  Nobody else would tell Windows when they go up,
++       and Alt or Ctrl would stay down for all programs. */
++    - (void) releaseCommandKeys
++    {
++        WineApplicationController* controller = [WineApplicationController sharedController];
++        static const struct { NSUInteger mask; uint16_t keycode; } keys[] = {
++            { NX_DEVICELCMDKEYMASK, kVK_Command },
++            { NX_DEVICERCMDKEYMASK, kVK_RightCommand },
++        };
++        uint16_t keyCode;
++        int i;
++
++        if (!(lastModifierFlags & command_mask)) return;
++
++        for (keyCode = 0; keyCode < 128; keyCode++)
++        {
++            if (keyCode >= kVK_RightCommand && keyCode <= kVK_Function) continue;
++            if ([controller isKeyPressed:keyCode])
++                [self postKey:keyCode pressed:FALSE modifiers:lastModifierFlags | KEY_RELEASED_BY_FOCUS event:nil];
++        }
++
++        for (i = 0; i < 2; i++)
++        {
++            if (!(lastModifierFlags & keys[i].mask)) continue;
++            lastModifierFlags &= ~keys[i].mask;
++            fix_generic_modifiers_by_device(&lastModifierFlags);
++            [self postKey:keys[i].keycode pressed:FALSE modifiers:lastModifierFlags | KEY_RELEASED_BY_FOCUS event:nil];
++        }
+     }
+ 
+     - (void)windowDidResize:(NSNotification *)notification skipSizeMove:(BOOL)skipSizeMove
+--- a/dlls/winemac.drv/keyboard.c
++++ b/dlls/winemac.drv/keyboard.c
+@@ -1084,7 +1084,7 @@
+                 hwnd, event->window, (event->type == KEY_PRESS ? "press" : "release"),
+                 event->key.keycode, event->key.modifiers);
+ 
+-    thread_data->last_modifiers = event->key.modifiers;
++    thread_data->last_modifiers = event->key.modifiers & ~KEY_RELEASED_BY_FOCUS;
+ 
+     if (event->key.keycode < ARRAY_SIZE(thread_data->keyc2vkey))
+     {
+@@ -1100,6 +1100,13 @@
+     if (!vkey) return;
+     if (handle_command_shortcut(hwnd, event, vkey)) return;
+ 
++    if ((event->key.modifiers & KEY_RELEASED_BY_FOCUS) && (vkey == VK_LMENU || vkey == VK_RMENU))
++    {
++        /* Alt pressed and released alone opens the menu, so press an unassigned key in between. */
++        macdrv_send_keyboard_input(hwnd, 0xe8, 0, 0, event->key.time_ms);
++        macdrv_send_keyboard_input(hwnd, 0xe8, 0, KEYEVENTF_KEYUP, event->key.time_ms);
++    }
++
+     flags = 0;
+     if (event->type == KEY_RELEASE) flags |= KEYEVENTF_KEYUP;
+     if (scan & 0x100)               flags |= KEYEVENTF_EXTENDEDKEY;
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -291,6 +291,9 @@
+     QUIT_REASON_SHUTDOWN,
+ };
+ 
++/* in the modifiers of a KEY_RELEASE: the window lost the keyboard, the key may still be held */
++#define KEY_RELEASED_BY_FOCUS   (1ull << 40)
++
+ typedef uint64_t macdrv_event_mask;
+ 
+ typedef struct macdrv_event {
