@@ -4,18 +4,24 @@ import Core
 /// 앱이 그리는 탐색기와 바탕화면을 맥의 클립보드에 잇고, 공유 폴더를 챙긴다.
 ///
 /// 글자와 그림, 윈도우 안의 파일은 Wine이 맥 클립보드와 직접 주고받는다. 여기서는 맥과 윈도우를 오갈 때만 한 번씩 보고,
-/// 클립보드를 살피며 도는 일은 하지 않는다.
+/// 맥에 있는 동안에는 번호가 바뀌었는지만 가끔 본다(markFromBehind).
 extension WindowsMode {
     nonisolated static var board: NSPasteboard {
         #if DEBUG
         // 시험이 사용자의 클립보드를 읽거나 지우지 않게 한다.
-        if ProcessInfo.processInfo.environment["WINRUNNER_INVISIBLE"] != nil { return NSPasteboard(name: .init("winrunner-share-test")) }
+        let environment = ProcessInfo.processInfo.environment
+        if environment["WINRUNNER_INVISIBLE"] != nil { return NSPasteboard(name: .init(environment["WINRUNNER_BOARD"] ?? "winrunner-share-test")) }
         #endif
         return .general
     }
 
+    nonisolated private static let filenames = NSPasteboard.PasteboardType("NSFilenamesPboardType")
+
     nonisolated private static func fileURLs() -> [URL] {
-        (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []).map(\.standardizedFileURL)
+        let board = board
+        // 윈도우 프로그램이 복사한 파일은 이 종류로 달라고 한 번 해야 채워진다. 그전에는 주소로 읽으면 비어 있다.
+        if let types = board.types, types.contains(filenames), !types.contains(.fileURL) { _ = board.propertyList(forType: filenames) }
+        return (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []).map(\.standardizedFileURL)
     }
 
     nonisolated private static var types: [String] { board.types?.map(\.rawValue) ?? [] }
@@ -112,6 +118,12 @@ extension WindowsMode {
             guard types.contains("NSFilenamesPboardType") || types.contains(NSPasteboard.PasteboardType.fileURL.rawValue) else { return }
             share.quarantine(Self.fileURLs())
         }
+    }
+
+    /// 맥에 있는 동안 뒤에서 도는 윈도우 프로그램이 복사한 파일에도 표시를 한다. 몇 초마다 부르므로, 맥 앱이 복사한 것은 종류만 보고 내용은 읽지 않는다.
+    func markFromBehind() {
+        guard !isOn, Self.board.changeCount != markedNumber else { return }
+        if MacShare.isFromWindows(types: Self.types), Self.mayRead { departToMac() } else { markedNumber = Self.board.changeCount }
     }
 
     /// 맥 설정에서 이 앱이 클립보드를 읽을 때마다 묻게 했으면, 사용자가 붙여 넣을 때만 읽는다.

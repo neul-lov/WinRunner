@@ -190,6 +190,9 @@ enum SelfTest {
             mode.press(mode.tray[Int(words[1])!], right: words[2] == "right", clicks: Int(words[3])!, at: NSPoint(x: panel.frame.midX, y: panel.frame.midY))
         case "input": print("input", mode.status.inputLetter ?? "-")
         case "import": if let folder = mode.files?.folder(at: words[1]) { mode.importFromMac(words.dropFirst(2).map { URL(filePath: $0) }, into: folder) }
+        case "unpack": if let file = mode.files?.drive.appending(path: words.dropFirst().joined(separator: " ")) { mode.unpack(file) }
+        case "stopunpack": mode.unpacking.values.forEach { $0.cancel() }
+        case "behind": mode.markFromBehind()
         case "flyout": WindowsMode.Flyout.allCases.first { "\($0)" == words[1] }.map(mode.toggle)
         case "clipboard": print("clipboard", mode.clipboard?.urls.map(\.lastPathComponent) ?? [])
         case "showdesktop": mode.showDesktop()

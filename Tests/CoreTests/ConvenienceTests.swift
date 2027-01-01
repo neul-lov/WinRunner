@@ -92,6 +92,47 @@ private func zip(_ names: [Data]) -> Data {
     #expect(try String(contentsOf: Archive.unpack(file, in: files, password: "1234").appending(path: "a.txt"), encoding: .utf8) == "비밀")
 }
 
+@Test func 풀_수_없는_암호는_다시_묻지_않는다() throws {
+    let (files, folder) = try drive()
+    // 암호가 걸린 7z(안의 파일), rar 4와 5(목록까지)
+    for (name, bytes) in [("가.7z", "N3q8ryccAASQonKZEAAAAAAAAAAuAAAAAAAAAMoIZdgAAAAAAAAAAAAAAAAAAAAAAQQGAAEJEAAHCwEAASQG8QcBAhMADAUACAAABQERDQBhAC4AdAB4AHQAAAAAAA=="),
+                          ("나.rar", "UmFyIRoHAM6Zc4AADQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="),
+                          ("다.rar", "UmFyIRoHAQAPOyyeFQQAAAAPAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")] {
+        let file = folder.appending(path: name)
+        try #require(Data(base64Encoded: bytes)).write(to: file)
+        #expect(throws: Archive.Problem.cannotDecrypt) { try Archive.unpack(file, in: files) }
+    }
+}
+
+@Test func 압축_풀기를_멈추면_남는_것이_없다() async throws {
+    let (files, folder) = try drive(), file = folder.appending(path: "끝없음.tar")
+    // 아무도 쓰지 않는 파이프라서 bsdtar가 끝나지 않는다.
+    try #require(mkfifo(file.path, 0o600) == 0)
+    let task = Task.detached { try Archive.unpack(file, in: files) }
+    try await Task.sleep(for: .milliseconds(500))
+    task.cancel()
+    await #expect(throws: CancellationError.self) { try await task.value }
+    // 저장 공간이 줄어들면 스스로 멈춘다.
+    var left: Int64 = 20_000_000_000
+    #expect(throws: Archive.Problem.self) { try Archive.unpack(file, in: files, space: { _ in defer { left -= 8_000_000_000 }; return left }) }
+    #expect(left < 5_000_000_000)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).map(\.precomposedStringWithCanonicalMapping) == ["끝없음.tar"])
+}
+
+@Test func 압축을_푸는_프로그램은_그_파일과_폴더밖에_못_쓴다() throws {
+    let (_, home) = try drive(), into = home.appending(path: "푸는 곳"), other = home.appending(path: "다른 곳"), file = home.appending(path: "a.tar")
+    for folder in [into, other] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+    try Data("비밀".utf8).write(to: home.appending(path: "b.txt"))
+    for name in ["a.tar", "c.tar"] { try #require(try tool("/usr/bin/bsdtar", ["-cf", name, "b.txt"], in: home) == 0) }
+    let profile = Isolation.unpackProfile(file: file, into: into, home: home.path)
+    func run(_ arguments: String...) throws -> Bool { try tool("/usr/bin/sandbox-exec", ["-p", profile] + arguments, in: URL(filePath: "/")) == 0 }
+    #expect(try run("/usr/bin/bsdtar", "-xf", file.path, "-C", into.path))
+    #expect(try !run("/usr/bin/bsdtar", "-xf", file.path, "-C", other.path))
+    #expect(try !run("/usr/bin/bsdtar", "-tf", home.appending(path: "c.tar").path))
+    #expect(try !run("/bin/echo"))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: other.path).isEmpty)
+}
+
 @Test func findsFilesByName() throws {
     let (files, folder) = try drive(), hidden = files.drive.appending(path: "users/\(NSUserName())/AppData/Local")
     try FileManager.default.createDirectory(at: hidden, withIntermediateDirectories: true)
