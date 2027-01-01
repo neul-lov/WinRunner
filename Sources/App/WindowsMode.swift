@@ -1193,10 +1193,17 @@ final class WindowsMode {
         desktopHidden = hidden + visible.map(\.id).filter { !hidden.contains($0) }
     }
 
+    /// 창을 앞으로 부르는 동안 키보드를 잠시 빌린 윈도우 프로그램
+    @ObservationIgnored private var lender: (turn: Int, pid: pid_t)?
+
     func bring(_ window: BottleWindow) {
         // 다른 데스크탑에 있을 때 앞으로 부르면 창이 그 데스크탑으로 따라간다.
         guard desktop?.isOnActiveSpace != false else { return sync() }
+        // 창이 잇달아 뜨면 이 앱이 이미 앞에 있으므로 처음에 빌린 것을 이어받는다.
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let owner = front.flatMap { wine[$0] == nil ? nil : $0 } ?? (lender?.turn == raiseTurn ? lender?.pid : nil)
         raiseTurn += 1
+        lender = owner.map { (turn: raiseTurn, pid: $0) }
         shellWindows.forEach { $0.level = level(of: $0, overGame: false) } // 게임 위에 띄운 창이 고른 창을 가리지 않게 한다.
         // macOS는 지금 활성인 앱이 양보해야만 다른 앱을 앞으로 보내 준다.
         NSApp.activate()
@@ -1205,7 +1212,7 @@ final class WindowsMode {
         findWine()
         // Command+H로 숨긴 프로그램의 창은 화면 목록에 없어 아래에서 찾지 못하므로 먼저 보이게 한다.
         wine.values.filter(\.isHidden).forEach { $0.unhide() }
-        let current = session, turn = raiseTurn
+        let current = session, turn = raiseTurn, start = Date()
         Task {
             for _ in 0..<12 {
                 try? await Task.sleep(for: .milliseconds(60))
@@ -1216,18 +1223,29 @@ final class WindowsMode {
                 let screen = desktop.map { flipped($0.frame) } ?? .null, isGame = fullScreenWindows.contains(window.id)
                 if let target = screenWindows().first(where: { isGame ? wine[$0.pid] != nil && $0.frame.contains(screen) : $0.number == links[window.id] }),
                    let app = wine[target.pid] {
-                    let number = target.number
-                    activate(app)
-                    // 우리 창은 앱이 활성이 아니어도 키보드를 쥐고 있을 수 있다. 화면에서 뺐다가 그 창 뒤에 다시 놓아 넘겨준다.
-                    if let key = shellWindows.first(where: \.isKeyWindow) {
-                        key.orderOut(nil)
-                        key.order(.below, relativeTo: number)
-                    }
-                    sync()
+                    lender = nil
+                    handKeyboard(to: app, number: target.number)
                     return
                 }
             }
+            // 떴다가 바로 닫힌 창처럼 끝내 찾지 못했으면 키보드를 쓰던 프로그램에 돌려준다. 그 사이 사용자가 다른 것을 눌렀으면 그대로 둔다.
+            lender = nil
+            let clicked = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown) < Date().timeIntervalSince(start)
+            guard isOn, NSApp.isActive, switcher == nil, !clicked, let owner, let app = wine[owner],
+                  let number = screenWindows().first(where: { $0.pid == owner })?.number else { return }
+            handKeyboard(to: app, number: number)
         }
+    }
+
+    /// 윈도우 프로그램을 앞으로 보내고 키보드를 넘겨준다. number는 그 프로그램의 맥 창 번호
+    private func handKeyboard(to app: NSRunningApplication, number: Int) {
+        activate(app)
+        // 우리 창은 앱이 활성이 아니어도 키보드를 쥐고 있을 수 있다. 화면에서 뺐다가 그 창 뒤에 다시 놓아 넘겨준다.
+        if let key = shellWindows.first(where: \.isKeyWindow) {
+            key.orderOut(nil)
+            key.order(.below, relativeTo: number)
+        }
+        sync()
     }
 
     private func activate(_ app: NSRunningApplication, all: Bool = false) {
