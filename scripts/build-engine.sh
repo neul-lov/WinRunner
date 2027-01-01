@@ -99,7 +99,7 @@ done
 # MPC-HC, ShareX, Notepad3, Rainmeter가 켜지자마자 꺼지던 것을 고친다. 위의 것들 다음에 넣어야 한다.
 # 키운 전체 화면의 커서 자리, PS 패드, 소리 지연도 여기서 고친다.
 for fix in win32u-menu-lock ntdll-msync-signaled-first ntdll-mui kernelbase-directory-changes-ex \
-  win32u-scaled-cursor-present winebus-playstation-xinput winecoreaudio-small-io; do
+  win32u-scaled-cursor-present win32u-cursor-centered-mode winebus-playstation-xinput winecoreaudio-small-io; do
   patch -d "$work/wine-11.23" -p1 < "$app/engine/$fix.patch"
 done
 # 무료 게임 네 개에서 찾은 것: OpenGL 게임이 켤 때 멈춤, 셰이더 번역(DirectX 9~12)의 빠진 기능과 틀린 계산과 느린 속도,

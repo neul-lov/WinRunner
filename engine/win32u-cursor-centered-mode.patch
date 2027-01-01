@@ -1,0 +1,20 @@
+키우지 않고 가운데에만 놓는 화면 크기(맥 너비 그대로인 16:9, 예: 1470x826)에서도 커서가 게임 화면을 벗어나지 않게 한다.
+- win32u-scaled-cursor-present.patch는 너비와 높이가 달라질 때만 검은 띠를 끝으로 봤다. 자리까지 같을 때만 건너뛴다.
+- 맥 화면 높이가 홀수면(1710x1107) 반 픽셀을 올리는 것이 두 번 겹쳐 세로 자리가 1픽셀 밀렸다. 놓을 때와 똑같이 되돌린다.
+win32u-scaled-cursor-present.patch 다음에 적용한다.
+
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -3254,8 +3254,11 @@
+         rect = map_monitor_rect_raw_to_virt( monitor, pos, dpi_to );
+         virt = monitor_get_rect( monitor, dpi_to, MDT_DEFAULT );
+         raw = map_monitor_rect_virt_to_raw( monitor, virt, dpi_to );
+-        if (raw.right - raw.left != virt.right - virt.left || raw.bottom - raw.top != virt.bottom - virt.top)
++        if (!EqualRect( &raw, &virt ))
+         {
++            /* a mode that is only centered: undo exactly what map_monitor_rect_virt_to_raw did, as half pixels round up in both */
++            if (raw.right - raw.left == virt.right - virt.left && raw.bottom - raw.top == virt.bottom - virt.top)
++                SetRect( &rect, pt.x - raw.left + virt.left, pt.y - raw.top + virt.top, 0, 0 );
+             if (pt.x <= raw.left) rect.left = virt.left;
+             else if (pt.x >= raw.right - 1) rect.left = virt.right - 1;
+             if (pt.y <= raw.top) rect.top = virt.top;
