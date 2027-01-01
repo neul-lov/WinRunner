@@ -93,6 +93,20 @@ enum SelfTest {
         case "closemanager": NSApp.windows.first { $0.frameAutosaveName == "manager" }?.close()
         case "watching": print("watching", model.isManagerVisible())
         case "quit": NSApp.terminate(nil)
+        case "quitwith": // quitwith <단추 순서>: 종료하고, 묻는 창이 뜨면 적힌 글을 찍고 그 단추를 누른다.
+            let index = Int(words[1])!
+            let timer = Timer(timeInterval: 1, repeats: false) { _ in
+                MainActor.assumeIsolated {
+                    func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+                    guard let view = NSApp.modalWindow?.contentView else { return print("quitwith no question") }
+                    print("quitwith", all(view).compactMap { ($0 as? NSTextField)?.stringValue }, all(view).compactMap { ($0 as? NSButton)?.title })
+                    fflush(stdout)
+                    let titles = ["끝나면 종료", "지금 종료", "취소"]
+                    all(view).compactMap { $0 as? NSButton }.first { $0.title == titles[index] }?.performClick(nil)
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            NSApp.terminate(nil)
         case "tasks": mode.openTasks()
         case "task": // 작업 관리자에 하는 일: list | details | page <이름> | end <이름> | pick <이름> | expand <이름> | yes | no | speed <초> | key <up|down|delete>
             guard let window = mode.shellWindows.first(where: { $0.kind.name == "tasks" }), case .tasks(let tasks) = window.kind else { return print("no tasks") }

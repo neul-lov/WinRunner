@@ -110,6 +110,7 @@ final class BrowserModel: NSObject {
         items[index].state = state
         if state != .done { try? FileManager.default.removeItem(at: items[index].file) }
         mode?.filesChanged()
+        mode?.quitIfDone()
     }
 
     private func ask(_ message: String, from frame: WKFrameInfo, buttons: [String], field: String? = nil) async -> (Bool, String) {
